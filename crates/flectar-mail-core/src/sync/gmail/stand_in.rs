@@ -3,7 +3,7 @@
 //! where that says nothing, as the client can least count on.
 
 use super::label_list_tests::signed_in;
-use super::search_tests::stand_in_answering;
+use super::search_tests::stand_in_holding;
 use super::*;
 use crate::models::{ActionKind, ActionParams};
 use std::sync::{Arc, Mutex};
@@ -47,6 +47,23 @@ pub(super) struct Gmail {
     pub(super) listed: Listed,
     /// How many records a page of the history holds, when not all.
     pub(super) history_page: Option<usize>,
+    /// The labels users made, by id.
+    pub(super) user_labels: BTreeMap<String, String>,
+    /// The account's own address, and the others it can send from.
+    pub(super) address: String,
+    pub(super) aliases: Vec<String>,
+    /// Every path asked for, without its query.
+    pub(super) asked: Vec<String>,
+    /// Paths that are answered with this status.
+    pub(super) refused: BTreeMap<String, u16>,
+    /// Paths that get their answers once all of them were asked for.
+    pub(super) together: Vec<(Vec<&'static str>, Arc<tokio::sync::Barrier>)>,
+}
+
+/// The path of the mailbox API in `target`, and its query.
+fn path_and_query(target: &str) -> (&str, &str) {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    (path.strip_prefix("/gmail/v1/users/me/").unwrap(), query)
 }
 
 impl Gmail {
@@ -172,8 +189,11 @@ impl Gmail {
             Some(left) => *left -= 1,
             None => {}
         }
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        let path = path.strip_prefix("/gmail/v1/users/me/").unwrap();
+        let (path, query) = path_and_query(target);
+        self.asked.push(path.to_owned());
+        if let Some(status) = self.refused.get(path) {
+            return refusal(*status, "refused");
+        }
         let body = serde_json::from_str::<Value>(body).unwrap_or_default();
         let labels = |key: &str| {
             let labels = body[key].as_array().into_iter().flatten();
@@ -190,7 +210,10 @@ impl Gmail {
         let parts = path.split('/').collect::<Vec<_>>();
         // The messages a request changes, and what it was.
         let (ids, call) = match (method, parts.as_slice()) {
-            ("GET", ["labels"]) => return (200, json!({})),
+            ("GET", ["labels"]) => return (200, self.labels()),
+            ("GET", ["labels", "INBOX"]) => return (200, json!({"messagesUnread": 0})),
+            ("GET", ["settings", "sendAs"]) => return (200, self.senders()),
+            ("GET", ["settings", "vacation"]) => return (200, json!({"enableAutoReply": false})),
             ("GET", ["drafts"]) => return (200, json!({})),
             ("GET", ["profile"]) => return (200, json!({"historyId": self.history_id()})),
             ("GET", ["history"]) => return (200, self.history_from(query)),
@@ -277,6 +300,24 @@ impl Gmail {
         (200, json!({}))
     }
 
+    fn labels(&self) -> Value {
+        let system = ["INBOX", "SENT", "SPAM", "TRASH", "DRAFT"];
+        let system = system.map(|id| json!({"id": id, "name": id, "type": "system"}));
+        let user = self.user_labels.iter();
+        let user = user.map(|(id, name)| json!({"id": id, "name": name, "type": "user"}));
+        json!({"labels": system.into_iter().chain(user).collect::<Vec<_>>()})
+    }
+
+    fn senders(&self) -> Value {
+        let own = json!({
+            "sendAsEmail": self.address, "isPrimary": true, "isDefault": true,
+        });
+        let aliases = self.aliases.iter();
+        let aliases =
+            aliases.map(|email| json!({"sendAsEmail": email, "verificationStatus": "accepted"}));
+        json!({"sendAs": std::iter::once(own).chain(aliases).collect::<Vec<_>>()})
+    }
+
     fn history_from(&self, query: &str) -> Value {
         let asked = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name));
         let start = asked("startHistoryId=").unwrap().parse::<usize>().unwrap();
@@ -310,12 +351,18 @@ pub(super) struct Account {
 impl Account {
     /// The account with `mail`, as message, conversation and labels.
     pub(super) async fn with(mail: &[(&str, &str, &[&str])]) -> Self {
-        let gmail = Arc::new(Mutex::new(Gmail::default()));
+        let gmail = Arc::new(Mutex::new(Gmail {
+            user_labels: [("Label_1", "Work"), ("Label_2", "Home")]
+                .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                .into(),
+            ..Gmail::default()
+        }));
         for (id, conversation, labels) in mail {
             gmail.lock().unwrap().receive(id, conversation, labels);
         }
         let (dir, ctx, mut config) = signed_in().await;
         config.settings.mail_history = MailHistory::All;
+        gmail.lock().unwrap().address = config.email.clone();
         let listed = [
             ("INBOX", "INBOX"),
             ("SENT", "SENT"),
@@ -334,13 +381,25 @@ impl Account {
             list_visibility: LabelListVisibility::Show,
         });
         store_labels(&ctx, 1, listed.into()).await.unwrap();
-        let (origin, _) = stand_in_answering({
-            let gmail = gmail.clone();
-            move |(method, target, body)| {
-                let (status, answer) = gmail.lock().unwrap().answer(method, target, body);
-                (status, "application/json".into(), answer.to_string())
-            }
-        })
+        let (origin, _) = stand_in_holding(
+            {
+                let gmail = gmail.clone();
+                move |(method, target, body)| {
+                    let (status, answer) = gmail.lock().unwrap().answer(method, target, body);
+                    (status, "application/json".into(), answer.to_string())
+                }
+            },
+            {
+                let gmail = gmail.clone();
+                move |target| {
+                    let (path, _) = path_and_query(target);
+                    let gmail = gmail.lock().unwrap();
+                    let mut together = gmail.together.iter();
+                    let (_, barrier) = together.find(|(paths, _)| paths.contains(&path))?;
+                    Some(barrier.clone())
+                }
+            },
+        )
         .await;
         let account = Self {
             _dir: dir,
@@ -500,9 +559,41 @@ impl Account {
             0,
             &state,
             now_ms(),
+            None,
         )
         .await
         .unwrap()
+    }
+
+    /// One pass of the account's sync, with the senders and the automatic
+    /// reply when `settings` says so. Returns the paths it asked for.
+    pub(super) async fn pass(&self, settings: bool) -> (Result<(bool, Reached)>, Vec<String>) {
+        self.gmail.lock().unwrap().asked.clear();
+        let (_send_tx, mut send_rx) = mpsc::channel(1);
+        let batch = "http://127.0.0.1:9/no-batch-is-asked-for";
+        let pass = sync_pass(
+            &self.ctx,
+            &self.config,
+            &self.api,
+            (&self.base, batch),
+            &mut send_rx,
+            settings,
+            self.config.settings.mail_history,
+            0,
+            now_ms(),
+        );
+        // A question that waits for another one's answer never gets its own
+        // when both are held back until the other was asked.
+        let done = tokio::time::timeout(std::time::Duration::from_secs(30), pass);
+        let done = done.await.expect("these are asked for at once");
+        (done, self.gmail.lock().unwrap().asked.clone())
+    }
+
+    /// Gmail answers `paths` once all of them were asked for.
+    pub(super) fn answer_together(&self, paths: &[&'static str]) {
+        let barrier = Arc::new(tokio::sync::Barrier::new(paths.len()));
+        let mut gmail = self.gmail.lock().unwrap();
+        gmail.together.push((paths.to_vec(), barrier));
     }
 
     /// How the mail here is filed.

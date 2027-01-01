@@ -1799,13 +1799,14 @@ pub fn fetch_body_again(conn: &Connection, id: i64) -> Result<()> {
 }
 
 /// Whether live mail, the user's actions or message bodies are under way: an
-/// account syncing, a mail action the server gets now, an IMAP message someone
+/// account syncing, shown or not, a mail action the server gets now, an IMAP message someone
 /// opened, or IMAP bodies downloading ahead. Background work waits for them,
 /// and for nothing that can last for days: not for an action that comes due
 /// later, nor for bodies no one downloads now, as in an account that is
 /// offline or downloads only headers.
 pub(crate) fn foreground_busy(conn: &Connection, pace: &crate::sync::pacing::Pace) -> Result<bool> {
-    if pace.bodies_download() || super::actions::any_under_way(conn, now_ms())? {
+    if pace.checks_run() || pace.bodies_download() || super::actions::any_under_way(conn, now_ms())?
+    {
         return Ok(true);
     }
     Ok(conn.query_row(
@@ -3080,6 +3081,44 @@ pub fn rules_waiting_in(conn: &Connection, folder_id: i64) -> Result<Vec<(i64, i
          ORDER BY uid",
     )?;
     let rows = stmt.query_map(params![folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// The messages of `folder_id` with a UID above `after` whose text the
+/// background download would bring now, as `(id, uid)`, up to `most`.
+pub fn new_without_text(
+    conn: &Connection,
+    account_id: i64,
+    folder_id: i64,
+    after: u32,
+    most: usize,
+) -> Result<Vec<(i64, i64)>> {
+    let settings = super::accounts::get_config(conn, account_id)?.map(|config| config.settings);
+    let folder = super::folders::get(conn, folder_id)?;
+    let (Some(settings), Some(folder)) = (settings, folder) else {
+        return Ok(Vec::new());
+    };
+    if settings.download == crate::models::DownloadPolicy::Headers
+        || folder.role.as_deref() == Some(crate::models::roles::ALL)
+        || !super::folders::syncs(&folder, &settings.unsynced_folders)
+    {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT m.id, m.uid FROM messages m
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.folder_id = ?1 AND m.uid > ?2 AND m.body_state = 'none'
+           AND a.provider <> 'gmail'
+           AND (?3 IS NULL OR COALESCE(m.internal_date, m.date) >= ?3)
+           AND NOT EXISTS (SELECT 1 FROM sync_failures sf
+                           WHERE sf.stage = 'content' AND sf.message_id = m.id)
+         ORDER BY m.uid LIMIT ?4",
+    )?;
+    let cutoff_ms = settings.mail_history.cutoff_ms_at(now_ms());
+    let most = i64::try_from(most).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![folder_id, after, cutoff_ms, most], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 

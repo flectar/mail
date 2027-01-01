@@ -4,6 +4,7 @@
 // cSpell: ignore vweak
 #![allow(improper_ctypes_definitions)]
 
+use std::pin::Pin;
 use std::rc::Rc;
 use vtable::*;
 #[vtable]
@@ -74,6 +75,117 @@ fn rc_test() {
     drop(dyn_rc);
     assert_eq!(Rc::strong_count(&string), 1);
     assert!(w.upgrade().is_none());
+}
+
+/// A component as Slint's generated code writes it: parts with a `Drop`, one of them nested.
+#[derive(const_field_offset::FieldOffsets)]
+#[repr(C)]
+#[pin]
+struct Outer {
+    first: Rc<String>,
+    inner: Inner,
+    last: std::cell::OnceCell<Rc<String>>,
+}
+
+#[derive(const_field_offset::FieldOffsets)]
+#[repr(C)]
+#[pin]
+struct Inner {
+    small: u8,
+    foo: Rc<String>,
+    large: [u64; 100],
+}
+
+impl Outer {
+    /// # Safety
+    /// `this` must be valid for writes and aligned.
+    #[inline(never)]
+    unsafe fn fill(this: *mut Self, string: &Rc<String>, panics: bool) {
+        unsafe {
+            (&raw mut (*this).first).write(string.clone());
+            Inner::fill(&raw mut (*this).inner, string, panics);
+            vtable::write_default(&raw mut (*this).last);
+        }
+    }
+}
+
+impl Inner {
+    /// # Safety
+    /// `this` must be valid for writes and aligned.
+    #[inline(never)]
+    unsafe fn fill(this: *mut Self, string: &Rc<String>, panics: bool) {
+        unsafe {
+            (&raw mut (*this).small).write(7);
+            (&raw mut (*this).foo).write(string.clone());
+            assert!(!panics, "halfway");
+            (&raw mut (*this).large).write([9; 100]);
+        }
+    }
+}
+
+impl Foo for Outer {
+    fn rc_string(&self) -> Rc<String> {
+        self.inner.foo.clone()
+    }
+}
+
+FooVTable_static!(static OUTER_TYPE for Outer);
+
+#[test]
+fn rc_new_in_place_test() {
+    let string = Rc::new("hello".to_string());
+    let rc = unsafe { VRc::<FooVTable, Outer>::new_in_place(|p| Outer::fill(p, &string, false)) };
+    assert_eq!(VRc::strong_count(&rc), 1);
+    assert_eq!(Rc::strong_count(&string), 3);
+    assert_eq!((rc.inner.small, rc.inner.large[99]), (7, 9));
+    assert!(rc.last.set(string.clone()).is_ok());
+
+    let weak = VRc::downgrade(&rc);
+    let inner = VRc::map(rc.clone(), |outer| Outer::FIELD_OFFSETS.inner().apply_pin(outer));
+    let dyn_rc: VRc<FooVTable> = VRc::into_dyn(rc);
+    assert!(Rc::ptr_eq(&string, &VRc::borrow(&dyn_rc).rc_string()));
+    drop(dyn_rc);
+    assert_eq!(inner.large[0], 9);
+    assert!(weak.upgrade().is_some());
+    drop(inner);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(Rc::strong_count(&string), 1);
+}
+
+#[test]
+fn rc_new_in_place_panic_test() {
+    let string = Rc::new("hello".to_string());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        VRc::<FooVTable, Outer>::new_in_place(|p| Outer::fill(p, &string, true))
+    }));
+    assert!(result.is_err());
+    // What was written before the panic leaks, and nothing is dropped that was never written.
+    assert_eq!(Rc::strong_count(&string), 3);
+}
+
+#[test]
+fn erased_fn_test() {
+    fn small(inner: Pin<&Inner>, add: &u8) -> u8 {
+        inner.small + add
+    }
+    let string = Rc::new("hello".to_string());
+    let rc = unsafe { VRc::<FooVTable, Outer>::new_in_place(|p| Outer::fill(p, &string, false)) };
+    let origin = VRc::downgrade(&rc);
+    let inner = VRc::map(rc, |outer| Outer::FIELD_OFFSETS.inner().apply_pin(outer));
+    let weak = VRcMapped::downgrade(&inner);
+    let from_strong = VRcMapped::erased_fn(&inner, small).downgrade();
+    let from_weak = VWeakMapped::erased_fn(&weak, small).downgrade();
+    assert_eq!(from_strong.upgrade_and_call(&1), Some(8));
+    assert_eq!(from_weak.upgrade_and_call(&2), Some(9));
+    drop(inner);
+    assert_eq!(from_strong.upgrade_and_call(&1), None);
+    assert_eq!(from_weak.upgrade_and_call(&2), None);
+    // Made after the object is gone, and from a reference that never had one.
+    assert_eq!(VWeakMapped::erased_fn(&weak, small).downgrade().upgrade_and_call(&3), None);
+    let never = VWeakMapped::<FooVTable, Inner>::default();
+    assert_eq!(VWeakMapped::erased_fn(&never, small).downgrade().upgrade_and_call(&3), None);
+    assert!(origin.upgrade().is_none());
+    assert_eq!(Rc::strong_count(&string), 1);
 }
 
 #[test]

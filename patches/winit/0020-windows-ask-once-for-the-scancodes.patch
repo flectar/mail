@@ -1,0 +1,63 @@
+diff --git a/crates/winit/src/platform_impl/windows/keyboard_layout.rs b/crates/winit/src/platform_impl/windows/keyboard_layout.rs
+index 5340e43d8..89c6685e7 100644
+--- a/crates/winit/src/platform_impl/windows/keyboard_layout.rs
++++ b/crates/winit/src/platform_impl/windows/keyboard_layout.rs
+@@ -296,6 +296,21 @@ impl LayoutCache {
+         // simulate a scenario when no modifier is active.
+         let mut key_state = [0u8; 256];
+ 
++        // The scancode of each virtual key, which no modifier changes.
++        let scancodes: [u32; 256] = std::array::from_fn(|vk| unsafe {
++            MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC_EX, locale_id as HKL)
++        });
++        // Several virtual keys can have the same key code.
++        let key_count = scancodes
++            .iter()
++            .filter(|&&scancode| scancode != 0)
++            .filter_map(|&scancode| match scancode_to_physicalkey(scancode) {
++                PhysicalKey::Code(code) => Some(code),
++                _ => None,
++            })
++            .collect::<HashSet<_>>()
++            .len();
++
+         // `MapVirtualKeyExW` maps (non-numpad-specific) virtual keys to scancodes as if numlock
+         // was off. We rely on this behavior to find all virtual keys which are not numpad-specific
+         // but map to the numpad.
+@@ -311,7 +326,7 @@ impl LayoutCache {
+         // map_value: Key  <-  map_vkey: VK
+         layout.numlock_off_keys.reserve(NUMPAD_KEYCODES.len());
+         for vk in 0..256 {
+-            let scancode = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, locale_id as HKL) };
++            let scancode = scancodes[vk as usize];
+             if scancode == 0 {
+                 continue;
+             }
+@@ -338,7 +353,7 @@ impl LayoutCache {
+         layout.numlock_on_keys.reserve(NUMPAD_VKEYS.len());
+         for vk in NUMPAD_VKEYS.iter() {
+             let vk = (*vk) as u32;
+-            let scancode = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, locale_id as HKL) };
++            let scancode = scancodes[vk as usize];
+             let unicode = Self::to_unicode_string(&key_state, vk, scancode, locale_id);
+             if let ToUnicodeResult::Str(s) = unicode {
+                 layout.numlock_on_keys.insert(vk as VIRTUAL_KEY, Key::Character(SmolStr::new(s)));
+@@ -348,7 +363,7 @@ impl LayoutCache {
+         // Iterate through every combination of modifiers
+         let mods_end = WindowsModifiers::FLAGS_END.bits();
+         for mod_state in 0..mods_end {
+-            let mut keys_for_this_mod = HashMap::with_capacity(256);
++            let mut keys_for_this_mod = HashMap::with_capacity(key_count);
+ 
+             let mod_state = WindowsModifiers::from_bits_retain(mod_state);
+             mod_state.apply_to_kbd_state(&mut key_state);
+@@ -358,8 +373,7 @@ impl LayoutCache {
+             // elements. This array is allowed to be indexed by virtual key values
+             // giving the key state for the virtual key used for indexing.
+             for vk in 0..256 {
+-                let scancode =
+-                    unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, locale_id as HKL) };
++                let scancode = scancodes[vk as usize];
+                 if scancode == 0 {
+                     continue;
+                 }

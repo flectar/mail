@@ -4,7 +4,8 @@ use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::mutator::ViewportMut;
 use crate::net::{
-    Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler, StylesheetLoader,
+    ImageHandler, Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler,
+    StylesheetLoader,
 };
 use crate::node::{ImageData, NodeFlags, RasterImageData, SpecialElementData, Status, TextBrush};
 use crate::scrolling::ScrollAnimationState;
@@ -22,7 +23,7 @@ use crate::{
 use blitz_traits::devtools::DevtoolSettings;
 use blitz_traits::events::{DomEvent, HitResult, UiEvent};
 use blitz_traits::navigation::{DummyNavigationProvider, NavigationProvider};
-use blitz_traits::net::{AbortSignal, DummyNetProvider, NetProvider, Request};
+use blitz_traits::net::{AbortSignal, Body, Bytes, DummyNetProvider, NetProvider, Request};
 use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{DummyShellProvider, ShellProvider, Viewport};
 use cursor_icon::CursorIcon;
@@ -55,6 +56,7 @@ use style::servo_arc::Arc as ServoArc;
 use style::values::GenericAtomIdent;
 use style::values::computed::UserSelect;
 use style::values::computed::ui::CursorKind;
+use style::values::specified::length::ViewportVariant;
 use style::{
     device::Device,
     dom::{TDocument, TNode},
@@ -284,8 +286,20 @@ fn image_has_fixed_size(doc: &BaseDocument, node: &Node) -> bool {
     (layout.size.width - width).abs() < 0.01 && (layout.size.height - height).abs() < 0.01
 }
 
+/// An image of `decode_images_as_shown` that may not have all its pixels.
+struct ImageAsShown {
+    /// The width it was last decoded for, 0 while only its size is known.
+    asked: u32,
+    /// The image as it was loaded, until it is decoded whole. None for an
+    /// embedded one, which its URL holds.
+    bytes: Option<Bytes>,
+}
+
 pub struct BaseDocument {
     pub(crate) image_decode_limits: Option<crate::net::ImageDecodeLimits>,
+    pub(crate) decode_images_as_shown: bool,
+    /// The images that are decoded as they show, by URL.
+    images_as_shown: HashMap<String, ImageAsShown>,
     /// Damage from resource events handled since the embedder last drained
     /// it, including events that `resolve` handled.
     resource_updates: ResourceUpdates,
@@ -441,6 +455,8 @@ pub struct BaseDocument {
     /// Whether an `image-set()` in `content` picked its image for the screen's
     /// density, so another density needs the styles again.
     pub(crate) content_image_sets: bool,
+    /// Whether the scale changed since `restyles_next` was last asked.
+    pub(crate) rescaled: bool,
 
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
@@ -539,6 +555,8 @@ impl BaseDocument {
 
         let mut doc = Self {
             image_decode_limits: config.image_decode_limits,
+            decode_images_as_shown: config.decode_images_as_shown,
+            images_as_shown: HashMap::new(),
             resource_updates: ResourceUpdates::default(),
             transforms_scale: 0.0,
             id,
@@ -591,6 +609,7 @@ impl BaseDocument {
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             content_image_sets: false,
+            rescaled: false,
             pending_critical_resources: HashSet::new(),
             controls_to_form: HashMap::new(),
             net_provider,
@@ -1120,7 +1139,7 @@ impl BaseDocument {
 
             // Anonymous blocks live only in the slab, so deallocate the ones this
             // node owns rather than leaking them.
-            for &anon_id in &node.anonymous_blocks {
+            for &anon_id in node.anonymous_blocks() {
                 self.deallocate_anonymous_block(anon_id);
             }
         }
@@ -1137,7 +1156,7 @@ impl BaseDocument {
         }
 
         // Free any anonymous blocks that this block owns before removing it.
-        let nested = std::mem::take(&mut self.nodes[anon_id].anonymous_blocks);
+        let nested = self.nodes[anon_id].take_anonymous_blocks();
         for nested_id in nested {
             self.deallocate_anonymous_block(nested_id);
         }
@@ -1197,7 +1216,7 @@ impl BaseDocument {
                 for &child in &node.children {
                     remove_pe_ignoring_parent(doc, child);
                 }
-                for &anon_id in &node.anonymous_blocks {
+                for &anon_id in node.anonymous_blocks() {
                     doc.deallocate_anonymous_block(anon_id);
                 }
             }
@@ -1390,14 +1409,24 @@ impl BaseDocument {
                     match &res.result {
                         // An image that fails to load lays out with its alt
                         // text, so it changes layout as a loaded one does.
-                        Ok(Resource::Image(..) | Resource::Raster(..)) | Err(_) => {
+                        Ok(
+                            Resource::Image(..) | Resource::Raster(..) | Resource::ImageSize(..),
+                        )
+                        | Err(_) => {
                             if let Some(waiting) = res
                                 .resolved_url
                                 .as_ref()
                                 .and_then(|url| self.pending_images.get(url))
                             {
+                                let size = match &res.result {
+                                    Ok(Resource::Raster(_, image)) => {
+                                        Some((image.width, image.height))
+                                    }
+                                    _ => None,
+                                };
                                 for &(id, kind) in waiting {
-                                    updates.layout |= self.image_changes_layout(id, kind);
+                                    updates.layout |= !self.has_place_for_image(id, kind, size)
+                                        && self.image_changes_layout(id, kind);
                                     updates.paint_nodes.push(id);
                                 }
                             }
@@ -1482,8 +1511,23 @@ impl BaseDocument {
         };
 
         match resource {
+            Resource::ImageSize(_, image, bytes) => {
+                if let Some(url) = res.resolved_url.as_ref() {
+                    let bytes = (!url.starts_with("data:")).then_some(bytes);
+                    let image_as_shown = ImageAsShown { asked: 0, bytes };
+                    self.images_as_shown.insert(url.clone(), image_as_shown);
+                    self.apply_loaded_image(url, ImageData::Raster(image));
+                }
+            }
             Resource::Raster(_, image) => {
                 if let Some(url) = res.resolved_url.as_ref() {
+                    if let Some(image_as_shown) = self.images_as_shown.get_mut(url)
+                        && let Some(limits) = self.image_decode_limits
+                        && image.pixel_width >= limits.target_size(image.width, image.height).0
+                    {
+                        // It never needs more pixels than these.
+                        image_as_shown.bytes = None;
+                    }
                     self.apply_loaded_image(url, ImageData::Raster(image));
                 }
             }
@@ -1606,6 +1650,202 @@ impl BaseDocument {
         }
     }
 
+    /// Whether an `<img>` already shows an image of this size, or has only the
+    /// place for it, so that other pixels change nothing about its layout.
+    fn has_place_for_image(&self, id: NodeId, kind: ImageType, size: Option<(u32, u32)>) -> bool {
+        matches!(kind, ImageType::Image)
+            && size.is_some()
+            && self
+                .get_node(id)
+                .and_then(|node| node.element_data()?.raster_image_data())
+                .map(|image| (image.width, image.height))
+                == size
+    }
+
+    /// Decode the images of `decode_images_as_shown` for the size they show at,
+    /// in the background. The embedder calls this after a layout and after
+    /// images arrived. Until an image is there, the one before it shows, or its
+    /// empty place. One that shows smaller than before is kept as it is, and
+    /// one that isn't laid out has to wait until it is.
+    pub fn decode_shown_images(&mut self) {
+        let Some(limits) = self.image_decode_limits else {
+            return;
+        };
+        if self.images_as_shown.is_empty() {
+            return;
+        }
+        // By URL, how wide they show, the size with all their pixels and where.
+        type Shown = (u32, (u32, u32), Vec<(NodeId, ImageType)>);
+        let mut shown: HashMap<String, Shown> = HashMap::new();
+        let mut behind = Vec::new();
+        for (id, node) in self.nodes.iter() {
+            if !node.flags.is_in_document() {
+                continue;
+            }
+            for (url, kind, image) in self.images_of(node) {
+                let Some((url, _)) = self.images_as_shown.get_key_value(url.as_str()) else {
+                    continue;
+                };
+                let Some(ImageData::Raster(cached)) = self.image_cache.get(url) else {
+                    continue;
+                };
+                if matches!(image, ImageData::Raster(held) if held.pixel_width < cached.pixel_width)
+                {
+                    behind.push((id, kind, url.clone()));
+                }
+                let full = limits.target_size(cached.width, cached.height);
+                let width = match kind {
+                    ImageType::Image => self.shown_image_width(node, cached),
+                    _ => Some(full.0),
+                };
+                let Some(width) = width else {
+                    continue;
+                };
+                let (widest, _, nodes) = shown
+                    .entry(url.clone())
+                    .or_insert_with(|| (0, full, Vec::new()));
+                *widest = width.min(full.0).max(*widest);
+                nodes.push((id, kind));
+            }
+        }
+        for (id, kind, url) in behind {
+            if let Some(image) = self.image_cache.get(&url).cloned() {
+                self.apply_image(id, kind, &url, &image);
+                self.resource_updates.changed = true;
+                self.resource_updates.paint_nodes.push(id);
+            }
+        }
+
+        for (url, (width, (full, full_height), nodes)) in shown {
+            // What is on its way has to arrive first, so that the last to
+            // arrive is also the largest.
+            let image = self.images_as_shown.get_mut(&url);
+            let Some(image) = image.filter(|image| image.asked < width) else {
+                continue;
+            };
+            if self.pending_images.contains_key(&url) {
+                continue;
+            }
+            let Ok(address) = Url::parse(&url) else {
+                continue;
+            };
+            // A window made wider step by step doesn't need another at each.
+            let width = width.max(image.asked.saturating_mul(5) / 4).min(full);
+            let pixels = |width: u32| {
+                4 * u64::from(width) * u64::from(width) * u64::from(full_height) / u64::from(full)
+            };
+            // Making it smaller costs some sharpness, so it has to save half of
+            // the pixels. And the bytes that it keeps for that must not take
+            // more than it saves.
+            let kept = image.bytes.as_ref().map_or(0, |bytes| bytes.len() as u64);
+            let width = if pixels(width) * 2 > pixels(full) || pixels(width) + kept >= pixels(full)
+            {
+                full
+            } else {
+                width
+            };
+            image.asked = width;
+            let mut request = crate::net::stamped_request(address, self.abort_signal.as_ref());
+            if let Some(bytes) = &image.bytes {
+                request.body = Body::Bytes(bytes.clone());
+            }
+            crate::net::note_decoded_width(&mut request, width);
+            self.pending_images.insert(url, nodes);
+            let limits = crate::net::ImageDecodeLimits {
+                target_dimension: width.min(limits.target_dimension),
+                ..limits
+            };
+            self.net_provider.fetch(
+                self.id,
+                request,
+                ResourceHandler::boxed(
+                    self.tx.clone(),
+                    self.id,
+                    None,
+                    self.shell_provider.clone(),
+                    ImageHandler::new(ImageType::Image)
+                        .with_limits(Some(limits))
+                        .with_signal(self.abort_signal.as_ref()),
+                ),
+            );
+        }
+    }
+
+    /// The image at `url` as it was loaded, if the document shows it with fewer
+    /// pixels than its limits allow and `url` doesn't hold it itself.
+    pub fn image_bytes(&self, url: &str) -> Option<&[u8]> {
+        self.images_as_shown.get(url)?.bytes.as_deref()
+    }
+
+    /// The images an element names, with what it has of them.
+    fn images_of<'a>(&self, node: &'a Node) -> Vec<(Url, ImageType, &'a ImageData)> {
+        let mut images = Vec::new();
+        let Some(element) = node.element_data() else {
+            return images;
+        };
+        if let SpecialElementData::Image(image) = &element.special_data
+            && let Some(url) = node
+                .attr(local_name!("src"))
+                .and_then(|source| self.resolve_url(source))
+        {
+            images.push((url, ImageType::Image, &**image));
+        }
+        let layers: [(_, fn(usize) -> ImageType); 2] = [
+            (&element.background_images, ImageType::Background),
+            (&element.mask_images, ImageType::Mask),
+        ];
+        for (layers, kind) in layers {
+            for (index, layer) in layers.iter().enumerate() {
+                if let Some(layer) = layer {
+                    images.push(((*layer.url).clone(), kind(index), &layer.image));
+                }
+            }
+        }
+        if let Some(content) = &element.content_image {
+            images.push(((*content.url).clone(), ImageType::Content, &content.image));
+        }
+        images
+    }
+
+    /// How many device pixels wide an `<img>` paints the whole of `image`, or
+    /// `None` if it takes no room.
+    fn shown_image_width(&self, node: &Node, image: &RasterImageData) -> Option<u32> {
+        use style::properties::generated::longhands::object_fit::computed_value::T as ObjectFit;
+
+        let layout = node.final_layout();
+        let around = |start: f32, end: f32| f64::from(start + end);
+        let scale = f64::from(self.viewport.scale());
+        let width = f64::from(layout.size.width)
+            - around(layout.padding.left, layout.padding.right)
+            - around(layout.border.left, layout.border.right);
+        let height = f64::from(layout.size.height)
+            - around(layout.padding.top, layout.padding.bottom)
+            - around(layout.border.top, layout.border.bottom);
+        // Painted at whole pixels.
+        let (width, height) = ((width * scale).floor(), (height * scale).floor());
+        if !(width >= 1.0 && height >= 1.0) {
+            return None;
+        }
+        let whole_size = node
+            .primary_styles()
+            .is_some_and(|style| style.clone_object_fit() == ObjectFit::None);
+        let mut ancestor = Some(node);
+        while let Some(node) = ancestor {
+            // It may be painted larger than it is laid out.
+            if whole_size || node.transform().is_some() {
+                return Some(u32::MAX);
+            }
+            ancestor = node.parent.and_then(|id| self.get_node(id));
+        }
+        let (whole_width, whole_height) = (f64::from(image.width), f64::from(image.height));
+        // The height is rounded to whole pixels, so it can be up to one more
+        // than goes with the width.
+        if height < whole_height * width / whole_width + 1.0 {
+            return Some(width as u32);
+        }
+        Some((whole_width * height / whole_height).ceil() as u32)
+    }
+
     pub(crate) fn mark_images_unavailable(&mut self, waiting: &[(NodeId, ImageType)]) {
         for &(id, kind) in waiting {
             if matches!(kind, ImageType::Content) {
@@ -1647,7 +1887,11 @@ impl BaseDocument {
             // An image that never loaded has no image data yet.
             let unloaded = match &element.special_data {
                 SpecialElementData::None => true,
-                SpecialElementData::Image(image) => matches!(**image, ImageData::None),
+                SpecialElementData::Image(image) => match &**image {
+                    ImageData::None => true,
+                    ImageData::Raster(image) => image.is_only_size(),
+                    _ => false,
+                },
                 _ => false,
             };
             if unloaded {
@@ -1673,63 +1917,78 @@ impl BaseDocument {
 
         // Apply to all waiting nodes
         for (node_id, image_type) in waiting_nodes {
-            let fixed_size = self
+            self.apply_image(node_id, image_type, url, &image);
+        }
+    }
+
+    fn apply_image(
+        &mut self,
+        node_id: NodeId,
+        image_type: ImageType,
+        url: &str,
+        image: &ImageData,
+    ) {
+        let size = match image {
+            ImageData::Raster(image) => Some((image.width, image.height)),
+            _ => None,
+        };
+        let fixed_size = self.has_place_for_image(node_id, image_type, size)
+            || self
                 .get_node(node_id)
                 .is_some_and(|node| image_has_fixed_size(self, node));
-            let Some(node) = self.get_node_mut(node_id) else {
-                continue;
-            };
+        let Some(node) = self.get_node_mut(node_id) else {
+            return;
+        };
 
-            match image_type {
-                ImageType::Image => {
-                    let element = node.element_data_mut().unwrap();
-                    #[cfg(feature = "custom-widget")]
-                    if element.custom_widget_data().is_some() {
-                        continue;
-                    }
-                    element.special_data = SpecialElementData::Image(Box::new(image.clone()));
-
-                    // Clear layout cache
-                    if !fixed_size {
-                        node.clear_layout_cache();
-                        node.insert_damage(ALL_DAMAGE);
-                    }
+        match image_type {
+            ImageType::Image => {
+                let element = node.element_data_mut().unwrap();
+                #[cfg(feature = "custom-widget")]
+                if element.custom_widget_data().is_some() {
+                    return;
                 }
-                ImageType::Content => {
-                    let mut parents = None;
-                    if let Some(content) = node
-                        .element_data_mut()
-                        .and_then(|el| el.content_image.as_mut())
-                        && content.url.as_str() == url
-                    {
-                        content.status = Status::Ok;
-                        content.image = image.clone();
-                        node.clear_layout_cache();
-                        node.insert_damage(ALL_DAMAGE);
-                        parents = Some((node.parent, node.layout_parent.get()));
-                    }
-                    if let Some((parent, layout_parent)) = parents {
-                        for ancestor_id in [parent, layout_parent].into_iter().flatten() {
-                            if let Some(ancestor) = self.nodes.get_mut(ancestor_id) {
-                                ancestor.clear_layout_cache();
-                                ancestor.insert_damage(ALL_DAMAGE);
-                            }
+                element.special_data = SpecialElementData::Image(Box::new(image.clone()));
+
+                // Clear layout cache
+                if !fixed_size {
+                    node.clear_layout_cache();
+                    node.insert_damage(ALL_DAMAGE);
+                }
+            }
+            ImageType::Content => {
+                let mut parents = None;
+                if let Some(content) = node
+                    .element_data_mut()
+                    .and_then(|el| el.content_image.as_mut())
+                    && content.url.as_str() == url
+                {
+                    content.status = Status::Ok;
+                    content.image = image.clone();
+                    node.clear_layout_cache();
+                    node.insert_damage(ALL_DAMAGE);
+                    parents = Some((node.parent, node.layout_parent.get()));
+                }
+                if let Some((parent, layout_parent)) = parents {
+                    for ancestor_id in [parent, layout_parent].into_iter().flatten() {
+                        if let Some(ancestor) = self.nodes.get_mut(ancestor_id) {
+                            ancestor.clear_layout_cache();
+                            ancestor.insert_damage(ALL_DAMAGE);
                         }
                     }
                 }
-                ImageType::Background(idx) | ImageType::Mask(idx) => {
-                    let layer_image = node.element_data_mut().and_then(|el| {
-                        let images = match image_type {
-                            ImageType::Background(_) => &mut el.background_images,
-                            ImageType::Mask(_) => &mut el.mask_images,
-                            ImageType::Image | ImageType::Content => unreachable!(),
-                        };
-                        images.get_mut(idx)
-                    });
-                    if let Some(Some(layer_image)) = layer_image {
-                        layer_image.status = Status::Ok;
-                        layer_image.image = image.clone();
-                    }
+            }
+            ImageType::Background(idx) | ImageType::Mask(idx) => {
+                let layer_image = node.element_data_mut().and_then(|el| {
+                    let images = match image_type {
+                        ImageType::Background(_) => &mut el.background_images,
+                        ImageType::Mask(_) => &mut el.mask_images,
+                        ImageType::Image | ImageType::Content => unreachable!(),
+                    };
+                    images.get_mut(idx)
+                });
+                if let Some(Some(layer_image)) = layer_image {
+                    layer_image.status = Status::Ok;
+                    layer_image.image = image.clone();
                 }
             }
         }
@@ -2398,6 +2657,7 @@ impl BaseDocument {
         // Text is shaped at a specific scale factor, so cached inline layouts
         // must be invalidated when the scale changes.
         if changes.contains(DeviceChanges::SCALE) {
+            self.rescaled = true;
             self.invalidate_inline_contexts();
         }
 
@@ -2441,6 +2701,11 @@ impl BaseDocument {
         let old_device = self.stylist.device();
         let viewport_size_changed = old_device.au_viewport_size() != device.au_viewport_size();
         let styles_use_viewport_units = old_device.used_viewport_size();
+        if styles_use_viewport_units {
+            // The new device only learns of the units from styles worked out
+            // again, and these may all stay as they are until the next size.
+            device.au_viewport_size_for_viewport_unit_resolution(ViewportVariant::UADefault);
+        }
 
         let origins = {
             let guard = &self.guard;

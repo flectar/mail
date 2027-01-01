@@ -637,6 +637,8 @@
     "preview-image": "resources/screenshots/demo-pdf-preview.svg",
     "pdf-page": 0,
     "pdf-pages": 6,
+    "pdf-page-width": 826,
+    "pdf-page-height": 1169,
     "rows": [
       {
         "identity": "folder:brand",

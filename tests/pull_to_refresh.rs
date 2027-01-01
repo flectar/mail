@@ -55,7 +55,7 @@ slint::slint! {
     export component MailListHarness inherits Window {
         width: 397px;
         height: 640px;
-        in-out property <[EmailRow]> emails: [];
+        in-out property <int> email_count;
         in-out property <[MailListEntry]> entries: [];
         in-out property <bool> compact: true;
         in-out property <string> query: "";
@@ -68,7 +68,7 @@ slint::slint! {
             width: parent.width;
             height: parent.height;
             compact: root.compact;
-            emails: root.emails;
+            email_count: root.email_count;
             list_entries: root.entries;
             search_query: root.query;
             sync_in_progress: root.syncing;
@@ -288,24 +288,19 @@ fn a_disabled_list_does_not_pull() {
 fn mail_list(compact: bool) -> (Screen, MailListHarness) {
     let screen = Screen::new();
     let ui = MailListHarness::new().unwrap();
-    let emails = (0..30)
-        .map(|id| EmailRow {
-            id,
-            subject: format!("Message {id}").into(),
-            sender: "Alex".into(),
+    let entries = (0..30)
+        .map(|id| MailListEntry {
+            email_index: id,
+            email: EmailRow {
+                id,
+                subject: format!("Message {id}").into(),
+                sender: "Alex".into(),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .collect::<Vec<_>>();
-    let entries = emails
-        .iter()
-        .enumerate()
-        .map(|(index, email)| MailListEntry {
-            email_index: index as i32,
-            email: email.clone(),
-            ..Default::default()
-        })
-        .collect::<Vec<_>>();
-    ui.set_emails(ModelRc::new(VecModel::from(emails)));
+    ui.set_email_count(30);
     ui.set_entries(ModelRc::new(VecModel::from(entries)));
     ui.set_compact(compact);
     ui.window().set_size(slint::PhysicalSize::new(397, 640));

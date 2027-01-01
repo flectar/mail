@@ -8,7 +8,9 @@ piece holds some of it. Next to each other, the same functions fill a quarter
 of the pieces, and most of the program stays on the disk. A launch finds them
 in the order it needs them, so that the disk reads on instead of jumping about.
 The app asks for those of a launch as soon as it runs (`src/launch_code.rs`).
-What only the other views use, such as the calendar, follows after mail.
+What nothing but a launch uses comes first, and leaves the app's memory at its
+first rest. What only the other views use, such as the calendar, follows after
+mail.
 
 The Linux packages link the app with this script:
 
@@ -26,7 +28,8 @@ functions are found, CI's AppImage and RPM builds ask for a new list in their
 summary, and below half of them they fail. To make one, build with symbols, use
 the app under Valgrind and pass on what that recorded: a launch, then mail, then
 a look at every other view. A launch is written down bit by bit, which tells
-when it first needs a function:
+when it first needs a function. That build doesn't use this script, which
+leaves equal functions only one of their names:
 
     CARGO_PROFILE_RELEASE_STRIP=none cargo build --release
     callgrind="valgrind --tool=callgrind --demangle=no"
@@ -36,10 +39,19 @@ when it first needs a function:
     scripts/link-in-order.py --list $(ls -v launch.*) -- mail views > packaging/linux/used-functions.txt
 
 X11 and Wayland have code of their own, so pass on a launch and mail on each.
+What runs by itself counts as well: with mail, let the app rest for a while and
+let mail arrive. A function that only the launches show leaves the memory.
 
 A new list also changes what a start needs in memory, so update the usual
 `program_pages` in `packaging/linux/expected-memory.toml` with the figures from
 its first CI run.
+
+LLD also keeps code and constants that are equal only once. Each crate has its
+own copy of the tables it takes from another one, of the file names and lines
+for errors in generic code, and of generic functions that come out the same for
+two types. A table with addresses in it is changed at every start, so each copy
+of it takes memory. What has an address of its own by Rust's rules, such as a
+`static`, stays as it is (`list_named`).
 """
 
 import os
@@ -52,10 +64,16 @@ import tempfile
 from pathlib import Path
 
 USED_FUNCTIONS = Path(__file__).resolve().parent.parent / "packaging/linux/used-functions.txt"
-# Functions of the app that the list has around those of a launch.
+# Functions of the app that the list has around those of a launch, and after
+# those that nothing else uses.
 START, END = "flectar_launch_code_start", "flectar_launch_code_end"
+ONLY_END = "flectar_launch_only_end"
 SHT_SYMTAB = 2
-STT_FUNC = 2
+SHT_LLVM_ADDRSIG = 0x6FFF4C03
+SHF_EXCLUDE = 0x80000000
+SHN_LORESERVE = 0xFF00
+STT_OBJECT, STT_FUNC = 1, 2
+STT_SECTION, STT_FILE = 3, 4
 
 
 def stable_name(name):
@@ -76,8 +94,9 @@ def unnumbered(name):
     return re.sub(r"\d+", "", name) if "slint_generated" in name else name
 
 
-def functions(executable):
-    """The names in the symbol table of an executable that are functions."""
+def places(executable):
+    """The functions in the symbol table of an executable, as names and
+    addresses."""
     data = Path(executable).read_bytes()
     if data[:6] != b"\x7fELF\x02\x01":
         raise ValueError(f"{executable}: expected a little-endian 64-bit ELF file")
@@ -89,9 +108,14 @@ def functions(executable):
         if kind != SHT_SYMTAB:
             continue
         names = sections[link][1]
-        for name, info, _, section, _, length in struct.iter_unpack("<IBBHQQ", data[offset : offset + size]):
+        for name, info, _, section, address, length in struct.iter_unpack("<IBBHQQ", data[offset : offset + size]):
             if info & 15 == STT_FUNC and section and length:
-                yield data[names + name : data.index(0, names + name)].decode()
+                yield data[names + name : data.index(0, names + name)].decode(), address
+
+
+def functions(executable):
+    """The names in the symbol table of an executable that are functions."""
+    return (name for name, _ in places(executable))
 
 
 def in_order(names, used):
@@ -106,6 +130,85 @@ def in_order(names, used):
     gone = {unnumbered(name) for name in used if name not in known}
     front.update(dict.fromkeys(name for name in known if unnumbered(name) in gone))
     return [name for key in front for name in known[key]], found
+
+
+def without_shared(front, addresses):
+    """`front`, with those before ONLY_END whose code is also one's after it
+    moved behind it. LLD keeps equal functions once, at the first of their
+    places in the order, where the app would let go of what it still uses."""
+    if ONLY_END not in front:
+        return front
+    at = front.index(ONLY_END)
+    later = {address for name in front[at:] for address in addresses[name]}
+    only, shared = [], []
+    for name in front[:at]:
+        (only if later.isdisjoint(addresses[name]) else shared).append(name)
+    return [*only, ONLY_END, *shared, *front[at + 1 :]]
+
+
+def uleb128(number):
+    """The number in the variable length that ELF tables of indexes use."""
+    encoded = bytearray()
+    while number > 127:
+        encoded.append(number & 127 | 128)
+        number >>= 7
+    return bytes([*encoded, number])
+
+
+def list_named(path):
+    """Add the list of the symbols whose addresses matter to an object file of
+    Rust's, as Clang does with its own. `--icf=safe` merges what is not in it.
+
+    Without that list LLD merges nothing. Rust makes no promise about the address
+    of a function, or of a constant without a name (`unnamed_addr`). Such a
+    constant has no symbol, or one that starts with `anon.` if several object
+    files share it. The names of Rust's functions start with `_R`. What another
+    file defines is listed too, as Rust may compare the address of a C function,
+    and has no kind here."""
+    with open(path, "r+b") as file:
+        header = file.read(64)
+        if header[:6] != b"\x7fELF\x02\x01":
+            raise ValueError(f"{path}: expected a little-endian 64-bit ELF file")
+        table = struct.unpack_from("<Q", header, 40)[0]
+        size, count = struct.unpack_from("<HH", header, 58)
+        file.seek(table)
+        # With 65,280 sections or more, the first entry has their number.
+        first = file.read(size)
+        count = count or struct.unpack_from("<Q", first, 32)[0]
+        entries = bytearray(first + file.read(size * (count - 1)))
+        kinds = [struct.unpack_from("<I", entries, size * i + 4)[0] for i in range(count)]
+        if SHT_SYMTAB not in kinds or SHT_LLVM_ADDRSIG in kinds:
+            return
+
+        def content(section):
+            offset, length, link = struct.unpack_from("<QQI", entries, size * section + 24)
+            file.seek(offset)
+            return file.read(length), link
+
+        symbols = kinds.index(SHT_SYMTAB)
+        data, link = content(symbols)
+        names = content(link)[0]
+        free = {STT_FUNC: b"_R", STT_OBJECT: b"anon."}
+        listed = b"".join(
+            uleb128(index)
+            for index, (name, info, *_) in enumerate(struct.iter_unpack("<IBBHQQ", data))
+            if index
+            and info & 15 not in (STT_SECTION, STT_FILE)
+            and not names.startswith(free.get(info & 15, (b"_R", b"anon.")), name)
+        )
+        at = file.seek(0, os.SEEK_END)
+        file.write(listed + bytes(-(at + len(listed)) % 8))
+        table = file.tell()
+        entries += struct.pack("<IIQQQQIIQQ", 0, SHT_LLVM_ADDRSIG, SHF_EXCLUDE, 0, at, len(listed), symbols, 0, 1, 0)
+        count += 1
+        if count >= SHN_LORESERVE:
+            struct.pack_into("<Q", entries, 32, count)
+            count = 0
+        file.write(entries)
+        file.seek(40)
+        file.write(struct.pack("<Q", table))
+        file.seek(60)
+        file.write(struct.pack("<H", count))
 
 
 def lld(arguments):
@@ -123,7 +226,10 @@ def link(arguments):
     if with_lld is None:
         print("link-in-order: without an LLD, the functions keep their usual order", file=sys.stderr)
         return subprocess.run(command).returncode
-    command += with_lld
+    for part in arguments:
+        if part.endswith(".rcgu.o"):
+            list_named(part)
+    command += [*with_lld, "-Wl,--icf=safe"]
     output = command.index("-o") + 1
     with tempfile.TemporaryDirectory(dir=Path(command[output]).parent) as directory:
         named, listing = Path(directory, "named"), Path(directory, "order")
@@ -133,9 +239,12 @@ def link(arguments):
         if status:
             return status
         used = USED_FUNCTIONS.read_text().split()
-        front, found = in_order(functions(named), used)
+        addresses = {}
+        for name, address in places(named):
+            addresses.setdefault(name, set()).add(address)
+        front, found = in_order(addresses, used)
         named.unlink()
-        listing.write_text("\n".join(front))
+        listing.write_text("\n".join(without_shared(front, addresses)))
         count = f"this build has {found} of the {len(used)} listed functions"
         print(f"link-in-order: {count}", file=sys.stderr)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -147,7 +256,10 @@ def link(arguments):
             return 1
         # It would warn of every function that is in the program twice.
         ordered = ["-Xlinker", f"--symbol-ordering-file={listing}", "-Wl,--no-warn-symbol-ordering"]
-        return subprocess.run([*command, *ordered]).returncode
+        # An AppImage reads the code between them ahead (scripts/linux-elf.py),
+        # and only names for the dynamic linker stay in a stripped program.
+        marks = [part for mark in (START, END) for part in ("-Xlinker", f"--export-dynamic-symbol={mark}")]
+        return subprocess.run([*command, *ordered, *marks]).returncode
 
 
 def recorded(paths):
@@ -187,6 +299,9 @@ if __name__ == "__main__":
         for names in launch, later:
             if not any(name.startswith("_R") for name in names):
                 sys.exit("link-in-order: --list LAUNCH... -- LATER..., all recorded with --demangle=no")
-        print("\n".join(dict.fromkeys([START, *launch, END, *later])))
+        still = set(later)
+        only = [name for name in launch if name not in still]
+        both = [name for name in launch if name in still]
+        print("\n".join(dict.fromkeys([START, *only, ONLY_END, *both, END, *later])))
     else:
         sys.exit(link(sys.argv[1:]))

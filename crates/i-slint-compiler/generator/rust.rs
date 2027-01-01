@@ -1004,6 +1004,7 @@ fn handle_property_init(
     // instantiated once per property type instead of per (property type,
     // component). Globals are behind a plain Rc without a type-erased weak
     // form and keep the helpers that are generic over the component.
+    // Where the bindings of a component are created, there is a `self_weak`.
     let inner_component = ctx.current_sub_component().map(inner_component_id);
     let erased = inner_component.is_some();
     // A closure evaluating `body` on the component, in the form expected by
@@ -1072,6 +1073,7 @@ fn handle_property_init(
         // The erased helpers take functions with an extra unused `&()` argument, so that
         // erasing them does not change their arity. The global (non-erased) helpers don't.
         let unit_arg = if erased { quote!(, _: &()) } else { quote!() };
+        let component = if erased { quote!(self_weak) } else { quote!(&self_rc) };
         init.push(match binding_expression.kind {
             llr::BindingKind::Constant => {
                 let t = rust_property_type(prop_type).unwrap_or(quote!(_));
@@ -1085,7 +1087,7 @@ fn handle_property_init(
                 );
                 let set_property_state_binding = helper("set_property_state_binding");
                 quote! { {
-                    #set_property_state_binding(#rust_property, &self_rc, #binding_tokens);
+                    #set_property_state_binding(#rust_property, #component, #binding_tokens);
                 } }
             }
             llr::BindingKind::Normal => {
@@ -1101,7 +1103,7 @@ fn handle_property_init(
                         let details = self_closure(unit_arg.clone(), quote!((#anim, None)));
                         quote! { {
                             #set_animated_property_binding(
-                                #rust_property, &self_rc, #binding_tokens, #details);
+                                #rust_property, #component, #binding_tokens, #details);
                         } }
                     }
                     Some(llr::Animation::Transition(animation)) => {
@@ -1116,19 +1118,30 @@ fn handle_property_init(
                         );
                         quote! { {
                             #set_animated_property_binding(
-                                #rust_property, &self_rc, #binding_tokens, #details);
+                                #rust_property, #component, #binding_tokens, #details);
                         } }
                     }
                     None => {
                         let set_property_binding = helper("set_property_binding");
                         quote! { {
-                            #set_property_binding(#rust_property, &self_rc, #binding_tokens);
+                            #set_property_binding(#rust_property, #component, #binding_tokens);
                         } }
                     }
                 }
             }
         });
     }
+}
+
+/// Whether `handle_property_init` creates a binding for `prop`. A constant is set at once, and a
+/// callback gets its handler.
+fn has_binding(
+    prop: &llr::MemberReference,
+    expression: &llr::BindingExpression,
+    ctx: &EvaluationContext,
+) -> bool {
+    !matches!(expression.kind, llr::BindingKind::Constant)
+        && !matches!(ctx.property_ty(prop), Type::Callback(..))
 }
 
 /// The member `member` (a field offset) of the current component, or of the parent component
@@ -1376,6 +1389,45 @@ fn emit_in_chunks(
             quote!(Self::#name(#args)#question;)
         })
         .collect()
+}
+
+/// The body of `create_binding`, which runs the statement with the given `number`. As with
+/// [`emit_in_chunks`], many of them are split into functions, which are added to `chunk_fns`.
+fn generate_create_binding(
+    stmts: Vec<TokenStream>,
+    chunk_fns: &mut Vec<TokenStream>,
+) -> TokenStream {
+    let match_number = |first: usize, stmts: &[TokenStream]| {
+        let numbers = (first..).take(stmts.len()).map(|n| n as u32);
+        quote!(
+            let self_weak = sp::unwrap(_self.self_weak.get());
+            match number {
+                #(#numbers => { #stmts })*
+                _ => {}
+            }
+        )
+    };
+    if stmts.len() <= INIT_CHUNK_SIZE {
+        return match_number(0, &stmts);
+    }
+    let calls = stmts.chunks(INIT_CHUNK_SIZE).enumerate().map(|(i, chunk)| {
+        let name = format_ident!("create_binding_chunk_{i}");
+        let body = match_number(i * INIT_CHUNK_SIZE, chunk);
+        chunk_fns.push(quote!(
+            #[inline(never)]
+            fn #name(_self: ::core::pin::Pin<&Self>, number: u32) {
+                #body
+            }
+        ));
+        let i = i as u32;
+        quote!(#i => Self::#name(_self, number),)
+    });
+    let calls = calls.collect::<Vec<_>>();
+    let chunk_size = INIT_CHUNK_SIZE as u32;
+    quote!(match number / #chunk_size {
+        #(#calls)*
+        _ => {}
+    })
 }
 
 /// Generate the rust code for the given component.
@@ -1865,30 +1917,48 @@ fn generate_sub_component_body(
 
     // Initialize all properties which have an initial value in the slint file
     // This sets up also the callback handler and bindings
+    //
+    // `create_bindings` has the bindings that are created when they are first read, see
+    // `defer_bindings` in Slint's core. `init` only tells for which properties they are, for all
+    // that follow each other in one call.
+    let mut create_bindings = Vec::new();
+    let defer_bindings = |offsets: &mut Vec<TokenStream>, end: usize| {
+        let count = offsets.len();
+        let first = (end - count) as u32;
+        let offsets = std::mem::take(offsets);
+        (count > 0).then(|| {
+            quote!(sp::defer_bindings(_self, #first, {
+                const PROPERTIES: [sp::DeferredProperty<#inner_component_id>; #count] =
+                    [#(#offsets),*];
+                &PROPERTIES
+            });)
+        })
+    };
+    let mut deferred_offsets = Vec::new();
     for (prop, expression) in &component.property_init {
-        handle_property_init(prop, expression, &mut init, &ctx)
+        let has_binding = has_binding(prop, expression, &ctx);
+        let is_own = matches!(prop, llr::MemberReference::Relative { parent_level: 0, .. });
+        if has_binding && is_own {
+            handle_property_init(prop, expression, &mut create_bindings, &ctx);
+            let offset = const_property_offset(root, component, &prop.local());
+            deferred_offsets.push(quote!(sp::DeferredProperty::new(#offset)));
+        } else {
+            init.extend(defer_bindings(&mut deferred_offsets, create_bindings.len()));
+            let mut statement = Vec::new();
+            handle_property_init(prop, expression, &mut statement, &ctx);
+            if has_binding {
+                // A property of a global or of a parent can't tell which component to ask later.
+                let self_weak = quote!(let self_weak = sp::unwrap(_self.self_weak.get()););
+                init.push(quote!({ #self_weak #(#statement)* }));
+            } else {
+                init.extend(statement);
+            }
+        }
     }
+    init.extend(defer_bindings(&mut deferred_offsets, create_bindings.len()));
     if !component.const_properties.is_empty() {
         let offsets = component.const_properties.iter().map(|prop| {
-            let offset = const_path_offset(root, component, &prop.sub_component_path, |sc| {
-                match &prop.reference {
-                    llr::LocalMemberIndex::Property(index) => access_component_field_offset(
-                        &self::inner_component_id(sc),
-                        &ident(&sc.properties[*index].name),
-                    ),
-                    llr::LocalMemberIndex::Native { item_index, prop_name, .. } => {
-                        let item = &sc.items[*item_index];
-                        let item_field = access_component_field_offset(
-                            &self::inner_component_id(sc),
-                            &ident(&item.name),
-                        );
-                        let item_ty = ident(&item.ty.class_name);
-                        let prop = ident(prop_name);
-                        quote!(sp::compose_field_offsets(#item_field, sp::#item_ty::FIELD_OFFSETS.#prop()))
-                    }
-                    _ => unreachable!("only properties can be constant"),
-                }
-            });
+            let offset = const_property_offset(root, component, prop);
             quote!(sp::ErasedPropertyOffset::new(#offset))
         });
         let count = component.const_properties.len();
@@ -2060,6 +2130,25 @@ fn generate_sub_component_body(
         &mut chunk_fns,
     );
 
+    let binding_creator = (!create_bindings.is_empty()).then(|| format_ident!("binding_creator"));
+    let create_bindings_impl = binding_creator.as_ref().map(|binding_creator| {
+        let create_binding = generate_create_binding(create_bindings, &mut chunk_fns);
+        quote!(
+            impl sp::CreateBindings for #inner_component_id {
+                const CREATOR: sp::const_field_offset::FieldOffset<
+                    Self,
+                    sp::BindingCreator,
+                    sp::const_field_offset::AllowPin,
+                > = Self::FIELD_OFFSETS.#binding_creator();
+
+                fn create_binding(self: ::core::pin::Pin<&Self>, number: u32) {
+                    let _self = self;
+                    #create_binding
+                }
+            }
+        )
+    });
+
     let pinned_drop = is_item_tree_root && root.needs_window_adapter();
     let pin_macro = if pinned_drop { quote!(#[pin_drop]) } else { quote!(#[pin]) };
 
@@ -2221,29 +2310,51 @@ fn generate_sub_component_body(
         )
     });
 
-    let default = quote!(::core::default::Default::default());
-    let parent_init = parent_ctx.map(|_| quote!(parent: #default,));
+    let binding_creator_field =
+        binding_creator.as_ref().map(|name| quote!(pub(super) #name : sp::BindingCreator,));
+
+    // Every field of the struct below but the sub-components, which are filled in place.
+    let parent_name = parent_ctx.map(|_| format_ident!("parent"));
+    let default_names = binding_creator
+        .iter()
+        .chain(&item_names)
+        .chain(&popup_id_names)
+        .chain(&declared_property_vars)
+        .chain(&declared_callbacks)
+        .chain(&callback_tracker_names)
+        .chain(&repeater_names)
+        .chain(&change_tracker_names)
+        .chain(&timer_names)
+        .chain(&parent_name)
+        .collect::<Vec<_>>();
     quote!(
-        impl ::core::default::Default for #inner_component_id {
-            // Not inlined, so the optimizer can build each nested sub-component in place
-            // instead of in a stack temporary that is then moved.
+        impl #inner_component_id {
+            /// Fills a new component where it lies, so that no part of it is ever on the stack.
+            ///
+            /// If this panics, the fields that are already filled leak.
+            ///
+            /// # Safety
+            /// `this` must be valid for writes and aligned.
+            /// All of it is initialized when this returns.
             #[inline(never)]
-            fn default() -> Self {
-                Self {
-                    #(#item_names: #default,)*
-                    #(#sub_component_names: #default,)*
-                    #(#popup_id_names: #default,)*
-                    #(#declared_property_vars: #default,)*
-                    #(#declared_callbacks: #default,)*
-                    #(#callback_tracker_names: #default,)*
-                    #(#repeater_names: #default,)*
-                    #(#change_tracker_names: #default,)*
-                    #(#timer_names: #default,)*
-                    self_weak: #default,
-                    #parent_init
-                    globals: #default,
-                    tree_index: #default,
-                    tree_index_of_first_child: #default,
+            #[allow(unsafe_code)]
+            pub(super) unsafe fn fill(this: *mut Self) {
+                // Doesn't compile if a field is missing here.
+                let _ = |&Self {
+                    #(#default_names: _,)*
+                    #(#sub_component_names: _,)*
+                    self_weak: _,
+                    globals: _,
+                    tree_index: _,
+                    tree_index_of_first_child: _,
+                }: &Self| ();
+                unsafe {
+                    #(sp::vtable::write_default(&raw mut (*this).#default_names);)*
+                    #(#sub_component_types::fill(&raw mut (*this).#sub_component_names);)*
+                    sp::vtable::write_default(&raw mut (*this).self_weak);
+                    sp::vtable::write_default(&raw mut (*this).globals);
+                    sp::vtable::write_default(&raw mut (*this).tree_index);
+                    sp::vtable::write_default(&raw mut (*this).tree_index_of_first_child);
                 }
             }
         }
@@ -2253,6 +2364,8 @@ fn generate_sub_component_body(
         #[repr(C)]
         #pin_macro
         pub struct #inner_component_id {
+            // Must be the first field, see `CreateBindings`.
+            #binding_creator_field
             #(pub(super) #item_names : sp::#item_types,)*
             #(pub(super) #sub_component_names : #sub_component_types,)*
             #(pub(super) #popup_id_names : ::core::cell::Cell<sp::Option<::core::num::NonZeroU32>>,)*
@@ -2322,6 +2435,8 @@ fn generate_sub_component_body(
 
             #(#declared_functions)*
         }
+
+        #create_bindings_impl
 
         #item_tree_impl
 
@@ -2762,7 +2877,7 @@ fn generate_item_tree_body(
             Some(quote!(
                 impl sp::PinnedDrop for #inner_component_id {
                     fn drop(self: ::core::pin::Pin<&mut #inner_component_id>) {
-                        sp::vtable::new_vref!(let vref : VRef<sp::ItemTreeVTable> for sp::ItemTree = self.as_ref().get_ref());
+                        let vref = sp::vtable::VRef::new(self.as_ref().get_ref());
                         if let Some(wa) = self.globals().maybe_window_adapter_impl() {
                             sp::unregister_item_tree(self.as_ref(), vref, Self::item_array(), &wa);
                         }
@@ -2864,7 +2979,8 @@ fn generate_item_tree_body(
 
     let new_body = if is_root_component {
         quote!(
-            let self_rc = sp::VRc::new_with(Self::default);
+            #[allow(unsafe_code)]
+            let self_rc = unsafe { sp::VRc::new_in_place(|this| Self::fill(this)) };
             let self_dyn_rc = sp::VRc::into_dyn(self_rc.clone());
             let globals = #globals;
             let _ = sp::VRc::map(self_rc.clone(), |x| x).as_pin_ref().globals.set(globals.clone());
@@ -2876,7 +2992,10 @@ fn generate_item_tree_body(
     } else {
         quote!(
             let globals = #globals;
-            let self_rc = sp::VRc::<sp::ItemTreeVTable, Self>::new_with(Self::default);
+            #[allow(unsafe_code)]
+            let self_rc = unsafe {
+                sp::VRc::<sp::ItemTreeVTable, Self>::new_in_place(|this| Self::fill(this))
+            };
             #(let _ = self_rc.parent.set(parent as #parent_component_type);)*
             let _ = self_rc.globals.set(globals.clone());
             slint::private_unstable_api::new_item_tree(self_rc, #register_window_adapter_arg, globals, Self::init)
@@ -2887,6 +3006,9 @@ fn generate_item_tree_body(
         fn visit_children_item(self: ::core::pin::Pin<&Self>, index: isize, order: sp::TraversalOrder, visitor: sp::ItemVisitorRefMut<'_>)
             -> sp::VisitChildrenResult
         {
+            if sp::is_leaf_item(Self::item_tree(), index) {
+                return sp::VisitChildrenResult::CONTINUE;
+            }
             #z_sorted_visit_body
         }
 
@@ -6154,6 +6276,30 @@ fn const_path_offset(
         sc = &root.sub_components[sc.sub_components[*i].ty];
     }
     offsets.into_iter().rfold(leaf(sc), |acc, seg| quote!(sp::compose_field_offsets(#seg, #acc)))
+}
+
+/// The field offset of a property of `component` or of one of its sub-components, as
+/// [`const_path_offset`].
+fn const_property_offset(
+    root: &llr::CompilationUnit,
+    component: &llr::SubComponent,
+    prop: &llr::LocalMemberReference,
+) -> TokenStream {
+    const_path_offset(root, component, &prop.sub_component_path, |sc| match &prop.reference {
+        llr::LocalMemberIndex::Property(index) => access_component_field_offset(
+            &self::inner_component_id(sc),
+            &ident(&sc.properties[*index].name),
+        ),
+        llr::LocalMemberIndex::Native { item_index, prop_name, .. } => {
+            let item = &sc.items[*item_index];
+            let item_field =
+                access_component_field_offset(&self::inner_component_id(sc), &ident(&item.name));
+            let item_ty = ident(&item.ty.class_name);
+            let prop = ident(prop_name);
+            quote!(sp::compose_field_offsets(#item_field, sp::#item_ty::FIELD_OFFSETS.#prop()))
+        }
+        _ => unreachable!("not a property"),
+    })
 }
 
 /// Access a field offset via `FIELD_OFFSETS.field()`. The `FIELD_OFFSETS`

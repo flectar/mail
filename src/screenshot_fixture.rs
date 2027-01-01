@@ -253,6 +253,7 @@ fixture_row!(MailListEntry {
     group_kind,
     group_count,
     expanded,
+    parted,
     email_index,
     email
 });
@@ -430,8 +431,11 @@ fn apply(app: &AppWindow) {
         .set_selected_favicon(FixtureValue::read(&data["ReaderUi.selected_favicon"]));
     app.global::<ReaderUi>()
         .set_selected_has_favicon(FixtureValue::read(&data["ReaderUi.selected_has_favicon"]));
+    let text: slint::SharedString = FixtureValue::read(&data["ReaderUi.selected_plain_text"]);
     app.global::<ReaderUi>()
-        .set_selected_plain_text(FixtureValue::read(&data["ReaderUi.selected_plain_text"]));
+        .set_has_plain_text(!text.is_empty());
+    app.global::<ReaderUi>()
+        .on_plain_text(move |_| text.clone());
     app.global::<ReaderUi>()
         .set_selected_starred(FixtureValue::read(&data["ReaderUi.selected_starred"]));
     app.global::<ReaderUi>()
@@ -440,8 +444,22 @@ fn apply(app: &AppWindow) {
         .set_selected_mail_label_count(FixtureValue::read(
             &data["ReaderUi.selected_mail_label_count"],
         ));
-    app.set_emails(FixtureValue::read(&data["emails"]));
-    app.set_mail_list_entries(FixtureValue::read(&data["mail_list_entries"]));
+    app.set_email_count(
+        data["emails"]
+            .as_array()
+            .map_or(0, |rows| rows.len() as i32),
+    );
+    let entries: ModelRc<MailListEntry> = FixtureValue::read(&data["mail_list_entries"]);
+    let plain = |entry: &MailListEntry| !entry.is_header && !entry.email.selected;
+    for index in 1..entries.row_count() {
+        if let (Some(mut entry), Some(next)) =
+            (entries.row_data(index - 1), entries.row_data(index))
+        {
+            entry.parted = plain(&entry) && plain(&next);
+            entries.set_row_data(index - 1, entry);
+        }
+    }
+    app.set_mail_list_entries(entries);
     app.set_sidebar_rows(FixtureValue::read(&data["sidebar_rows"]));
     app.set_connected_accounts(FixtureValue::read(&data["connected_accounts"]));
     app.set_mail_profiles(FixtureValue::read(&data["mail_profiles"]));

@@ -861,8 +861,13 @@ export component SettingsTextRow inherits Rectangle {
     in property <color> title-color;
     in property <color> description-color;
     callback committed(string);
+    // Typing changed the text, which `committed` reports once it's done.
+    callback edited(string);
+    // Typing is done, whether or not it changed the saved text.
+    callback left();
 
     function commit(text: string) {
+        root.left();
         if text != root.value {
             root.committed(text);
         }
@@ -912,6 +917,7 @@ export component SettingsTextRow inherits Rectangle {
             text: root.value;
             placeholder-text: root.placeholder;
             input-label: root.title;
+            edited(text) => { root.edited(text); }
             accepted(text) => { root.commit(text); }
             changed has-focus => {
                 if !self.has-focus {
@@ -946,6 +952,7 @@ export component SettingsTextRow inherits Rectangle {
             text: root.value;
             placeholder-text: root.placeholder;
             input-label: root.title;
+            edited(text) => { root.edited(text); }
             accepted(text) => { root.commit(text); }
             changed has-focus => {
                 if !self.has-focus {

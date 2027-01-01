@@ -4,6 +4,7 @@
 //! answer again every quarter minute is soon enough to pause or resume
 //! downloads, and registers nothing with the system.
 
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::time::Duration;
 
 const EVERY: Duration = Duration::from_secs(15);
@@ -16,7 +17,7 @@ pub(super) fn watch(
     if crate::platform::connection_metered().is_none() {
         return false;
     }
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let mut tick = tokio::time::interval(EVERY);
         loop {
             tick.tick().await;

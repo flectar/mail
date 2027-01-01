@@ -8,6 +8,8 @@
 use super::*;
 use crate::tray_ui::FlectarTray;
 use flectar_mail_core::models::BackgroundSettings;
+#[cfg(desktop)]
+use flectar_mail_core::tasks::SpawnTask as _;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -19,6 +21,9 @@ const MINIMIZED_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Let Slint destroy the native surface and process pending property changes
 /// that may still own image references before returning memory.
 pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
+/// How long the window must stay hidden before it lets go of its mail view. A
+/// window shown again sooner still has it.
+const HIDDEN_RELEASE_DELAY: Duration = Duration::from_secs(60);
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
 
@@ -30,6 +35,11 @@ thread_local! {
 struct Lifecycle {
     minimized_release: Timer,
     hidden_trim: Timer,
+    hidden_release: Timer,
+    /// The hidden window has let go of what it can since it last showed.
+    released_while_hidden: Cell<bool>,
+    /// The app started in the background, and its window hasn't shown yet.
+    never_shown: Cell<bool>,
     /// The last minimized state reported by the platform.
     minimized: Cell<bool>,
     /// Rendering was suspended because the window stayed minimized.
@@ -51,15 +61,34 @@ struct Lifecycle {
     last_tray_click: Cell<Option<Instant>>,
 }
 
+/// The tray icon, which is there for as long as this is kept.
+pub(super) type KeptTray = Rc<std::cell::OnceCell<FlectarTray>>;
+
 pub(super) fn create_and_register_window_lifecycle(
     app: &AppWindow,
     runtime: &tokio::runtime::Handle,
+    start_hidden: bool,
     #[cfg(desktop)] instance: Option<Rc<single_instance::Primary>>,
-) -> Result<Option<FlectarTray>, slint::PlatformError> {
-    #[cfg(not(any(mobile, feature = "flatpak")))]
-    let tray = Some(FlectarTray::new()?);
-    #[cfg(any(mobile, feature = "flatpak"))]
-    let tray: Option<FlectarTray> = None;
+) -> Result<KeptTray, slint::PlatformError> {
+    LIFECYCLE.with(|lifecycle| lifecycle.never_shown.set(start_hidden));
+    let tray = KeptTray::default();
+    if cfg!(any(mobile, feature = "flatpak")) {
+        // No icon there.
+    } else if start_hidden {
+        let _ = tray.set(make_tray(app, runtime)?);
+    } else {
+        // The window doesn't wait for the icon, which takes a Mac about 30 ms.
+        let (app, runtime, tray) = (app.as_weak(), runtime.clone(), Rc::clone(&tray));
+        crate::next_frame::after_first_frame(move || {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            match make_tray(&app, &runtime) {
+                Ok(made) => drop(tray.set(made)),
+                Err(error) => tracing::error!(%error, "no tray icon"),
+            }
+        });
+    }
 
     LIFECYCLE.with(|lifecycle| {
         *lifecycle.main_window.borrow_mut() = Some(app.as_weak());
@@ -68,45 +97,6 @@ pub(super) fn create_and_register_window_lifecycle(
     app.set_integrations_available(cfg!(desktop));
     #[cfg(feature = "flatpak")]
     app.set_tray_supported(false);
-
-    if let Some(tray) = tray.as_ref() {
-        // The icon follows its setting however that changes: from Settings,
-        // a restored backup or a reset.
-        tray.set_enabled(app.get_show_tray_icon());
-        let tray_for_setting = tray.as_weak();
-        #[cfg(target_os = "macos")]
-        let app_for_tray_setting = app.as_weak();
-        app.on_show_tray_icon_changed(move |shown| {
-            if let Some(tray) = tray_for_setting.upgrade() {
-                tray.set_enabled(shown);
-            }
-            #[cfg(target_os = "macos")]
-            if let Some(app) = app_for_tray_setting.upgrade() {
-                sync_dock_icon(&app);
-            }
-        });
-        crate::tray::attach(app, tray, runtime);
-
-        let app_for_tray = app.as_weak();
-        tray.on_show_window(move || {
-            if let Some(app) = app_for_tray.upgrade() {
-                activate(&app, None);
-            }
-        });
-        let app_for_tray_click = app.as_weak();
-        tray.on_toggle_window(move || {
-            if let Some(app) = app_for_tray_click.upgrade() {
-                toggle_from_tray(&app);
-            }
-        });
-        let app_for_tray_quit = app.as_weak();
-        tray.on_quit_app(move || match app_for_tray_quit.upgrade() {
-            Some(app) => ask_to_quit(&app),
-            None => {
-                let _ = slint::quit_event_loop();
-            }
-        });
-    }
 
     // Opening the running app from the Dock or Finder shows its window.
     #[cfg(target_os = "macos")]
@@ -161,6 +151,17 @@ pub(super) fn create_and_register_window_lifecycle(
     });
     follow_answers(&app.global::<UnsavedChanges>(), app.as_weak());
 
+    // What kept a hidden window's mail view has ended.
+    let app_at_rest = app.as_weak();
+    app.on_view_at_rest(move || {
+        if app_at_rest
+            .upgrade()
+            .is_some_and(|app| !app.window().is_visible())
+        {
+            LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
+        }
+    });
+
     let app_for_close = app.as_weak();
     #[cfg(feature = "flatpak")]
     let runtime = runtime.clone();
@@ -206,6 +207,50 @@ pub(super) fn create_and_register_window_lifecycle(
         }
     });
 
+    Ok(tray)
+}
+
+fn make_tray(
+    app: &AppWindow,
+    runtime: &tokio::runtime::Handle,
+) -> Result<FlectarTray, slint::PlatformError> {
+    let tray = FlectarTray::new()?;
+    // The icon follows its setting however that changes: from Settings,
+    // a restored backup or a reset.
+    tray.set_enabled(app.get_show_tray_icon());
+    let tray_for_setting = tray.as_weak();
+    #[cfg(target_os = "macos")]
+    let app_for_tray_setting = app.as_weak();
+    app.on_show_tray_icon_changed(move |shown| {
+        if let Some(tray) = tray_for_setting.upgrade() {
+            tray.set_enabled(shown);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(app) = app_for_tray_setting.upgrade() {
+            sync_dock_icon(&app);
+        }
+    });
+    crate::tray::attach(app, &tray, runtime);
+
+    let app_for_tray = app.as_weak();
+    tray.on_show_window(move || {
+        if let Some(app) = app_for_tray.upgrade() {
+            activate(&app, None);
+        }
+    });
+    let app_for_tray_click = app.as_weak();
+    tray.on_toggle_window(move || {
+        if let Some(app) = app_for_tray_click.upgrade() {
+            toggle_from_tray(&app);
+        }
+    });
+    let app_for_tray_quit = app.as_weak();
+    tray.on_quit_app(move || match app_for_tray_quit.upgrade() {
+        Some(app) => ask_to_quit(&app),
+        None => {
+            let _ = slint::quit_event_loop();
+        }
+    });
     Ok(tray)
 }
 
@@ -326,7 +371,7 @@ pub(super) fn follow_answers(changes: &UnsavedChanges<'_>, app: slint::Weak<AppW
 #[cfg(feature = "flatpak")]
 pub(super) fn describe_background(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     let status = app.global::<I18n>().invoke_background_status().to_string();
-    runtime.spawn(crate::autostart::set_background_status(status));
+    runtime.spawn_task(crate::autostart::set_background_status(status));
 }
 
 pub(super) fn prepare_for_tray(app: &AppWindow) {
@@ -348,6 +393,23 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
     #[cfg(target_os = "macos")]
     schedule_dock_icon_sync(app.as_weak());
+    release_if_still_hidden(app);
+}
+
+/// Let go of what the hidden window shows, unless it is shown again soon.
+fn release_if_still_hidden(app: &AppWindow) {
+    let app = app.as_weak();
+    LIFECYCLE.with(|lifecycle| {
+        lifecycle.hidden_release.start(
+            slint::TimerMode::SingleShot,
+            HIDDEN_RELEASE_DELAY,
+            move || {
+                if let Some(app) = app.upgrade() {
+                    release_hidden(&app);
+                }
+            },
+        );
+    });
 }
 
 /// Whether the macOS Dock icon should hide: only when the user chose it,
@@ -395,8 +457,71 @@ fn schedule_dock_icon_sync(app: slint::Weak<AppWindow>) {
 /// Dock icon on macOS so the app has its menu bar and appears in Cmd+Tab.
 #[cfg(desktop)]
 pub(super) fn window_opened() {
+    #[cfg(linux_desktop)]
+    crate::launch_code::leaves_tray();
     #[cfg(target_os = "macos")]
     macos::set_dock_icon_visible(true);
+}
+
+/// Let go of what the hidden window shows, as far as it can be built again:
+/// the mail view, as when another view takes its place, and the caches. While
+/// a draft or a conversation is open in a window of its own, everything stays,
+/// and `window_closed` asks again.
+fn release_hidden(app: &AppWindow) {
+    if app.window().is_visible() || other_windows() > 0 {
+        return;
+    }
+    let never_shown = LIFECYCLE.with(|lifecycle| {
+        lifecycle.released_while_hidden.set(true);
+        lifecycle.never_shown.get()
+    });
+    // Before the window first shows there is no view, and `instantiate` would
+    // make all the others. A menu that was open goes with the view it belongs to.
+    if !never_shown && app.get_view_releasable() && !crate::popup_back::popup_open(app.window()) {
+        // Rows that came or went since the window hid move the list first, so
+        // that the place it is left at counts them.
+        instantiate(app);
+        app.invoke_release_view();
+        instantiate(app);
+        app.invoke_product_changed("".into());
+    }
+    slint::platform::software_renderer::clear_rendering_caches();
+    #[cfg(linux_desktop)]
+    crate::launch_code::stays_in_tray();
+    crate::memory::release_while_hidden();
+}
+
+/// Bring back the view `release_hidden` let go of. It takes the keys, unless
+/// they are with something outside it, such as a tab or a dialog.
+fn restore_view(app: &AppWindow) {
+    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
+    if !app.get_view_released() {
+        return;
+    }
+    use i_slint_core::input::FocusReason;
+    let window = i_slint_core::window::WindowInner::from_pub(app.window());
+    let outside = window.focus_item.borrow().clone();
+    app.invoke_restore_view();
+    instantiate(app);
+    if let Some(item) = outside.upgrade() {
+        // An activated window leaves the focus ring as it was, but gives the
+        // keys to nothing that is scrolled out of sight.
+        let reason = if item.is_visible() {
+            FocusReason::WindowActivation
+        } else {
+            FocusReason::Programmatic
+        };
+        window.set_focus_item(&item, true, reason);
+    }
+    if app.get_active_view() == "mail" {
+        app.invoke_product_changed("mail".into());
+    }
+}
+
+/// Slint creates and drops conditional elements at the next layout, which a
+/// hidden window doesn't get.
+fn instantiate(app: &AppWindow) {
+    i_slint_core::window::WindowInner::from_pub(app.window()).ensure_tree_instantiated();
 }
 
 /// The windows of the app's other than the main one: composers' and
@@ -426,10 +551,13 @@ pub(super) fn window_closed() {
     if let Some(app) = LIFECYCLE.with(|lifecycle| lifecycle.main_window.borrow().clone()) {
         schedule_dock_icon_sync(app);
     }
+    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
 }
 
 pub(super) fn show_from_tray(app: &AppWindow) {
     LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
+    #[cfg(linux_desktop)]
+    crate::launch_code::leaves_tray();
     #[cfg(target_os = "macos")]
     macos::set_dock_icon_visible(true);
     crate::window_chrome::before_show(app);
@@ -448,15 +576,15 @@ pub(super) fn show_from_tray(app: &AppWindow) {
         crate::gpu_start::abandoned();
         return;
     }
-    // A background start shows the window here first.
-    #[cfg(desktop)]
-    crate::window_places::shown(crate::window_places::Kind::Main, app);
     let (maximized, fullscreen) = LIFECYCLE.with(|lifecycle| {
         lifecycle.minimized.set(false);
+        lifecycle.released_while_hidden.set(false);
+        lifecycle.never_shown.set(false);
         lifecycle.hidden_state.take()
     });
     restore_window_state(app, maximized, fullscreen);
     crate::composer::tell_what_came_back(app);
+    restore_view(app);
     app.invoke_suspend_rendering(false);
     app.window().request_redraw();
     for hook in LIFECYCLE.with(|lifecycle| lifecycle.first_show.take()) {
@@ -564,7 +692,8 @@ pub(super) fn activate(app: &AppWindow, activation_token: Option<String>) {
 }
 
 /// Return memory freed by startup work that ran while the window is hidden,
-/// as after a background start. Hiding the window trims on its own.
+/// as after a background start, and let go of the rest a while later. Hiding
+/// the window does both on its own.
 pub(super) fn trim_while_hidden(app: &AppWindow) {
     if app.window().is_visible() {
         return;
@@ -576,6 +705,14 @@ pub(super) fn trim_while_hidden(app: &AppWindow) {
             release_free_memory,
         );
     });
+    // More mail doesn't put it off. While other windows are open, the last one
+    // to close asks for it.
+    let asked = LIFECYCLE.with(|lifecycle| {
+        lifecycle.hidden_release.running() || lifecycle.released_while_hidden.get()
+    });
+    if !asked && other_windows() == 0 {
+        release_if_still_hidden(app);
+    }
 }
 
 /// Run `hook` once the window is visible: now, or when a background start
@@ -852,7 +989,7 @@ fn request_background(
     app.set_sync_status(UiMessage::plain("Saving close behavior…"));
     let app = app.as_weak();
     let save_runtime = runtime.clone();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let refusal = background_refusal().await;
         let _ = app.upgrade_in_event_loop(move |app| {
             app.set_background_busy(false);
@@ -873,7 +1010,7 @@ fn request_background(
 /// tell the user when it does not.
 #[cfg(feature = "flatpak")]
 async fn background_refusal() -> Option<UiMessage> {
-    match tokio::task::spawn_blocking(crate::autostart::allow_background).await {
+    match flectar_mail_core::tasks::spawn_blocking(crate::autostart::allow_background).await {
         Ok(Ok(true)) => None,
         Ok(Ok(false)) => Some(UiMessage::plain(
             "Your desktop did not allow Flectar Mail to run in the background.",
@@ -933,7 +1070,7 @@ impl LaunchAtLogin {
         }
         let this = self.clone();
         let app = app.as_weak();
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_task(move || {
             use std::sync::atomic::Ordering;
             let _guard = this
                 .lock
@@ -958,7 +1095,7 @@ impl LaunchAtLogin {
         use std::sync::atomic::Ordering;
         let request = self.requests.fetch_add(1, Ordering::SeqCst) + 1;
         let this = self.clone();
-        self.runtime.spawn_blocking(move || {
+        self.runtime.spawn_blocking_task(move || {
             let _guard = this
                 .lock
                 .lock()
@@ -1076,5 +1213,377 @@ mod tests {
         assert!(!tray_click_counts(&last, after(450), double_click));
         assert!(tray_click_counts(&last, after(500), double_click));
         assert!(!tray_click_counts(&last, after(700), double_click));
+    }
+
+    /// The app's window, showing mail. The second one draws it.
+    fn mail_window() -> (
+        crate::AppWindow,
+        std::rc::Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
+    ) {
+        use slint::ComponentHandle;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, WindowAdapter};
+        use std::rc::Rc;
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = crate::AppWindow::new().unwrap();
+        app.window().set_size(slint::PhysicalSize::new(1320, 800));
+        app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::AccountRow {
+                id: 1,
+                ..Default::default()
+            },
+        ])));
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.set_active_view("mail".into());
+        app.show().unwrap();
+        for _ in 0..3 {
+            draw(&app, &window);
+        }
+        (app, window)
+    }
+
+    fn draw(
+        app: &crate::AppWindow,
+        window: &slint::platform::software_renderer::MinimalSoftwareWindow,
+    ) {
+        use slint::ComponentHandle;
+        slint::platform::update_timers_and_animations();
+        app.window().request_redraw();
+        window.draw_if_needed(|renderer| {
+            renderer.render(&mut vec![slint::Rgb8Pixel::default(); 1320 * 800], 1320);
+        });
+    }
+
+    /// A hidden window gets no layout. Mail that comes before its view goes
+    /// still counts in the place the list is left at.
+    #[test]
+    fn the_list_is_left_at_the_rows_it_showed() {
+        use slint::ComponentHandle;
+        let (app, window) = mail_window();
+        let entry = |id| crate::MailListEntry {
+            email: crate::EmailRow {
+                id,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let entries = std::rc::Rc::new(slint::VecModel::from(
+            (1..=60).map(entry).collect::<Vec<_>>(),
+        ));
+        app.set_email_count(60);
+        app.set_mail_list_entries(entries.clone().into());
+        let ui = app.global::<crate::TabsUi>();
+        ui.set_list_restore_view(
+            format!(
+                "{}\n{}\n{}",
+                app.get_selected_scope(),
+                app.get_search_query(),
+                app.get_search_filter()
+            )
+            .into(),
+        );
+        ui.set_list_restore(900.0);
+        ui.set_list_restore_request(ui.get_list_restore_request() + 1);
+        let began = Instant::now();
+        while (ui.get_list_offset() - 900.0).abs() > 1.0
+            && began.elapsed() < Duration::from_secs(20)
+        {
+            draw(&app, &window);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ui.set_list_restore(-1.0);
+        draw(&app, &window);
+        let left = ui.get_list_offset();
+        assert!((left - 900.0).abs() < 2.0, "the list is at {left}");
+        let height = ui.get_list_content_height() / 60.0;
+
+        app.hide().unwrap();
+        entries.insert(0, entry(61));
+        super::release_hidden(&app);
+        assert!(app.get_view_released());
+        let moved = ui.get_list_offset() - left;
+        assert!((moved - height).abs() < 2.0, "{moved} for {height}");
+        let whole = ui.get_list_content_height();
+        assert!((whole - 61.0 * height).abs() < 2.0, "{whole} for {height}");
+    }
+
+    /// Asks for a place of the mail list as tabs do for the view that is back.
+    fn ask_for_list_at(app: &crate::AppWindow, place: f32) {
+        use slint::ComponentHandle;
+        let ui = app.global::<crate::TabsUi>();
+        ui.set_list_restore_view(
+            format!(
+                "{}\n{}\n{}",
+                app.get_selected_scope(),
+                app.get_search_query(),
+                app.get_search_filter()
+            )
+            .into(),
+        );
+        ui.set_list_restore(place);
+        ui.set_list_restore_request(ui.get_list_restore_request() + 1);
+    }
+
+    /// One layout, a look at it and the changes it leads to. Whether there was any.
+    fn lay_out_once(app: &crate::AppWindow, look: impl FnOnce()) -> bool {
+        use slint::ComponentHandle;
+        let component = i_slint_core::window::WindowInner::from_pub(app.window()).component();
+        let laid_out = i_slint_core::item_tree::ensure_item_tree_instantiated(&component);
+        look();
+        i_slint_core::properties::ChangeTracker::run_change_handlers_once() || laid_out
+    }
+
+    /// New mail can push the open message out of the part of the list that
+    /// shows. A view that is built again goes to that message first, and the
+    /// list still comes back at the top it was left at, without room above
+    /// its first row, which is lower than the others.
+    #[test]
+    fn the_list_comes_back_at_its_top() {
+        use slint::ComponentHandle;
+        let (app, window) = mail_window();
+        app.global::<crate::MailListNavigation>()
+            .on_target(crate::mail_navigation::target);
+        let message = |id| crate::MailListEntry {
+            email: crate::EmailRow {
+                id,
+                selected: id == 5,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let entries = std::rc::Rc::new(slint::VecModel::from(vec![crate::MailListEntry {
+            is_header: true,
+            ..Default::default()
+        }]));
+        entries.extend((1..=28).map(message));
+        app.set_mail_list_entries(entries.clone().into());
+        for _ in 0..3 {
+            draw(&app, &window);
+        }
+        let ui = app.global::<crate::TabsUi>();
+        assert_eq!(ui.get_list_offset(), 0.0);
+
+        app.hide().unwrap();
+        super::release_hidden(&app);
+        for id in 101..=103 {
+            entries.insert(1, message(id));
+        }
+        app.show().unwrap();
+        super::restore_view(&app);
+        ask_for_list_at(&app, 0.0);
+        // One layout at a time, as the next one hides a wrong one.
+        let mut highest = 0.0_f32;
+        let began = Instant::now();
+        while ui.get_list_restore() >= 0.0 && began.elapsed() < Duration::from_secs(20) {
+            slint::platform::update_timers_and_animations();
+            for _ in 0..10 {
+                let more = lay_out_once(&app, || highest = highest.min(ui.get_list_offset()));
+                if !more {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(highest, 0.0, "room above the first row");
+        draw(&app, &window);
+        assert_eq!(ui.get_list_offset(), 0.0);
+    }
+
+    /// A mail list with these numbers of messages under its date headers.
+    fn list_mail_under_headers(app: &crate::AppWindow, groups: &[i32]) {
+        let mut rows = vec![];
+        let mut id = 0;
+        for messages in groups {
+            rows.push(crate::MailListEntry {
+                is_header: true,
+                ..Default::default()
+            });
+            for _ in 0..*messages {
+                id += 1;
+                rows.push(crate::MailListEntry {
+                    email: crate::EmailRow {
+                        id,
+                        subject: format!("Subject {id}.").into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            }
+        }
+        app.set_mail_list_entries(slint::ModelRc::new(slint::VecModel::from(rows)));
+    }
+
+    /// Lays out until nothing changes any more, over the timers as well. How
+    /// often that was, up to 100.
+    fn lay_out(app: &crate::AppWindow) -> u32 {
+        let mut rounds = 0;
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            while rounds < 100 && lay_out_once(app, || ()) {
+                rounds += 1;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        rounds
+    }
+
+    /// Close to the top a date header is just in the list or just out of it,
+    /// which changes the mean height of the rows and with it the place. Which
+    /// places that are depends on the groups, so this goes through all of them.
+    #[test]
+    fn a_list_left_near_its_top_comes_to_rest() {
+        use slint::ComponentHandle;
+        let (app, _window) = mail_window();
+        app.global::<crate::MailListNavigation>()
+            .on_target(crate::mail_navigation::target);
+        let ui = app.global::<crate::TabsUi>();
+        let mut wrong = vec![];
+        for first in [4, 7, 28] {
+            list_mail_under_headers(&app, &[first, 40 - first]);
+            for from in [200.0, 700.0] {
+                for to in (0..100_u8).step_by(3).map(f32::from) {
+                    ask_for_list_at(&app, from);
+                    lay_out(&app);
+                    ask_for_list_at(&app, to);
+                    let rounds = lay_out(&app);
+                    let at = ui.get_list_offset();
+                    if rounds >= 100 || at < 0.0 {
+                        wrong.push(format!(
+                            "{first} in the first group, {from} to {to}: {at}, {rounds} rounds"
+                        ));
+                    }
+                }
+            }
+            let began = Instant::now();
+            while ui.get_list_restore() >= 0.0 && began.elapsed() < Duration::from_secs(5) {
+                lay_out(&app);
+            }
+            assert_eq!(ui.get_list_restore(), -1.0, "it still asks");
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The first message that reaches below a line across the list, and where
+    /// its row starts.
+    fn message_at_the_line(app: &crate::AppWindow) -> (String, f32) {
+        use i_slint_core::accessibility::AccessibleStringProperty;
+        use i_slint_core::items::AccessibleRole;
+        use slint::ComponentHandle;
+        let component = i_slint_core::window::WindowInner::from_pub(app.window()).component();
+        let root = i_slint_core::item_tree::ItemRc::new_root(component);
+        let mut found: Option<(String, f32)> = None;
+        root.visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::ListItem {
+                let label = item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .unwrap_or_default();
+                let top = item.map_to_window(item.geometry().origin).y;
+                if label.contains("Subject ")
+                    && top + item.geometry().height() > 300.0
+                    && found.as_ref().is_none_or(|(_, other)| top < *other)
+                {
+                    found = Some((label.into(), top));
+                }
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        found.expect("the list shows a message")
+    }
+
+    /// Whoever comes back to a list finds the rows they left, not only the
+    /// same number: a row out of view counts as high as the mean of those in
+    /// view, so one number can stand for two places.
+    #[test]
+    fn a_list_comes_back_to_the_rows_it_showed() {
+        use slint::ComponentHandle;
+        let (app, _window) = mail_window();
+        app.global::<crate::MailListNavigation>()
+            .on_target(crate::mail_navigation::target);
+        let ui = app.global::<crate::TabsUi>();
+        // Here a header has just come into the rows laid out or just left
+        // them, and the list ends at the other place of the same number. That
+        // lasts until it counts with the heights of its rows.
+        let two_places = [
+            40, 260, 320, 420, 540, 620, 760, 860, 980, 1060, 1080, 1160, 1180, 1340,
+        ];
+        let mut wrong = vec![];
+        for (groups, height, step, steps, known) in [
+            (&[4, 36][..], 800, 3, 40, &[][..]),
+            (&[7, 33], 800, 3, 40, &[]),
+            (&[28, 12], 800, 3, 40, &[]),
+            (&[6, 2, 3, 2, 30], 1016, 20, 75, &two_places),
+        ] {
+            app.window()
+                .set_size(slint::PhysicalSize::new(1320, height));
+            list_mail_under_headers(&app, groups);
+            ask_for_list_at(&app, 0.0);
+            lay_out(&app);
+            ui.set_list_restore(-1.0);
+            // Scrolled there by hand.
+            let mut left = vec![];
+            for down in 0..steps {
+                left.push((down * step, ui.get_list_offset(), message_at_the_line(&app)));
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                        position: slint::LogicalPosition::new(480.0, 400.0),
+                        delta_x: 0.0,
+                        delta_y: -(step as f32),
+                    });
+                lay_out(&app);
+            }
+            for from in [0.0, 700.0] {
+                for (down, offset, (message, top)) in &left {
+                    ask_for_list_at(&app, from);
+                    lay_out(&app);
+                    ask_for_list_at(&app, *offset);
+                    let rounds = lay_out(&app);
+                    let (now, at) = message_at_the_line(&app);
+                    let moved = now != *message || (at - top).abs() > 1.0;
+                    if rounds >= 100 || moved && !known.contains(down) {
+                        wrong.push(format!(
+                            "{groups:?}, {down} down, from {from}: {message} at {top}, then {now} at {at}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The mail view takes the keys when it comes back, but not from
+    /// something outside it, such as a tab.
+    #[test]
+    fn the_keys_stay_outside_the_mail_view_that_comes_back() {
+        use i_slint_core::{input::FocusReason, window::WindowInner};
+        use slint::ComponentHandle;
+        let (app, _window) = mail_window();
+        let inner = WindowInner::from_pub(app.window());
+        let focused = || inner.focus_item.borrow().upgrade();
+        assert!(focused().is_some());
+
+        app.invoke_release_view();
+        super::instantiate(&app);
+        assert!(focused().is_none(), "the keys were in the mail view");
+        // All that can have the keys now is outside it.
+        inner.focus_next_item();
+        let outside = focused().expect("something outside the mail view");
+        super::restore_view(&app);
+        assert!(!app.get_view_released());
+        assert!(focused() == Some(outside.clone()));
+
+        // Keys that were in the view are in it again.
+        inner.set_focus_item(&outside, false, FocusReason::Programmatic);
+        app.invoke_release_view();
+        super::instantiate(&app);
+        super::restore_view(&app);
+        assert!(focused().is_some_and(|item| item != outside));
     }
 }

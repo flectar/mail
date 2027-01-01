@@ -202,18 +202,20 @@ impl<T> ItemCache<T> {
         item_rc: &ItemRc,
         update_fn: impl FnOnce() -> T,
     ) -> std::cell::RefMut<'_, T> {
-        self.get_or_update_cache_entry_ref_unless(item_rc, update_fn, |_| false)
+        self.get_or_renew_cache_entry_ref(item_rc, |_| false, |_| (), |_| update_fn())
     }
 
     /// Like [`Self::get_or_update_cache_entry_ref`], but also computes the value again when
-    /// `is_stale` returns `true` for the cached one.
+    /// `is_stale` returns `true` for the cached one, and hands `renew` what `take` took out of
+    /// the value it replaces, so that `renew` can use it again.
     ///
     /// The entry is updated in place, so whatever depends on it keeps being notified of changes.
-    pub fn get_or_update_cache_entry_ref_unless(
+    pub fn get_or_renew_cache_entry_ref<Old>(
         &self,
         item_rc: &ItemRc,
-        update_fn: impl FnOnce() -> T,
         is_stale: impl FnOnce(&T) -> bool,
+        take: impl FnOnce(&mut T) -> Old,
+        renew: impl FnOnce(Option<Old>) -> T,
     ) -> std::cell::RefMut<'_, T> {
         let component = &(**item_rc.item_tree()) as *const _;
         let index = item_rc.index();
@@ -225,13 +227,16 @@ impl<T> ItemCache<T> {
                     let entry = entry.get_mut();
                     let stale = is_stale(&entry.data);
                     let mut tracker = entry.dependency_tracker.take();
+                    let renewed = stale || tracker.as_ref().is_none_or(|t| t.is_dirty());
+                    let old = renewed.then(|| take(&mut entry.data));
+                    // `renew` may come back to this cache, so it isn't borrowed meanwhile.
                     drop(borrowed);
                     let pinned_tracker =
                         tracker.get_or_insert_with(|| Box::pin(Default::default())).as_ref();
                     let maybe_new_data = if stale {
-                        Some(pinned_tracker.evaluate(update_fn))
+                        Some(pinned_tracker.evaluate(|| renew(old)))
                     } else {
-                        pinned_tracker.evaluate_if_dirty(update_fn)
+                        pinned_tracker.evaluate_if_dirty(|| renew(old))
                     };
                     let mut borrowed = self.map.borrow_mut();
                     let e = borrowed.get_mut(&component).unwrap().get_mut(&index).unwrap();
@@ -242,7 +247,7 @@ impl<T> ItemCache<T> {
                 }
                 std::collections::hash_map::Entry::Vacant(_) => {
                     drop(borrowed);
-                    let new_entry = crate::graphics::CachedGraphicsData::new(update_fn);
+                    let new_entry = crate::graphics::CachedGraphicsData::new(|| renew(None));
                     self.map.borrow_mut().get_mut(&component).unwrap().insert(index, new_entry);
                 }
             }
@@ -292,8 +297,11 @@ pub fn render_item_children(
                 RenderingResult::ContinueRenderingChildren
             };
 
-            if matches!(render_result, RenderingResult::ContinueRenderingChildren) {
+            if matches!(render_result, RenderingResult::ContinueRenderingChildren)
+                && renderer.enters_children(item)
+            {
                 render_item_children(renderer, component, index as isize, window_adapter);
+                renderer.leaves_children(item);
             }
             renderer.restore_state();
             VisitChildrenResult::CONTINUE
@@ -546,6 +554,7 @@ pub trait HasFont {
 }
 
 #[allow(missing_docs)]
+#[derive(Clone, PartialEq)]
 pub enum PlainOrStyledText {
     Plain(SharedString),
     Styled(crate::styled_text::StyledText),
@@ -887,6 +896,15 @@ pub trait ItemRenderer {
             Some(item_geometry.size),
         )
     }
+
+    /// Called before the children of `item` are rendered. They are left out if this returns false,
+    /// because nothing below the item is in the part of the window that is drawn.
+    fn enters_children(&mut self, _item: Pin<ItemRef>) -> bool {
+        true
+    }
+
+    /// Called after the children of `item` were rendered, if [`Self::enters_children`] returned true.
+    fn leaves_children(&mut self, _item: Pin<ItemRef>) {}
 
     fn window(&self) -> &crate::window::WindowInner;
 

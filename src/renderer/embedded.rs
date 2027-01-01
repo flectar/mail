@@ -201,8 +201,7 @@ mod tests {
     fn shown(html: &str) -> String {
         crate::renderer::prepare_email_html(html)
             .unwrap()
-            .plain_text
-            .clone()
+            .plain_text()
     }
 
     #[test]

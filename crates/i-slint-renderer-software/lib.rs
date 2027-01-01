@@ -61,7 +61,7 @@ use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderer};
 use i_slint_core::renderer::RendererSealed;
 use i_slint_core::textlayout::{AbstractFont, FontMetrics, TextParagraphLayout};
 use i_slint_core::window::{WindowAdapter, WindowInner};
-use i_slint_core::{Brush, Color, Coord, ImageInner, StaticTextures};
+use i_slint_core::{Brush, Color, Coord, ImageInner, InternalToken, StaticTextures};
 #[allow(unused)]
 use num_traits::Float;
 use num_traits::NumCast;
@@ -512,6 +512,9 @@ fn region_line_ranges(
     next_validity
 }
 
+mod kept_fills;
+#[cfg(feature = "std")]
+mod kept_shapes;
 mod target_pixel_buffer;
 
 #[cfg(not(feature = "experimental"))]
@@ -520,6 +523,15 @@ use target_pixel_buffer::TexturePixelFormat;
 struct TargetPixelSlice<'a, T> {
     data: &'a mut [T],
     pixel_stride: usize,
+    /// The picture on screen, where `data` holds an older one.
+    shown: Option<ShownPicture<'a, T>>,
+}
+
+struct ShownPicture<'a, T> {
+    data: &'a [T],
+    pixel_stride: usize,
+    /// Where the older picture differs, each as x, y, width and height.
+    changed: &'a [[usize; 4]],
 }
 
 impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelSlice<'a, T> {
@@ -532,6 +544,39 @@ impl<'a, T: TargetPixel> target_pixel_buffer::TargetPixelBuffer for TargetPixelS
 
     fn num_lines(&self) -> usize {
         self.data.len() / self.pixel_stride
+    }
+
+    fn may_draw(&self) -> bool {
+        false
+    }
+
+    fn catch_up(&mut self, region: &PhysicalRegion) {
+        let Some(shown) = self.shown.take() else { return };
+        let mut drawn = Vec::new();
+        for &[x, y, width, height] in shown.changed {
+            let (right, bottom) = (x + width, y + height);
+            let mut line = y;
+            while line < bottom {
+                let end = region_line_ranges(region, line as i16, &mut drawn)
+                    .map_or(bottom, |end| bottom.min(end as usize));
+                for line in line..end {
+                    let to = &mut self.data[line * self.pixel_stride..][..right];
+                    let from = &shown.data[line * shown.pixel_stride..][..right];
+                    let mut start = x;
+                    for range in &drawn {
+                        let next = right.min(range.start as usize);
+                        if start < next {
+                            to[start..next].copy_from_slice(&from[start..next]);
+                        }
+                        start = start.max(range.end as usize);
+                    }
+                    if start < right {
+                        to[start..].copy_from_slice(&from[start..]);
+                    }
+                }
+                line = end;
+            }
+        }
     }
 }
 
@@ -579,6 +624,9 @@ impl SoftwareRenderer {
             "buffer of size {} with {pixels_per_line} pixels per line is too small to handle a window of size {size:?}",
             buffer_pixel_count
         );
+        #[cfg(feature = "systemfonts")]
+        crate::fonts::vectorfont::begin_picture();
+        let keeps_fills = !buffer.may_draw();
         let buffer_renderer = SceneBuilder::new(
             size,
             factor,
@@ -589,6 +637,10 @@ impl SoftwareRenderer {
                 dirty_region: Default::default(),
                 scale_factor: factor,
                 clips: Vec::new(),
+                #[cfg(feature = "systemfonts")]
+                letters: Default::default(),
+                keeps_fills,
+                kept: Default::default(),
             },
             rotation,
             #[cfg(feature = "systemfonts")]
@@ -610,6 +662,7 @@ impl SoftwareRenderer {
                     size,
                 );
 
+                renderer.actual_renderer.processor.buffer.catch_up(&dirty_region);
                 renderer.actual_renderer.processor.dirty_region = dirty_region.clone();
                 if !renderer
                     .actual_renderer
@@ -623,12 +676,10 @@ impl SoftwareRenderer {
                         if gradient_background.is_none() {
                             TargetPixel::blend(&mut bg, background.color().into());
                         }
-                        renderer.actual_renderer.processor.foreach_ranges(
-                            &dirty_region.bounding_rect(),
-                            |_, buffer, _, _| {
-                                buffer.fill(bg);
-                            },
-                        );
+                        renderer
+                            .actual_renderer
+                            .processor
+                            .fill(dirty_region.bounding_rect().to_box2d(), bg);
                     }
                     if let Some(gradient) = gradient_background {
                         renderer.actual_renderer.draw_window_background_gradient(gradient);
@@ -654,6 +705,7 @@ impl SoftwareRenderer {
                 }
 
                 self.measure_frame_rendered(&mut renderer);
+                renderer.actual_renderer.processor.paint_kept_fills();
 
                 dirty_region
             })
@@ -677,6 +729,7 @@ impl SoftwareRenderer {
         factor: ScaleFactor,
         size: PhysicalSize,
     ) -> PhysicalRegion {
+        let mut changed = None;
         match self.repaint_buffer_type.get() {
             RepaintBufferType::NewBuffer => {
                 // NewBuffer always redraws the full screen, so skip dirty region
@@ -685,12 +738,12 @@ impl SoftwareRenderer {
                 self.partial_rendering_state.clear_cache();
             }
             RepaintBufferType::ReusedBuffer => {
-                self.partial_rendering_state.apply_dirty_region(
+                changed = Some(self.partial_rendering_state.apply_dirty_region(
                     renderer,
                     components,
                     logical_size,
                     None,
-                );
+                ));
             }
             RepaintBufferType::SwappedBuffers => {
                 let dirty_region_for_this_frame = self.partial_rendering_state.apply_dirty_region(
@@ -712,6 +765,13 @@ impl SoftwareRenderer {
             size,
             alignment,
         );
+        // The next frame may go into the other of two buffers, which misses this one. A frame
+        // without a change isn't shown, and what the one before it changed still counts.
+        if let Some(changed) = changed
+            && physical_region.iter().next().is_some()
+        {
+            self.prev_frame_dirty.set(changed);
+        }
         // A region that ends within a pixel is rounded out as well, as at a fractional scale
         // factor. Whatever else is in that pixel has to be drawn again too.
         let rounded_out = renderer.dirty_region.iter().any(|dirty_box| {
@@ -1254,6 +1314,15 @@ impl RendererSealed for SoftwareRenderer {
     fn supports_transformations(&self) -> bool {
         false
     }
+
+    fn pointer_is_outside_of_children(
+        &self,
+        item: Pin<i_slint_core::items::ItemRef>,
+        in_window: LogicalPoint,
+        in_item: LogicalPoint,
+    ) -> bool {
+        self.partial_rendering_state.pointer_is_outside_of_children(item, in_window, in_item)
+    }
 }
 
 /// Only the vector font path can hand off to parley, so this is only ever asked under
@@ -1462,6 +1531,8 @@ fn prepare_scene(
     size: PhysicalSize,
     software_renderer: &SoftwareRenderer,
 ) -> (Scene, Brush) {
+    #[cfg(feature = "systemfonts")]
+    crate::fonts::vectorfont::begin_picture();
     let factor = ScaleFactor::new(window.scale_factor());
     let prepare_scene = SceneBuilder::new(
         size,
@@ -1558,6 +1629,20 @@ trait ProcessScene {
         clip: PhysicalRect,
         rounded_clips: &[RoundedClip],
     );
+    /// Prepares for the letters of a run, all in this clip. Returns whether
+    /// [`Self::process_letter`] can draw them, without a [`target_pixel_buffer::DrawTextureArgs`]
+    /// for each.
+    #[cfg(feature = "systemfonts")]
+    fn begin_letters(&mut self, _clip: PhysicalRect, _rounded_clips: &[RoundedClip]) -> bool {
+        false
+    }
+    /// Draws a letter of the run in `color`. `coverage` has a byte for each pixel of `rect`.
+    /// Returns false if it's cut by a rounded corner and has to go through
+    /// [`Self::process_target_texture`].
+    #[cfg(feature = "systemfonts")]
+    fn process_letter(&mut self, _rect: TextRect, _coverage: &[u8], _color: Color) -> bool {
+        false
+    }
     fn process_rectangle(
         &mut self,
         _: &target_pixel_buffer::DrawRectangleArgs,
@@ -1664,6 +1749,46 @@ fn shape_clips<'a>(
         .filter(|clip| clip.touches_corner(geometry.size))
 }
 
+/// The squares of the clip's rounded corners. A command outside of them isn't cut, as with
+/// [`ShapeClip::touches_corner`].
+fn corner_boxes(clip: &RoundedClip) -> impl Iterator<Item = euclid::Box2D<i32, PhysicalPx>> {
+    let rect = clip.rect.to_box2d().cast::<i32>();
+    let radius = clip.radius;
+    [
+        (radius.top_left, rect.min, 1, 1),
+        (radius.top_right, euclid::point2(rect.max.x, rect.min.y), -1, 1),
+        (radius.bottom_right, rect.max, -1, -1),
+        (radius.bottom_left, euclid::point2(rect.min.x, rect.max.y), 1, -1),
+    ]
+    .into_iter()
+    .filter(|(radius, ..)| *radius > 0)
+    .map(|(radius, corner, right, down)| {
+        let radius = radius as i32;
+        euclid::Box2D::from_points([corner, corner + euclid::vec2(radius * right, radius * down)])
+    })
+}
+
+/// The part of `lines` in which no rounded corner cuts a command in `geometry`.
+fn lines_between_corners(
+    rounded_clips: &[RoundedClip],
+    geometry: &PhysicalRect,
+    mut lines: core::ops::Range<i16>,
+) -> core::ops::Range<i16> {
+    let area = geometry.to_box2d().cast::<i32>();
+    for corner in rounded_clips.iter().flat_map(corner_boxes).filter(|c| c.intersects(&area)) {
+        // Below the corner or above it, whichever has more lines. Both ends stay within the
+        // geometry, so they fit.
+        let below = corner.max.y.max(lines.start as i32)..lines.end as i32;
+        let above = lines.start as i32..corner.min.y.min(lines.end as i32);
+        let longer = if below.end - below.start >= above.end - above.start { below } else { above };
+        if longer.is_empty() {
+            return lines.start..lines.start;
+        }
+        lines = longer.start as i16..longer.end as i16;
+    }
+    lines
+}
+
 /// Whether the `TargetPixelBuffer` hooks may draw a command in `geometry`.
 /// They can't clip to a rounded shape.
 fn hook_can_draw(rounded_clips: &[RoundedClip], geometry: impl FnOnce() -> PhysicalRect) -> bool {
@@ -1757,6 +1882,9 @@ fn process_rectangle_impl(
     }
 
     if !radius.is_zero() {
+        if color.alpha == 0 && border_color.alpha == 0 {
+            return;
+        }
         processor.process_rounded_rectangle(
             clipped.round().cast(),
             RoundedRectangle {
@@ -1908,13 +2036,40 @@ fn gradient_commands(
     }
 }
 
-struct RenderToBuffer<'a, TargetPixelBuffer> {
-    buffer: &'a mut TargetPixelBuffer,
+struct RenderToBuffer<'a, B: target_pixel_buffer::TargetPixelBuffer> {
+    buffer: &'a mut B,
     dirty_range_cache: Vec<core::ops::Range<i16>>,
     dirty_region: PhysicalRegion,
     scale_factor: ScaleFactor,
     /// Reused by every command, so drawing doesn't allocate.
     clips: Vec<ShapeClip>,
+    #[cfg(feature = "systemfonts")]
+    letters: LetterAreas,
+    /// Whether opaque fills wait in `kept` for what covers them.
+    keeps_fills: bool,
+    kept: kept_fills::KeptFills<B::TargetPixel>,
+}
+
+/// Something opaque with fewer pixels between its rounded corners isn't worth the parts it's drawn
+/// in, nor those it cuts from what it hides.
+const PIXELS_WORTH_PARTS: i32 = 64 * 64;
+
+/// Whether so many `lines` of something opaque in `geometry` are worth drawing them on their own.
+fn is_worth_parts(geometry: &PhysicalRect, lines: &core::ops::Range<i16>) -> bool {
+    let lines = lines.end as i32 - lines.start as i32;
+    lines > 0 && lines * geometry.width() as i32 >= PIXELS_WORTH_PARTS
+}
+
+/// Where the letters of a run may be drawn, worked out once for all of them.
+#[cfg(feature = "systemfonts")]
+#[derive(Default)]
+struct LetterAreas {
+    /// The parts of the run's clip that are repainted. They don't overlap.
+    areas: Vec<euclid::Box2D<i32, PhysicalPx>>,
+    /// The squares of the rounded corners that cut into the run's clip.
+    corners: Vec<euclid::Box2D<i32, PhysicalPx>>,
+    /// Whether fills in the run's clip aren't painted yet.
+    over_kept_fills: bool,
 }
 
 impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
@@ -1962,6 +2117,55 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
         }
     }
 
+    /// Fills `area` with an opaque color, or with the window's background, now or once something is
+    /// drawn on it.
+    fn fill(&mut self, area: euclid::Box2D<i16, PhysicalPx>, pixel: B::TargetPixel) {
+        if !self.keeps_fills {
+            self.paint_fill(area, pixel);
+            return;
+        }
+        let repainted = self.dirty_region.iter_box().filter_map(|dirty| dirty.intersection(&area));
+        if let Some(area) = repainted.reduce(|a, b| a.union(&b)) {
+            self.kept.add(area, pixel);
+            self.paint_surplus_fills();
+        }
+    }
+
+    fn paint_fill(&mut self, area: euclid::Box2D<i16, PhysicalPx>, pixel: B::TargetPixel) {
+        self.foreach_ranges(&area.to_rect(), |_, buffer, _, _| buffer.fill(pixel));
+    }
+
+    /// Paints the lines of the fills that something in `geometry` will be drawn on.
+    #[inline]
+    fn show_below(&mut self, geometry: &PhysicalRect) {
+        if self.kept.may_touch(geometry) {
+            while let Some((area, pixel)) = self.kept.take_below(geometry) {
+                self.paint_fill(area, pixel);
+            }
+            self.paint_surplus_fills();
+        }
+    }
+
+    fn paint_surplus_fills(&mut self) {
+        while let Some((area, pixel)) = self.kept.take_surplus() {
+            self.paint_fill(area, pixel);
+        }
+    }
+
+    /// Paints what is still kept. Has to come before anyone sees the buffer.
+    fn paint_kept_fills(&mut self) {
+        while let Some((area, pixel)) = self.kept.take() {
+            self.paint_fill(area, pixel);
+        }
+    }
+
+    /// Whether a shape in `geometry` is small enough to keep it, and no corner cuts it.
+    #[cfg(feature = "std")]
+    fn may_keep_shape(&self, geometry: &PhysicalRect, rounded_clips: &[RoundedClip]) -> bool {
+        kept_shapes::is_small(geometry.size, self.scale_factor)
+            && shape_clips(rounded_clips, geometry).next().is_none()
+    }
+
     fn draw_clipped(
         &mut self,
         geometry: PhysicalRect,
@@ -1969,8 +2173,28 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
         own_clip: Option<ShapeClip>,
         cmd: &impl draw_functions::LineCommand<B::TargetPixel>,
     ) {
+        self.draw_clipped_lines(geometry, geometry.y_range(), rounded_clips, own_clip, cmd);
+    }
+
+    /// Draws only the `lines` of a command in `geometry`.
+    fn draw_clipped_lines(
+        &mut self,
+        geometry: PhysicalRect,
+        lines: core::ops::Range<i16>,
+        rounded_clips: &[RoundedClip],
+        own_clip: Option<ShapeClip>,
+        cmd: &impl draw_functions::LineCommand<B::TargetPixel>,
+    ) {
+        let drawn = PhysicalRect::new(
+            euclid::point2(geometry.min_x(), lines.start),
+            euclid::size2(geometry.width(), lines.end - lines.start),
+        );
+        if drawn.is_empty() {
+            return;
+        }
+        self.show_below(&drawn);
         if rounded_clips.is_empty() && own_clip.is_none() {
-            self.foreach_ranges(&geometry, |line, buffer, extra_left_clip, extra_right_clip| {
+            self.foreach_ranges(&drawn, |line, buffer, extra_left_clip, extra_right_clip| {
                 cmd.draw_line(
                     &geometry,
                     PhysicalLength::new(line),
@@ -1984,7 +2208,7 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> RenderToBuffer<'_, B> {
         let mut clips = core::mem::take(&mut self.clips);
         clips.clear();
         clips.extend(shape_clips(rounded_clips, &geometry).chain(own_clip));
-        self.foreach_ranges(&geometry, |line, buffer, extra_left_clip, extra_right_clip| {
+        self.foreach_ranges(&drawn, |line, buffer, extra_left_clip, extra_right_clip| {
             draw_functions::draw_clipped_line(
                 &geometry,
                 PhysicalLength::new(line),
@@ -2041,7 +2265,75 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
             return;
         };
 
+        if self.kept.may_touch(&geometry) && texture.is_opaque() {
+            let lines = lines_between_corners(rounded_clips, &geometry, geometry.y_range());
+            if is_worth_parts(&geometry, &lines) {
+                self.kept.hide(euclid::Box2D::new(
+                    euclid::point2(geometry.min_x(), lines.start),
+                    euclid::point2(geometry.max_x(), lines.end),
+                ));
+                self.paint_surplus_fills();
+            }
+        }
+
         self.draw_clipped(geometry, rounded_clips, None, &texture);
+    }
+
+    #[cfg(feature = "systemfonts")]
+    fn begin_letters(&mut self, clip: PhysicalRect, rounded_clips: &[RoundedClip]) -> bool {
+        if self.buffer.may_draw() {
+            return false;
+        }
+        let LetterAreas { areas, corners, over_kept_fills } = &mut self.letters;
+        *over_kept_fills = self.kept.may_touch(&clip);
+        areas.clear();
+        let mut line = clip.min_y();
+        while line < clip.max_y()
+            && let Some(next) =
+                region_line_ranges(&self.dirty_region, line, &mut self.dirty_range_cache)
+        {
+            let next = next.min(clip.max_y());
+            areas.extend(self.dirty_range_cache.iter().filter_map(|range| {
+                let area = euclid::Box2D::new(
+                    euclid::point2(range.start.max(clip.min_x()), line),
+                    euclid::point2(range.end.min(clip.max_x()), next),
+                );
+                (!area.is_empty()).then(|| area.cast())
+            }));
+            line = next;
+        }
+        corners.clear();
+        let clip = clip.to_box2d().cast::<i32>();
+        corners.extend(rounded_clips.iter().flat_map(corner_boxes).filter(|c| c.intersects(&clip)));
+        true
+    }
+
+    #[cfg(feature = "systemfonts")]
+    fn process_letter(&mut self, rect: TextRect, coverage: &[u8], color: Color) -> bool {
+        let letter = rect.to_box2d();
+        if self.letters.corners.iter().any(|corner| corner.intersects(&letter)) {
+            return false;
+        }
+        let width = rect.width() as usize;
+        for at in 0..self.letters.areas.len() {
+            let Some(part) = self.letters.areas[at].intersection(&letter) else { continue };
+            if self.letters.over_kept_fills {
+                self.show_below(&part.to_rect().cast());
+            }
+            let left = (part.min.x - letter.min.x) as usize;
+            let rows = coverage.chunks_exact(width).skip((part.min.y - letter.min.y) as usize);
+            for (line, row) in (part.min.y..part.max.y).zip(rows) {
+                TargetPixel::blend_coverage_slice(
+                    &mut self.buffer.line_slice(line as usize)
+                        [part.min.x as usize..part.max.x as usize],
+                    &row[left..left + part.width() as usize],
+                    color,
+                    color.alpha(),
+                    InternalToken,
+                );
+            }
+        }
+        true
     }
 
     fn process_rectangle(
@@ -2070,6 +2362,26 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         rr: RoundedRectangle,
         rounded_clips: &[RoundedClip],
     ) {
+        if self.keeps_fills
+            && let Some((lines, columns)) = rr.opaque_middle(&geometry)
+        {
+            let lines = lines_between_corners(rounded_clips, &geometry, lines);
+            if is_worth_parts(&geometry, &lines) {
+                for (from, to, color) in columns {
+                    self.fill(
+                        euclid::Box2D::new(
+                            euclid::point2(from, lines.start),
+                            euclid::point2(to, lines.end),
+                        ),
+                        TargetPixel::from_rgb(color.red, color.green, color.blue),
+                    );
+                }
+                for lines in [geometry.min_y()..lines.start, lines.end..geometry.max_y()] {
+                    self.draw_clipped_lines(geometry, lines, rounded_clips, None, &rr);
+                }
+                return;
+            }
+        }
         self.draw_clipped(geometry, rounded_clips, None, &rr);
     }
 
@@ -2079,7 +2391,25 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         color: PremultipliedRgbaColor,
         rounded_clips: &[RoundedClip],
     ) {
-        self.draw_clipped(geometry, rounded_clips, None, &draw_functions::SolidColor(color));
+        let cmd = draw_functions::SolidColor(color);
+        if self.keeps_fills && color.alpha == u8::MAX && !geometry.is_empty() {
+            let all = geometry.y_range();
+            let lines = lines_between_corners(rounded_clips, &geometry, all.clone());
+            if lines == all || is_worth_parts(&geometry, &lines) {
+                self.fill(
+                    euclid::Box2D::new(
+                        euclid::point2(geometry.min_x(), lines.start),
+                        euclid::point2(geometry.max_x(), lines.end),
+                    ),
+                    TargetPixel::from_rgb(color.red, color.green, color.blue),
+                );
+                for lines in [all.start..lines.start, lines.end..all.end] {
+                    self.draw_clipped_lines(geometry, lines, rounded_clips, None, &cmd);
+                }
+                return;
+            }
+        }
+        self.draw_clipped(geometry, rounded_clips, None, &cmd);
     }
 
     fn process_linear_gradient(
@@ -2089,6 +2419,18 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         rounded_clips: &[RoundedClip],
         clip: Option<ShapeClip>,
     ) {
+        #[cfg(feature = "std")]
+        if let Some(clip) = clip
+            && self.may_keep_shape(&geometry, rounded_clips)
+            && !B::TargetPixel::DITHERS
+            && let Some(shape) = kept_shapes::gradient(geometry.size, &g, clip, self.scale_factor)
+        {
+            self.show_below(&geometry);
+            self.foreach_ranges(&geometry, |line, buffer, left, _| {
+                shape.draw_line((line - geometry.min_y()) as usize, left as usize, buffer);
+            });
+            return;
+        }
         self.draw_clipped(geometry, rounded_clips, clip, &g);
     }
     fn process_radial_gradient(
@@ -2115,6 +2457,18 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         shadow: BoxShadowCommand,
         rounded_clips: &[RoundedClip],
     ) {
+        #[cfg(feature = "std")]
+        if shadow.is_whole
+            && self.may_keep_shape(&geometry, rounded_clips)
+            && let Some(kept) = kept_shapes::shadow(&geometry, &shadow, self.scale_factor)
+        {
+            self.show_below(&geometry);
+            self.foreach_ranges(&geometry, |line, buffer, left, _| {
+                let line = (line - geometry.min_y()) as usize;
+                kept.draw_line(line, left as usize, shadow.color(), buffer);
+            });
+            return;
+        }
         self.draw_clipped(geometry, rounded_clips, None, &shadow);
     }
 
@@ -2128,6 +2482,9 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         fill_rule: FillRule,
         rounded_clips: &[RoundedClip],
     ) {
+        if let Some(drawn) = path_geometry.intersection(&clip_geometry) {
+            self.show_below(&drawn);
+        }
         path::render_filled_path(
             &commands,
             &path_geometry,
@@ -2150,6 +2507,9 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         stroke_style: path::StrokeStyle<'_>,
         rounded_clips: &[RoundedClip],
     ) {
+        if let Some(drawn) = path_geometry.intersection(&clip_geometry) {
+            self.show_below(&drawn);
+        }
         path::render_stroked_path(
             &commands,
             &path_geometry,
@@ -2710,14 +3070,52 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
                 )
                 .round()
                 .cast();
-                if let Some(buffer) = svg_cache::render(image_inner, svg_target_size) {
-                    let buf_size = buffer.size().cast::<f32>();
+                let in_one_color = colorize.alpha() > 0;
+                if let Some(buffer) = svg_cache::render(image_inner, svg_target_size, in_one_color)
+                {
+                    let buffer_rect = PhysicalRect::from_size(euclid::size2(
+                        buffer.width() as i16,
+                        buffer.height() as i16,
+                    ));
 
-                    let alpha = if colorize.alpha() > 0 {
+                    let alpha = if in_one_color {
                         colorize.alpha() as u16 * global_alpha_u16 / 255
                     } else {
                         global_alpha_u16
                     } as u8;
+
+                    let source_rect = PhysicalRect::from_untyped(
+                        &source_rect
+                            .cast::<f32>()
+                            .scale(
+                                buffer.width() as f32 / orig.width,
+                                buffer.height() as f32 / orig.height,
+                            )
+                            .round()
+                            .cast(),
+                    );
+
+                    // An icon in its own size is drawn as a letter is.
+                    #[cfg(feature = "systemfonts")]
+                    if let SharedBufferData::AlphaMap { data, sdf: false, .. } = &buffer
+                        && tiled.is_none()
+                        && self.rotation.orientation == RenderingRotation::NoRotation
+                        && source_rect == buffer_rect
+                        && target_rect.size == buffer_rect.size.cast()
+                        && self.processor.begin_letters(clipped_target.cast(), &self.rounded_clips)
+                        && self.processor.process_letter(
+                            target_rect.cast(),
+                            data.as_slice(),
+                            Color::from_argb_u8(
+                                alpha,
+                                colorize.red(),
+                                colorize.green(),
+                                colorize.blue(),
+                            ),
+                        )
+                    {
+                        return;
+                    }
 
                     let tiling = tiled.map(|tile_o| target_pixel_buffer::TilingInfo {
                         offset_x: (tile_o.x as f32 * -source_to_target_x).round() as _,
@@ -2730,19 +3128,10 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
 
                     let t = target_pixel_buffer::DrawTextureArgs {
                         data: target_pixel_buffer::TextureDataContainer::Shared {
-                            buffer: SharedBufferData::SharedImage(buffer),
-                            source_rect: PhysicalRect::from_untyped(
-                                &source_rect
-                                    .cast::<f32>()
-                                    .scale(
-                                        buf_size.width / orig.width,
-                                        buf_size.height / orig.height,
-                                    )
-                                    .round()
-                                    .cast(),
-                            ),
+                            buffer,
+                            source_rect,
                         },
-                        colorize: (colorize.alpha() > 0).then_some(colorize),
+                        colorize: in_one_color.then_some(colorize),
                         alpha,
                         dst_x: target_rect.origin.x as _,
                         dst_y: target_rect.origin.y as _,
@@ -3854,6 +4243,10 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
         let color = self.alpha_color(brush.color);
         let text_rgb = [brush.color.red(), brush.color.green(), brush.color.blue()];
         let Some(physical_clip) = self.physical_clip() else { return };
+        let run = font.glyph_run(brush.stroke, Some(text_rgb));
+        // The rows of a rotated letter don't lie along the lines of the buffer.
+        let directly = self.rotation.orientation == RenderingRotation::NoRotation
+            && self.processor.begin_letters(physical_clip, &self.rounded_clips);
         let physical_clip = physical_clip.cast::<i32>();
 
         for positioned_glyph in glyphs_it {
@@ -3867,7 +4260,7 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
 
             // Quantize the horizontal position to SUBPIXEL_BINS positions per pixel.
             // The integer part is the blit origin; the fractional part is rendered
-            // into the glyph coverage (see `render_vector_glyph`) instead of being
+            // into the glyph coverage (see `VectorGlyphRun::glyph`) instead of being
             // discarded. This keeps inter-glyph spacing even: snapping the pen to a
             // whole pixel (truncate or round) redistributes the sub-pixel advances
             // unevenly between neighboring glyph pairs.
@@ -3875,26 +4268,26 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
             let dst_int_x = quantized_x.div_euclid(SUBPIXEL_BINS);
             let subpixel_bin = quantized_x.rem_euclid(SUBPIXEL_BINS) as u8;
 
-            let Some(glyph) = font.render_vector_glyph(
-                id,
-                subpixel_bin,
-                brush.stroke,
-                Some(text_rgb),
-                slint_context,
-            ) else {
+            let Some(glyph) = run.glyph(id, subpixel_bin, slint_context) else {
                 continue;
             };
 
-            let gl_y = PhysicalLength::new(glyph.y.truncate() as i16);
-            let target_rect: TextRect = euclid::Rect::<f32, PhysicalPx>::new(
-                euclid::Point2D::new(
-                    dst_int_x as f32 + glyph.glyph_origin_x,
-                    abs_y.round() + (-gl_y - glyph.height).get() as f32,
+            let size = glyph.size().cast();
+            let target_rect = TextRect::new(
+                TextPoint::new(
+                    dst_int_x.saturating_add(glyph.left),
+                    (abs_y.round() as i32).saturating_sub(glyph.bottom + size.height),
                 ),
-                glyph.size().cast(),
+                size,
             )
-            .cast()
             .transformed(self.rotation);
+
+            if directly
+                && let fonts::VectorGlyphPixels::AlphaMap(coverage) = &glyph.pixels
+                && self.processor.process_letter(target_rect, coverage, color)
+            {
+                continue;
+            }
 
             let Some(clipped_target) = physical_clip.intersection(&target_rect) else {
                 continue;
@@ -3907,13 +4300,15 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
                 fonts::VectorGlyphPixels::AlphaMap(alpha_map) => (
                     SharedBufferData::AlphaMap {
                         data: alpha_map.into(),
-                        width: glyph.pixel_stride,
+                        width: glyph.width.get() as u16,
                         sdf: false,
                     },
                     Some(color),
                 ),
                 fonts::VectorGlyphPixels::Color(pixels) => (
-                    SharedBufferData::SharedImage(SharedImageBuffer::RGBA8Premultiplied(pixels)),
+                    SharedBufferData::SharedImage(SharedImageBuffer::RGBA8Premultiplied(
+                        SharedPixelBuffer::clone(&pixels),
+                    )),
                     None,
                 ),
             };
@@ -3945,9 +4340,22 @@ fn render_region(
     scale_factor: ScaleFactor,
     draw: impl FnOnce(&mut dyn ProcessScene),
 ) -> Vec<PremultipliedRgbaColor> {
+    render_region_keeping(true, screen_size, region, scale_factor, draw)
+}
+
+/// Like [`render_region`], and keeps fills back until something is drawn on them, or not.
+#[cfg(test)]
+fn render_region_keeping(
+    keeps_fills: bool,
+    screen_size: PhysicalSize,
+    region: &[PhysicalRect],
+    scale_factor: ScaleFactor,
+    draw: impl FnOnce(&mut dyn ProcessScene),
+) -> Vec<PremultipliedRgbaColor> {
     let pixel_count = screen_size.width as usize * screen_size.height as usize;
     let mut data = alloc::vec![PremultipliedRgbaColor::default(); pixel_count];
-    let mut buffer = TargetPixelSlice { data: &mut data, pixel_stride: screen_size.width as usize };
+    let mut buffer =
+        TargetPixelSlice { data: &mut data, pixel_stride: screen_size.width as usize, shown: None };
     let mut rectangles = [euclid::Box2D::default(); PHYSICAL_REGION_MAX_SIZE];
     for (r, dst) in region.iter().zip(rectangles.iter_mut()) {
         *dst = r.to_box2d();
@@ -3958,8 +4366,13 @@ fn render_region(
         dirty_region: PhysicalRegion { rectangles, count: region.len() },
         scale_factor,
         clips: Vec::new(),
+        #[cfg(feature = "systemfonts")]
+        letters: Default::default(),
+        keeps_fills,
+        kept: Default::default(),
     };
     draw(&mut processor);
+    processor.paint_kept_fills();
     data
 }
 
@@ -4017,6 +4430,418 @@ fn rounded_rectangle_partial_render_is_identical() {
         assert_partial_render_is_identical(screen_size, clip, &region, |processor, clip| {
             processor.process_rectangle(&args, *clip, &[])
         });
+    }
+}
+
+/// Numbers that look random, the same in every run.
+#[cfg(test)]
+struct TestNumbers(u32);
+
+#[cfg(test)]
+impl TestNumbers {
+    /// The next number in `range`.
+    fn within(&mut self, range: core::ops::Range<i16>) -> i16 {
+        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
+        range.start + ((self.0 >> 8) % (range.end - range.start) as u32) as i16
+    }
+
+    /// A rectangle that isn't empty within `size`.
+    fn rect(&mut self, size: PhysicalSize) -> PhysicalRect {
+        let (x, y) = (self.within(0..size.width), self.within(0..size.height));
+        let width = self.within(1..size.width - x + 1);
+        euclid::rect(x, y, width, self.within(1..size.height - y + 1))
+    }
+}
+
+#[cfg(feature = "systemfonts")]
+#[test]
+fn letters_of_a_run_match_textures() {
+    let screen = PhysicalSize::new(70, 50);
+    let mut numbers = TestNumbers(1);
+    let (mut direct, mut cut) = (0, 0);
+    for _ in 0..1000 {
+        let region: Vec<_> = (0..numbers.within(1..4)).map(|_| numbers.rect(screen)).collect();
+        let rounded_clips: Vec<_> = (0..numbers.within(0..3))
+            .map(|_| {
+                let origin = euclid::point2(numbers.within(0..15), numbers.within(0..10));
+                let size = euclid::size2(numbers.within(30..55), numbers.within(30..40));
+                let rect = PhysicalRect::new(origin, size);
+                let radius = numbers.within(0..size.height / 2);
+                RoundedClip { rect, radius: PhysicalBorderRadius::new_uniform(radius) }
+            })
+            .collect();
+        let Some(clip) = clip_to_rounded_clips(&rounded_clips, numbers.rect(screen)) else {
+            continue;
+        };
+        let color = Color::from_argb_u8(numbers.within(1..256) as u8, 200, 100, 50);
+        let letters: Vec<(TextRect, alloc::rc::Rc<[u8]>)> = (0..6)
+            .map(|_| {
+                let (width, height) = (numbers.within(1..13), numbers.within(1..15));
+                let origin = euclid::point2(numbers.within(-9..70), numbers.within(-9..50));
+                let coverage = (0..width * height).map(|_| numbers.within(0..256) as u8).collect();
+                (PhysicalRect::new(origin, euclid::size2(width, height)).cast(), coverage)
+            })
+            .collect();
+
+        let mut draw = |directly: bool| {
+            render_region(screen, &region, ScaleFactor::new(1.), |processor| {
+                let directly = directly && processor.begin_letters(clip, &rounded_clips);
+                for (rect, coverage) in &letters {
+                    if directly && processor.process_letter(*rect, coverage, color) {
+                        direct += 1;
+                        continue;
+                    }
+                    cut += directly as u32;
+                    let Some(clip) = rect.intersection(&clip.cast()) else { continue };
+                    let size = rect.size.cast::<i16>();
+                    let texture = target_pixel_buffer::DrawTextureArgs {
+                        data: target_pixel_buffer::TextureDataContainer::Shared {
+                            buffer: SharedBufferData::AlphaMap {
+                                data: coverage.clone().into(),
+                                width: size.width as u16,
+                                sdf: false,
+                            },
+                            source_rect: PhysicalRect::from_size(size),
+                        },
+                        colorize: Some(color),
+                        alpha: color.alpha(),
+                        dst_x: rect.origin.x as _,
+                        dst_y: rect.origin.y as _,
+                        dst_width: size.width as _,
+                        dst_height: size.height as _,
+                        rotation: RenderingRotation::NoRotation,
+                        tiling: None,
+                    };
+                    processor.process_target_texture(&texture, clip.cast(), &rounded_clips);
+                }
+            })
+        };
+        let (found, expected) = (draw(true), draw(false));
+        assert!(
+            bytemuck::cast_slice::<_, u8>(&found) == bytemuck::cast_slice::<_, u8>(&expected),
+            "{letters:?} in {clip:?}, {rounded_clips:?} and {region:?}"
+        );
+    }
+    assert!(direct > 1000 && cut > 100, "{direct} letters directly, {cut} not");
+}
+
+/// Draws what `numbers` choose: backgrounds, cards and pictures, and what lies on them.
+#[cfg(test)]
+fn draw_something(
+    numbers: &mut TestNumbers,
+    processor: &mut dyn ProcessScene,
+    screen: PhysicalSize,
+) {
+    let rounded_clips: Vec<_> = (0..numbers.within(0..3))
+        .map(|_| {
+            let rect = numbers.rect(screen);
+            let mut corner = || numbers.within(0..rect.width().min(rect.height()) / 2 + 1);
+            let radius = PhysicalBorderRadius::new(corner(), corner(), corner(), corner());
+            RoundedClip { rect, radius }
+        })
+        .collect();
+    let rect = numbers.rect(screen);
+    let Some(clip) = clip_to_rounded_clips(&rounded_clips, PhysicalRect::from_size(screen)) else {
+        return;
+    };
+    let Some(clipped) = rect.intersection(&clip) else { return };
+    let kind = numbers.within(0..13);
+    let mut color = |alpha| {
+        let mut channel = || numbers.within(0..256) as u8;
+        Color::from_argb_u8(alpha, channel(), channel(), channel())
+    };
+    match kind {
+        0..4 => {
+            let color = color(if kind == 0 { 120 } else { 255 });
+            processor.process_simple_rectangle(clipped, color.into(), &rounded_clips);
+        }
+        4..8 => {
+            let (inner, border) = (color(255), color([0, 90, 255, 255][kind as usize - 4]));
+            let mut radius = || numbers.within(0..30.min(rect.width().min(rect.height()) / 2 + 1));
+            let args = target_pixel_buffer::DrawRectangleArgs {
+                x: rect.min_x() as f32 - 20.,
+                y: rect.min_y() as f32 - 20.,
+                width: rect.width() as f32 + 25.,
+                height: rect.height() as f32 + 25.,
+                top_left_radius: radius() as f32,
+                top_right_radius: radius() as f32,
+                bottom_right_radius: radius() as f32,
+                bottom_left_radius: radius() as f32,
+                border_width: numbers.within(0..9) as f32 / 2.,
+                background: Brush::SolidColor(inner),
+                border: Brush::SolidColor(border),
+                alpha: 255,
+                rotation: RenderingRotation::NoRotation,
+            };
+            // Cut on some of the sides, on all of them or on none.
+            let clip = numbers.rect(screen).intersection(&clip).unwrap_or(clip);
+            processor.process_rectangle(&args, clip, &rounded_clips);
+        }
+        12 => {
+            let rectangle = RoundedRectangle {
+                shape: RoundedShape {
+                    radius: PhysicalBorderRadius::new_uniform(4),
+                    ..Default::default()
+                },
+                width: PhysicalLength::new(5),
+                border_color: color(90).into(),
+                inner_color: color(255).into(),
+            };
+            processor.process_rounded_rectangle(clipped, rectangle, &rounded_clips);
+        }
+        #[cfg(feature = "systemfonts")]
+        10 => {
+            let color = color(255);
+            if processor.begin_letters(clip, &rounded_clips) {
+                for x in 0..5 {
+                    let place = rect.origin + euclid::vec2(x * 12 - 30, 0);
+                    let letter = PhysicalRect::new(place, euclid::size2(9, 11));
+                    processor.process_letter(letter.cast(), &[200; 99], color);
+                }
+            }
+        }
+        #[cfg(feature = "path")]
+        11 => {
+            let size = rect.size.cast::<f32>();
+            let commands = alloc::vec![
+                path::Command::MoveTo(zeno::Point::new(size.width / 2., 0.)),
+                path::Command::LineTo(zeno::Point::new(size.width, size.height)),
+                path::Command::LineTo(zeno::Point::new(0., size.height)),
+                path::Command::Close,
+            ];
+            let paint = path::Paint::Solid(color(255).into());
+            let rule = FillRule::default();
+            processor.process_filled_path(rect, clip, commands, paint, rule, &rounded_clips);
+        }
+        _ => {
+            // A picture, opaque or as a letter is.
+            let opaque = kind == 8;
+            let alpha = if clipped.min_x() % 3 == 0 { 130 } else { 255 };
+            let size = rect.size;
+            let pixels = size.width as u32 * size.height as u32;
+            let buffer = if opaque {
+                let bytes: Vec<u8> = (0..pixels * 3).map(|n| (n * 7) as u8).collect();
+                SharedBufferData::SharedImage(SharedImageBuffer::RGB8(
+                    SharedPixelBuffer::clone_from_slice(
+                        &bytes,
+                        size.width as u32,
+                        size.height as u32,
+                    ),
+                ))
+            } else {
+                let bytes: alloc::rc::Rc<[u8]> = (0..pixels).map(|n| (n * 7) as u8).collect();
+                SharedBufferData::AlphaMap {
+                    data: bytes.into(),
+                    width: size.width as u16,
+                    sdf: false,
+                }
+            };
+            let texture = target_pixel_buffer::DrawTextureArgs {
+                data: target_pixel_buffer::TextureDataContainer::Shared {
+                    buffer,
+                    source_rect: PhysicalRect::from_size(size),
+                },
+                colorize: (!opaque).then(|| color(255)),
+                alpha,
+                dst_x: rect.origin.x as _,
+                dst_y: rect.origin.y as _,
+                dst_width: size.width as _,
+                dst_height: size.height as _,
+                rotation: RenderingRotation::NoRotation,
+                tiling: None,
+            };
+            processor.process_target_texture(&texture, clip, &rounded_clips);
+        }
+    }
+}
+
+#[test]
+fn kept_fills_leave_the_same_picture() {
+    let screen = PhysicalSize::new(120, 200);
+    for seed in 0..1200 {
+        let draw = |keeps_fills| {
+            let mut numbers = TestNumbers(seed);
+            let mut region: Vec<_> =
+                (0..numbers.within(1..4)).map(|_| numbers.rect(screen)).collect();
+            if seed % 2 == 0 {
+                region = alloc::vec![PhysicalRect::from_size(screen)];
+            }
+            let one = ScaleFactor::new(1.);
+            render_region_keeping(keeps_fills, screen, &region, one, |processor| {
+                for _ in 0..numbers.within(1..60) {
+                    draw_something(&mut numbers, processor, screen);
+                }
+            })
+        };
+        let (found, expected) = (draw(true), draw(false));
+        for (at, (found, expected)) in found.iter().zip(&expected).enumerate() {
+            assert_eq!(
+                bytemuck::bytes_of(found),
+                bytemuck::bytes_of(expected),
+                "pixel {} of line {} with {seed}",
+                at % 120,
+                at / 120
+            );
+        }
+    }
+}
+
+/// A picture drawn in one color looks the same when only its coverage was kept.
+#[test]
+fn coverage_draws_what_its_picture_does() {
+    let screen = PhysicalSize::new(60, 50);
+    let mut numbers = TestNumbers(5);
+    let mut drawn = 0;
+    for round in 0..1500 {
+        let size = euclid::size2(numbers.within(1..24), numbers.within(1..24));
+        let bytes: Vec<u8> = (0..size.width as u32 * size.height as u32 * 4)
+            .map(|_| [0, 255, numbers.within(0..256) as u8][numbers.within(0..3) as usize])
+            .collect();
+        let (width, height) = (size.width as u32, size.height as u32);
+        let picture = if round % 2 == 0 {
+            SharedImageBuffer::RGBA8(SharedPixelBuffer::clone_from_slice(&bytes, width, height))
+        } else {
+            SharedImageBuffer::RGBA8Premultiplied(SharedPixelBuffer::clone_from_slice(
+                &bytes, width, height,
+            ))
+        };
+        let coverage = svg_cache::coverage(&picture).unwrap();
+        assert_eq!((coverage.width(), coverage.height()), (width as usize, height as usize));
+        let as_it_is = numbers.within(0..2) == 0;
+        let mut length = |own| if as_it_is { own } else { numbers.within(1..40) } as usize;
+        let (dst_width, dst_height) = (length(size.width), length(size.height));
+        let source_rect = if as_it_is { PhysicalRect::from_size(size) } else { numbers.rect(size) };
+        let texture = |buffer| target_pixel_buffer::DrawTextureArgs {
+            data: target_pixel_buffer::TextureDataContainer::Shared { buffer, source_rect },
+            colorize: Some(Color::from_argb_u8(200, 30, 160, 250)),
+            alpha: [255, 200, 3][round % 3],
+            dst_x: 7,
+            dst_y: 5,
+            dst_width,
+            dst_height,
+            rotation: [
+                RenderingRotation::NoRotation,
+                RenderingRotation::Rotate90,
+                RenderingRotation::Rotate180,
+                RenderingRotation::Rotate270,
+            ][round / 2 % 4],
+            tiling: (round % 5 == 0).then_some(target_pixel_buffer::TilingInfo {
+                offset_x: 2,
+                offset_y: 1,
+                scale_x: 1.,
+                scale_y: 1.,
+                gap_x: 0,
+                gap_y: 0,
+            }),
+        };
+        let clip = numbers.rect(screen);
+        let [found, expected] = [coverage, SharedBufferData::SharedImage(picture)].map(|buffer| {
+            let whole = [PhysicalRect::from_size(screen)];
+            render_region(screen, &whole, ScaleFactor::new(1.), |processor| {
+                let ground = Color::from_rgb_u8(240, 100, 9).into();
+                processor.process_simple_rectangle(whole[0], ground, &[]);
+                processor.process_target_texture(&texture(buffer), clip, &[]);
+            })
+        });
+        assert!(
+            bytemuck::cast_slice::<_, u8>(&found) == bytemuck::cast_slice::<_, u8>(&expected),
+            "round {round}"
+        );
+        drawn += expected.iter().filter(|pixel| pixel.red != 240).count();
+    }
+    assert!(drawn > 10000, "{drawn}");
+}
+
+#[test]
+fn a_picture_hides_only_what_its_corners_leave() {
+    let screen = PhysicalSize::new(100, 90);
+    let whole = PhysicalRect::from_size(screen);
+    for radius in [0, 6, 20] {
+        for rect in [euclid::rect(5, 5, 90, 80), euclid::rect(0, 0, 100, 60)] {
+            let picture = PhysicalRect::from_size(euclid::size2(90, 80));
+            let pixels = SharedPixelBuffer::clone_from_slice(&[77; 90 * 80 * 3], 90, 80);
+            let texture = target_pixel_buffer::DrawTextureArgs {
+                data: target_pixel_buffer::TextureDataContainer::Shared {
+                    buffer: SharedBufferData::SharedImage(SharedImageBuffer::RGB8(pixels)),
+                    source_rect: picture,
+                },
+                colorize: None,
+                alpha: 255,
+                dst_x: 5,
+                dst_y: 5,
+                dst_width: 90,
+                dst_height: 80,
+                rotation: RenderingRotation::NoRotation,
+                tiling: None,
+            };
+            let radius = PhysicalBorderRadius::new_uniform(radius);
+            let draw = |keeps_fills| {
+                let one = ScaleFactor::new(1.);
+                render_region_keeping(keeps_fills, screen, &[whole], one, |processor| {
+                    let red = Color::from_rgb_u8(255, 0, 0).into();
+                    processor.process_simple_rectangle(whole, red, &[]);
+                    processor.process_target_texture(
+                        &texture,
+                        rect,
+                        &[RoundedClip { rect, radius }],
+                    );
+                })
+            };
+            let (found, expected) = (draw(true), draw(false));
+            assert!(
+                bytemuck::cast_slice::<_, u8>(&found) == bytemuck::cast_slice::<_, u8>(&expected),
+                "{radius:?} in {rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_opaque_card_is_drawn_in_parts() {
+    let screen = PhysicalSize::new(90, 130);
+    let whole = PhysicalRect::from_size(screen);
+    let one = ScaleFactor::new(1.);
+    for radius in [0., 1., 7., 12.5, 30.] {
+        for border_width in [0., 1., 2.6, 20.] {
+            for border_alpha in [0, 128, 255] {
+                for (left, top, right, bottom) in [
+                    (0, 0, 0, 0),
+                    (15, 0, 0, 0),
+                    (0, 9, 0, 0),
+                    (0, 0, 22, 0),
+                    (0, 0, 0, 11),
+                    (3, 40, 5, 2),
+                ] {
+                    let args = target_pixel_buffer::DrawRectangleArgs {
+                        x: 4.3,
+                        y: 5.8,
+                        width: 80.,
+                        height: 118.5,
+                        top_left_radius: radius,
+                        top_right_radius: radius / 2.,
+                        bottom_right_radius: radius,
+                        bottom_left_radius: 3.,
+                        border_width,
+                        background: Brush::SolidColor(Color::from_rgb_u8(250, 240, 230)),
+                        border: Brush::SolidColor(Color::from_argb_u8(border_alpha, 10, 120, 200)),
+                        alpha: 255,
+                        rotation: RenderingRotation::NoRotation,
+                    };
+                    let clip = euclid::rect(left, top, 90 - left - right, 130 - top - bottom);
+                    let draw = |keeps_fills| {
+                        render_region_keeping(keeps_fills, screen, &[whole], one, |processor| {
+                            processor.process_rectangle(&args, clip, &[])
+                        })
+                    };
+                    let (found, expected) = (draw(true), draw(false));
+                    assert!(
+                        bytemuck::cast_slice::<_, u8>(&found)
+                            == bytemuck::cast_slice::<_, u8>(&expected),
+                        "{args:?} in {clip:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -4092,10 +4917,11 @@ mod svg_cache {
     /// A larger rendering isn't kept, so one picture can't push out the icons.
     const LARGEST: usize = BUDGET / 4;
 
-    type Key = (ImageCacheKey, euclid::Size2D<u32, PhysicalPx>);
+    /// The picture, its size, and whether only its coverage is kept.
+    type Key = (ImageCacheKey, euclid::Size2D<u32, PhysicalPx>, bool);
 
     struct Entry {
-        buffer: SharedImageBuffer,
+        buffer: SharedBufferData,
         bytes: usize,
         last_use: u64,
     }
@@ -4109,26 +4935,38 @@ mod svg_cache {
 
     std::thread_local!(static CACHE: RefCell<Cache> = RefCell::default());
 
+    /// Drops the renderings of this thread.
+    pub(crate) fn clear() {
+        CACHE.with(|cache| *cache.borrow_mut() = Cache::default());
+    }
+
+    /// The image in `size`, or how much it covers of each pixel when it is drawn `in_one_color`.
     pub(super) fn render(
         image: &ImageInner,
         size: euclid::Size2D<u32, PhysicalPx>,
-    ) -> Option<SharedImageBuffer> {
+        in_one_color: bool,
+    ) -> Option<SharedBufferData> {
         // A picture made at run time has no source to tell it apart by.
         let source = ImageCacheKey::new(image).filter(|_| image.is_svg());
         let Some(source) = source else {
-            return image.render_to_buffer(Some(size));
+            return image.render_to_buffer(Some(size)).map(SharedBufferData::SharedImage);
         };
         CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
             cache.uses += 1;
             let last_use = cache.uses;
-            let key = (source, size);
+            let key = (source, size, in_one_color);
             if let Some(entry) = cache.entries.get_mut(&key) {
                 entry.last_use = last_use;
                 return Some(entry.buffer.clone());
             }
-            let buffer = image.render_to_buffer(Some(size))?;
-            let bytes = buffer.width() as usize * buffer.height() as usize * 4;
+            let image = image.render_to_buffer(Some(size))?;
+            let pixels = image.width() as usize * image.height() as usize;
+            let coverage = if in_one_color { coverage(&image) } else { None };
+            let (buffer, bytes) = match coverage {
+                Some(coverage) => (coverage, pixels),
+                None => (SharedBufferData::SharedImage(image), pixels * 4),
+            };
             if bytes <= LARGEST {
                 cache.bytes += bytes;
                 cache.entries.insert(key, Entry { buffer: buffer.clone(), bytes, last_use });
@@ -4149,6 +4987,20 @@ mod svg_cache {
             Some(buffer)
         })
     }
+
+    /// The alpha of each pixel, which is all of them that a drawing in one color uses.
+    pub(super) fn coverage(image: &SharedImageBuffer) -> Option<SharedBufferData> {
+        let pixels: &[[u8; 4]] = match image {
+            SharedImageBuffer::RGBA8(pixels) => bytemuck::cast_slice(pixels.as_slice()),
+            SharedImageBuffer::RGBA8Premultiplied(pixels) => {
+                bytemuck::cast_slice(pixels.as_slice())
+            }
+            _ => return None,
+        };
+        let width = i16::try_from(image.width()).ok().filter(|width| *width > 0)? as u16;
+        let data: Rc<[u8]> = pixels.iter().map(|[.., alpha]| *alpha).collect();
+        Some(SharedBufferData::AlphaMap { data: data.into(), width, sdf: false })
+    }
 }
 
 #[cfg(not(feature = "std"))]
@@ -4158,7 +5010,8 @@ mod svg_cache {
     pub(super) fn render(
         image: &ImageInner,
         size: euclid::Size2D<u32, PhysicalPx>,
-    ) -> Option<SharedImageBuffer> {
-        image.render_to_buffer(Some(size))
+        _in_one_color: bool,
+    ) -> Option<SharedBufferData> {
+        image.render_to_buffer(Some(size)).map(SharedBufferData::SharedImage)
     }
 }

@@ -4,7 +4,6 @@
 //! where its card is in view.
 
 use super::*;
-use crate::email_document::ScannedHtml;
 use crate::message_appearance::EmailAppearance;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
 use crate::renderer::{PaintBackend, PaintExtent};
@@ -168,6 +167,23 @@ impl KeptMessages {
         }
     }
 
+    /// The app left the screen, or is about to come back to it.
+    #[cfg(skia_window)]
+    pub(crate) fn set_on_screen(&mut self, on_screen: bool) {
+        for message in &mut self.kept {
+            if !on_screen {
+                message.renderer.pack_tiles();
+                message.tiles.clear();
+                continue;
+            }
+            message.renderer.unpack_tiles();
+            if message.tiles.row_count() == 0 {
+                let tiles = message.renderer.retained_tiles().into_iter();
+                message.tiles.extend(tiles.map(slint_email_tile));
+            }
+        }
+    }
+
     /// Under memory pressure keep only the tiles in view.
     pub(crate) fn release_caches(&mut self, until: std::time::Instant) {
         for message in &mut self.kept {
@@ -187,11 +203,14 @@ impl KeptMessages {
 /// The message as the reader would show it: its translation, its plain text
 /// laid out for reading, its body, or a stand-in made of its preview while the
 /// body loads.
-fn shown_html(message: &MailMessage) -> String {
+pub(super) fn shown_html(message: &MailMessage) -> MessagePage {
     crate::translation::shown_html(i64::from(message.id))
-        .or_else(|| crate::plain_text_view::shown_html(message))
-        .or_else(|| message.html.clone())
-        .unwrap_or_else(|| preview_document(&message.preview))
+        .map(MessagePage::from)
+        .or_else(|| {
+            crate::plain_text_view::shown_html(message, message.repeated_end.text.as_deref())
+                .map(MessagePage::from)
+        })
+        .unwrap_or_else(|| mail_render_projection::html_source(message))
 }
 
 /// Tells the body that a message holds from another one.
@@ -199,6 +218,12 @@ pub(super) fn body_number(html: Option<&str>, text: Option<&str>) -> u64 {
     let mut hasher = DefaultHasher::new();
     (html, text).hash(&mut hasher);
     hasher.finish()
+}
+
+/// The [`body_number`] of the body that `message` holds.
+fn message_number(message: &MailMessage) -> u64 {
+    let html = message.html.as_ref().map(|page| &**page.short());
+    body_number(html, message.text.as_deref())
 }
 
 /// Of the ends of the message that repeat an earlier one, that of the version
@@ -212,7 +237,7 @@ pub(super) fn shown_end(
 ) -> Option<Arc<str>> {
     if end.look != look.number()
         || end.messages.is_empty()
-        || end.shown != body_number(message.html.as_deref(), message.text.as_deref())
+        || end.shown != message_number(message)
         || crate::translation::shown_html(i64::from(message.id)).is_some()
     {
         None
@@ -256,9 +281,9 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
             continue;
         }
         let allow_remote = state.allow_remote_images(message, open.images_loaded(message.id));
-        let html = shown_html(message);
+        let page = shown_html(message);
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        html.hash(&mut hash);
+        page.short().hash(&mut hash);
         let key = (hash.finish(), allow_remote);
         let position = match state
             .kept
@@ -290,7 +315,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
         }
         kept.renderer.prepare_for(width, height, scale);
         match kept.renderer.prepare_scanned_html(
-            &ScannedHtml::new(&html),
+            &mail_render_projection::scanned(&page),
             allow_remote,
             &renderer::Repeated {
                 end: shown_end(message, &message.repeated_end, appearance),
@@ -382,12 +407,12 @@ pub(super) fn keep_bodies(
     {
         if let Some(before) = previous
             .iter()
-            .find(|before| before.id == message.id && before.html.is_some())
+            .find(|before| before.id == message.id && before.has_body())
         {
             if !before.body_pending {
                 message.repeated_end.clone_from(&before.repeated_end);
             }
-            if message.html.is_none() {
+            if !message.has_body() {
                 message.html = before.html.clone();
                 message.html_part = before.html_part;
                 message.text = before.text.clone();

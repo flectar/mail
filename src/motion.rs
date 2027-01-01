@@ -180,6 +180,7 @@ mod macos {
 #[cfg(linux_desktop)]
 mod linux {
     use crate::AppWindow;
+    use flectar_mail_core::tasks::SpawnTask as _;
     use futures_util::StreamExt;
     use std::time::Duration;
 
@@ -206,7 +207,7 @@ mod linux {
     }
 
     pub(super) fn watch(weak: slint::Weak<AppWindow>, runtime: &tokio::runtime::Handle) {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let Ok(Ok(settings)) =
                 tokio::time::timeout(PORTAL_TIMEOUT, ashpd::desktop::settings::Settings::new())
                     .await

@@ -1041,14 +1041,22 @@ fn picture_file(aumid: &str) -> Option<std::path::PathBuf> {
     Some(directory.join(format!("notification-icon-{aumid}.png")))
 }
 
+/// Whether `picture` is the icon of the toasts of the unpackaged copy with
+/// this app id.
+pub(crate) fn has_picture(aumid: &str, picture: &[u8]) -> bool {
+    picture_file(aumid)
+        .and_then(|file| std::fs::read(file).ok())
+        .is_some_and(|written| written == picture)
+}
+
 /// Make `picture` the icon of the toasts of the unpackaged copy with this app
 /// id. Windows reads the file anew for each toast, and never finds it half
 /// written.
 pub(crate) fn write_picture(aumid: &str, picture: &[u8]) -> std::io::Result<()> {
-    let file = picture_file(aumid).ok_or(std::io::ErrorKind::NotFound)?;
-    if std::fs::read(&file).is_ok_and(|written| written == picture) {
+    if has_picture(aumid, picture) {
         return Ok(());
     }
+    let file = picture_file(aumid).ok_or(std::io::ErrorKind::NotFound)?;
     let directory = file.parent().ok_or(std::io::ErrorKind::NotFound)?;
     std::fs::create_dir_all(directory)?;
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;

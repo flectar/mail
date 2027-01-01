@@ -59,15 +59,25 @@ pub(super) async fn execute(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
-) -> Result<ActionSliceResult> {
+    server: Option<imap::ServerCapabilities>,
+    open: Option<Opened>,
+) -> Result<ChangesMade> {
     let mut on_imap = OnImap {
-        turn: batch::Turn::begin(ctx, config),
-        session,
-        server: None,
-        away: false,
+        open,
+        ..OnImap::new(ctx, config, session, server)
     };
     on_imap.run().await?;
-    on_imap.turn.end().await
+    let OnImap {
+        turn,
+        settled,
+        moves,
+        ..
+    } = on_imap;
+    Ok(ChangesMade {
+        slice: turn.end().await?,
+        settled,
+        moves,
+    })
 }
 
 /// Moves the message `uid` of the open `folder` to `target` for `action`,
@@ -76,16 +86,12 @@ pub(super) async fn move_alone(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    server: Option<imap::ServerCapabilities>,
     action: &PendingAction,
     (folder, uid): (Folder, u32),
     target: &Folder,
 ) -> Result<()> {
-    let mut on_imap = OnImap {
-        turn: batch::Turn::begin(ctx, config),
-        session,
-        server: None,
-        away: false,
-    };
+    let mut on_imap = OnImap::new(ctx, config, session, server);
     let server = on_imap.server().await?;
     if !server.moves && on_imap.next_copy(&target.path).await?.is_some() {
         let mail = vec![Changed {
@@ -255,10 +261,34 @@ fn on_server(
 struct OnImap<'a> {
     turn: batch::Turn<'a>,
     session: &'a mut Session,
-    /// What the server offers, once asked.
+    /// What the server offers, once known.
     server: Option<imap::ServerCapabilities>,
     /// The folder that is changed isn't open since a look into another.
     away: bool,
+    /// The folder that is open, if it can be changed as it is.
+    open: Option<Opened>,
+    /// See [`ChangesMade`].
+    settled: bool,
+    moves: Vec<MadeMove>,
+}
+
+impl<'a> OnImap<'a> {
+    fn new(
+        ctx: &'a SyncCtx,
+        config: &'a AccountConfig,
+        session: &'a mut Session,
+        server: Option<imap::ServerCapabilities>,
+    ) -> Self {
+        Self {
+            turn: batch::Turn::begin(ctx, config),
+            session,
+            server,
+            away: false,
+            open: None,
+            settled: true,
+            moves: Vec::new(),
+        }
+    }
 }
 
 impl OnImap<'_> {
@@ -267,8 +297,10 @@ impl OnImap<'_> {
         loop {
             let before = self.turn.processed;
             let server = archive_by_date::Server::Imap(self.session);
-            archive_by_date::make_folders(self.turn.ctx, self.turn.config, server, self.turn.ends)
-                .await?;
+            let (ctx, config, ends) = (self.turn.ctx, self.turn.config, self.turn.ends);
+            if archive_by_date::make_folders(ctx, config, server, ends).await? {
+                self.settled = false;
+            }
             let plan = db.read(move |conn| plan(conn, account_id)).await?;
             let nothing = self.turn.claim_each(plan.nothing).await?;
             self.turn.done(nothing).await?;
@@ -287,7 +319,12 @@ impl OnImap<'_> {
     }
 
     async fn one_by_one(&mut self, actions: Vec<PendingAction>) -> Result<()> {
-        let target = ActionTarget::Imap(self.turn.config, self.session);
+        if actions.is_empty() {
+            return Ok(());
+        }
+        // They open what they need, and may add and delete mail.
+        (self.open, self.settled) = (None, false);
+        let target = ActionTarget::Imap(self.turn.config, self.session, self.server);
         self.turn.one_by_one(target, actions).await
     }
 
@@ -300,9 +337,15 @@ impl OnImap<'_> {
 
     /// Opens a folder and changes its mail.
     async fn change_folder(&mut self, InFolder { folder, changes }: InFolder) -> Result<()> {
-        let selected = match imap::select(self.session, &folder.path).await {
+        let open = self.open.take().filter(|(path, _)| *path == folder.path);
+        let selected = match open {
+            Some((_, selected)) => Ok(selected),
+            None => imap::select(self.session, &folder.path).await,
+        };
+        let selected = match selected {
             Ok(selected) => selected,
             Err(error) => {
+                self.settled = false;
                 let mail = changes.into_values().flatten().collect();
                 let mail = self.turn.claim(mail).await?;
                 return self.turn.failed(actions_of(mail), error).await;
@@ -328,6 +371,10 @@ impl OnImap<'_> {
             } else {
                 alone.extend(actions_of(mail));
             }
+        }
+        // It opens again if anything went wrong.
+        if self.settled {
+            self.open = Some((folder.path, selected));
         }
         self.one_by_one(alone).await
     }
@@ -409,6 +456,7 @@ impl OnImap<'_> {
                 settled = true;
                 continue;
             };
+            self.settled = false;
             settled = left.len() < 2 || !is_over_some(&error);
             if !settled {
                 let rest = left.split_off(left.len() / 2);
@@ -438,27 +486,33 @@ impl OnImap<'_> {
             Change::Flag { name, on } => {
                 imap::store_flag_of_many(self.session, &uids, name, *on).await
             }
-            Change::Delete => return self.delete(mail, &uids).await,
+            Change::Delete => {
+                self.settled = false;
+                return self.delete(mail, &uids).await;
+            }
             Change::Move { to, path } => {
                 return if self.server().await?.moves {
                     match imap::uid_move_many(self.session, &uids, path).await {
-                        Ok(moved) => self.note_moved(mail, *to, moved).await,
+                        Ok(moved) => self.note_moved(mail, (folder.id, *to), moved).await,
                         Err(error) => Ok((mail, Some(error))),
                     }
                 } else {
+                    self.settled = false;
                     self.copy_and_delete(folder, mail, *to, path).await
                 };
             }
         };
-        if let Err(error) = result {
-            return Ok((mail, Some(error)));
+        match result {
+            Ok(others) => self.settled &= !others,
+            Err(error) => return Ok((mail, Some(error))),
         }
         self.turn.done(actions_of(mail)).await?;
         Ok((Vec::new(), None))
     }
 
     async fn mark_deleted(&mut self, uids: &[u32]) -> Result<()> {
-        imap::store_flag_of_many(self.session, uids, "\\Deleted", true).await
+        imap::store_flag_of_many(self.session, uids, "\\Deleted", true).await?;
+        Ok(())
     }
 
     /// Deletes `mail`, which has `uids` in the open folder, for good.
@@ -544,7 +598,7 @@ impl OnImap<'_> {
                 }
             }
         }
-        self.note_moved(mail, to, copied).await
+        self.note_moved(mail, (folder.id, to), copied).await
     }
 
     /// Sees to it that the folder at `path` has a copy of each of `mail`, and
@@ -625,7 +679,7 @@ impl OnImap<'_> {
     /// The UIDVALIDITY and next UID of the folder at `path`, if the server
     /// tells. It may keep a folder that takes mail closed otherwise.
     async fn next_copy(&mut self, path: &str) -> Result<Option<(i64, u32)>> {
-        match imap::status(self.session, path).await {
+        match imap::status(self.session, path, false).await {
             Ok(status) => Ok(status.uid_validity.map(i64::from).zip(status.uid_next)),
             Err(CoreError::ImapRefused(_)) => Ok(None),
             Err(error) => Err(error),
@@ -737,24 +791,26 @@ impl OnImap<'_> {
         Ok(())
     }
 
-    /// Notes what the server `moved` of `mail` to the folder `to`, and returns
-    /// the rest, with why it stopped if it did.
+    /// Notes what the server `moved` of `mail` from one folder to the other,
+    /// and returns the rest, with why it stopped if it did.
     ///
     /// Mail that is gone from the folder, moved or deleted elsewhere, is done
     /// too. The server passes over it, and names it no more than it names any
     /// mail if it doesn't tell UIDs at all. So what it leaves out goes once
     /// more, until it names none.
     async fn note_moved(
-        &self,
+        &mut self,
         mail: Vec<Changed>,
-        to: i64,
+        (from, to): (i64, i64),
         moved: imap::Moved,
     ) -> Result<(Vec<Changed>, Option<CoreError>)> {
         let imap::Moved {
             uids,
             uid_validity,
             refused,
+            others,
         } = moved;
+        self.settled &= !others;
         let tells = !uids.is_empty() || refused.is_some();
         let (done, left) = mail
             .into_iter()
@@ -764,8 +820,9 @@ impl OnImap<'_> {
                 .iter()
                 .map(|mail| uids.get(&mail.id).copied())
                 .collect::<Vec<_>>();
-            self.turn
-                .ctx
+            let messages = u32::try_from(new.len()).unwrap_or(u32::MAX);
+            let ctx = self.turn.ctx;
+            let followed = ctx
                 .db
                 .write(move |conn| {
                     let tx = conn.transaction()?;
@@ -774,17 +831,38 @@ impl OnImap<'_> {
                     let known = there
                         && new.iter().any(Option::is_some)
                         && repo::folders::takes_uids_of(&tx, to, uid_validity)?;
+                    let mut known_as = Vec::with_capacity(new.len());
                     for (action, uid) in actions_of(some).iter().zip(new) {
                         repo::actions::set_state(&tx, action.id, "done", None)?;
                         if there {
                             let uid = uid.filter(|_| known).map(i64::from);
                             repo::actions::note_moved(&tx, action, to, uid)?;
+                            known_as.extend(action.message_id.zip(uid));
                         }
                     }
+                    let all = known_as.len() == messages as usize;
+                    let followed = all
+                        .then(|| repo::folders::follow_move(&tx, from, to, &known_as))
+                        .transpose()?;
                     tx.commit()?;
-                    Ok(())
+                    Ok(followed)
                 })
                 .await?;
+            let Some(followed) = followed else {
+                self.settled = false;
+                continue;
+            };
+            if followed.counted {
+                let account_id = self.turn.config.id;
+                ctx.bus
+                    .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
+            }
+            self.moves.push(MadeMove {
+                from,
+                to,
+                messages,
+                followed: followed.into,
+            });
         }
         Ok((left, refused))
     }

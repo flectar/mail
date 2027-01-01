@@ -157,6 +157,36 @@ impl<T> SharedVector<T> {
         }
     }
 
+    /// Appends up to `count` elements, until `element`, which gets their index from 0 on, has no
+    /// more. The vector must not be shared and must have the capacity for them.
+    fn append(&mut self, count: usize, mut element: impl FnMut(usize) -> Option<T>) {
+        /// Counts the elements in the header once all are written, or `element` panicked. In the
+        /// header, the count would keep the compiler from writing several elements at once.
+        struct Written {
+            header: *mut SharedVectorHeader,
+            size: usize,
+        }
+        impl Drop for Written {
+            fn drop(&mut self) {
+                // Safety: the vector is borrowed for as long as this exists.
+                unsafe { (*self.header).size = self.size }
+            }
+        }
+
+        let first = self.len();
+        assert!(count <= self.capacity() - first);
+        // Safety: header is always fully allocated.
+        let header = unsafe { &raw mut (*self.inner.as_ptr()).header };
+        let mut written = Written { header, size: first };
+        // Safety: there is room for `count` elements after the first ones.
+        let data = unsafe { data_ptr(self.inner).add(first) };
+        for index in 0..count {
+            let Some(value) = element(index) else { break };
+            unsafe { core::ptr::write(data.add(index), value) };
+            written.size += 1;
+        }
+    }
+
     /// Returns the number of elements the vector can hold without reallocating, when not shared
     fn capacity(&self) -> usize {
         // Safety: header is always fully allocated (even for SHARED_NULL).
@@ -210,18 +240,18 @@ impl<T: Clone> SharedVector<T> {
         if !is_shared && new_capacity <= self.capacity() {
             return;
         }
-        let mut new_array = SharedVector::with_capacity(new_capacity);
-        core::mem::swap(&mut self.inner, &mut new_array.inner);
-        let mut size = 0;
-        for x in new_array.into_iter() {
-            assert_ne!(size, new_capacity);
+        let old = core::mem::replace(self, SharedVector::with_capacity(new_capacity));
+        if is_shared {
+            let elements = old.as_slice();
+            self.append(elements.len().min(new_capacity), |index| elements.get(index).cloned());
+        } else {
+            // Safety: nothing else uses the old array, and the new one has room for more than it
+            // holds. The elements move, so the old array no longer counts them when it is dropped.
             unsafe {
-                core::ptr::write(data_ptr(self.inner).add(size), x);
-                size += 1;
+                let old_header = &raw mut (*old.inner.as_ptr()).header;
+                let size = core::mem::replace(&mut (*old_header).size, 0);
+                core::ptr::copy_nonoverlapping(data_ptr(old.inner), data_ptr(self.inner), size);
                 (*self.inner.as_ptr()).header.size = size;
-            }
-            if size == new_capacity {
-                break;
             }
         }
     }
@@ -315,20 +345,11 @@ impl<T: Clone> SharedVector<T> {
             return;
         }
         self.detach(new_len);
-        // Safety: detach ensured that the array is not shared.
-        let header = unsafe { &mut (*self.inner.as_ptr()).header };
-
-        if header.size >= new_len {
+        let len = self.len();
+        if len >= new_len {
             self.shrink(new_len);
         } else {
-            let data_ptr = data_ptr(self.inner);
-            while header.size < new_len {
-                // Safety: The array must have a capacity of at least new_len because of the detach call earlier
-                unsafe {
-                    core::ptr::write(data_ptr.add(header.size), value.clone());
-                }
-                header.size += 1;
-            }
+            self.append(new_len - len, |_| Some(value.clone()));
         }
     }
 
@@ -386,15 +407,8 @@ impl<T> DerefMut for SharedVector<T> {
 
 impl<T: Clone> From<&[T]> for SharedVector<T> {
     fn from(slice: &[T]) -> Self {
-        let capacity = slice.len();
-        let result = Self::with_capacity(capacity);
-        for x in slice {
-            unsafe {
-                let size = (*result.inner.as_ptr()).header.size;
-                core::ptr::write(data_ptr(result.inner).add(size), x.clone());
-                (*result.inner.as_ptr()).header.size = size + 1;
-            }
-        }
+        let mut result = Self::with_capacity(slice.len());
+        result.append(slice.len(), |index| slice.get(index).cloned());
         result
     }
 }
@@ -410,7 +424,12 @@ impl<T> FromIterator<T> for SharedVector<T> {
         let mut iter = iter.into_iter();
         let mut capacity = iter.size_hint().0;
         let mut result = Self::with_capacity(capacity);
-        let mut size = 0;
+        // As many as the iterator promised. Any further ones go in one by one below.
+        result.append(capacity, |_| iter.next());
+        let mut size = result.len();
+        if size < capacity {
+            return result;
+        }
         while let Some(x) = iter.next() {
             if size >= capacity {
                 capacity = capacity_for_grow(

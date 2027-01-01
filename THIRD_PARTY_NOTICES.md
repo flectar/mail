@@ -71,6 +71,17 @@ Apache-2.0 license, whose text it retains in
 their removal conditions are documented in
 [`patches/winit/README.md`](patches/winit/README.md).
 
+## softbuffer
+
+Slint's winit backend shows the pictures it draws with the CPU through the
+locally patched `softbuffer` 0.4.8 crate, copyright © the softbuffer
+contributors and used under its `MIT` option. It retains its license texts in
+[`crates/softbuffer/LICENSE-MIT`](crates/softbuffer/LICENSE-MIT) and
+[`crates/softbuffer/LICENSE-APACHE`](crates/softbuffer/LICENSE-APACHE). The
+upstream source is <https://github.com/rust-windowing/softbuffer>. The source
+checksum, the patches, and their removal conditions are documented in
+[`patches/softbuffer/README.md`](patches/softbuffer/README.md).
+
 ## smithay-clipboard
 
 Slint's winit backend uses the locally patched `smithay-clipboard` 0.7.2 crate
@@ -90,9 +101,21 @@ retains its license texts in
 [`crates/jmap-client/LICENSE-MIT`](crates/jmap-client/LICENSE-MIT) and
 [`crates/jmap-client/LICENSE-APACHE`](crates/jmap-client/LICENSE-APACHE). The
 upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy,
-TLS, compression, null removal, crypto library, capability, existing id and
-problem details patches, source checksum, and removal condition are documented in
+TLS, compression, null removal, crypto library, capability, existing id,
+problem details and session patches, source checksum, and removal condition are documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
+
+## rustls-platform-verifier
+
+The operating system checks server certificates through the locally patched
+`rustls-platform-verifier` 0.7.1 crate, copyright © 2022 1Password and used
+under its `MIT` option. It retains its license texts in
+[`crates/rustls-platform-verifier/LICENSE-MIT`](crates/rustls-platform-verifier/LICENSE-MIT)
+and
+[`crates/rustls-platform-verifier/LICENSE-APACHE`](crates/rustls-platform-verifier/LICENSE-APACHE).
+The upstream source is <https://github.com/rustls/rustls-platform-verifier>.
+Its patch, source checksum, and removal condition are documented in
+[`patches/rustls-platform-verifier/README.md`](patches/rustls-platform-verifier/README.md).
 
 ## web_atoms
 
@@ -140,7 +163,7 @@ The composer uses [cosmic-text](https://github.com/pop-os/cosmic-text)
 patched library retains [LICENSE-MIT](crates/cosmic-text/LICENSE-MIT)
 and [LICENSE-APACHE](crates/cosmic-text/LICENSE-APACHE). The
 [patch notes](patches/cosmic-text/README.md) document the source checksum,
-paragraph direction and ligature changes, and removal conditions.
+paragraph direction, ligature and dependency changes, and removal conditions.
 
 ## fontique
 
@@ -183,6 +206,13 @@ notices and license texts; the Apache-2.0 license is also included in
 | percent-encoding | 2.3.2 | [servo/rust-url](https://github.com/servo/rust-url/) | Fragment and mailto decoding |
 | base64 | 0.22.1 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) | Export CSP hash encoding |
 | jpeg-decoder | 0.3.2 | [image-rs/jpeg-decoder](https://github.com/image-rs/jpeg-decoder) | Bounded native JPEG downsampling for email images |
+
+## Message tile packing
+
+On Linux, Windows and macOS, Flectar Mail packs the painted tiles of a message
+in memory with the published [`lz4_flex`](https://github.com/PSeitz/lz4_flex)
+0.13.1 crate, used under the MIT license. Its source distribution retains the
+author's copyright notice and license text.
 
 ## OpenHarmony local agent dependencies
 
@@ -277,6 +307,24 @@ The Rust interface is [pdfium-render](https://github.com/ajrcarey/pdfium-render)
 [Landlock](https://github.com/landlock-lsm/rust-landlock) and
 [seccompiler](https://github.com/rust-vmm/seccompiler), under their Apache-2.0
 options. Rust package versions and source checksums are recorded in `Cargo.lock`.
+
+## AppImage runtime
+
+An AppImage begins with a small program that mounts the package and starts the
+app. Ours is the
+[AppImage type 2 runtime](https://github.com/AppImage/type2-runtime) with the
+changes in [`packaging/appimage-runtime`](packaging/appimage-runtime), linked
+with [squashfuse](https://github.com/vasi/squashfuse),
+[libfuse](https://github.com/libfuse/libfuse),
+[Zstandard](https://github.com/facebook/zstd) under its BSD option,
+[zlib](https://zlib.net/), [mimalloc](https://github.com/microsoft/mimalloc) and
+[musl](https://musl.libc.org/). libfuse is used under the LGPL-2.1, whose text
+is in [`LICENSES/LGPL-2.1-only.txt`](LICENSES/LGPL-2.1-only.txt). The licenses of
+the others are in
+[`LICENSES/AppImage-runtime.txt`](LICENSES/AppImage-runtime.txt).
+[`scripts/build-appimage-runtime.sh`](scripts/build-appimage-runtime.sh) fetches
+the pinned sources and links the program, so it can also be built with another
+version of libfuse.
 
 ## DirectX Shader Compiler
 

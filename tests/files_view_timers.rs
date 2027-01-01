@@ -1,6 +1,6 @@
-//! The Files view asks Rust to keep its sync worker and to report a transfer
-//! on timers of its own. They exist with the view, so a window that shows
-//! something else has no timer left and can sleep.
+//! The Files view asks Rust how far a transfer has come on a timer of its own.
+//! It runs only during one, so a window that shows the view at rest has no timer
+//! left and can sleep.
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
 use slint::ComponentHandle;
@@ -51,7 +51,7 @@ impl Platform for Headless {
 }
 
 #[test]
-fn the_files_view_asks_only_while_shown_and_reports_only_a_transfer() {
+fn the_files_view_asks_only_during_a_transfer() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock = Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(Headless {
@@ -92,8 +92,14 @@ fn the_files_view_asks_only_while_shown_and_reports_only_a_transfer() {
 
     ui.set_shown(true);
     run(2040);
-    assert_eq!(count("worker"), 4, "twice a second while shown");
-    assert_eq!(count("progress"), 0, "nothing to report without a transfer");
+    assert!(
+        asked.borrow().is_empty(),
+        "nothing to report without a transfer"
+    );
+    assert!(
+        slint::platform::duration_until_next_timer_update().is_none(),
+        "the view at rest has no timer running"
+    );
 
     ui.global::<FilesUi>().set_busy(true);
     run(1040);

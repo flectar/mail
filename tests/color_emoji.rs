@@ -63,8 +63,8 @@ impl Platform for Headless {
 fn painter() -> impl Fn(&str, bool) -> Vec<Rgb8Pixel> {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
-    let noto_emoji = emoji_font::use_for_emoji().unwrap();
     let mut fonts = slint::fontique_012::shared_collection();
+    let noto_emoji = emoji_font::use_for_emoji(&mut fonts).unwrap();
     emoji_font::ask_last(&mut fonts, [noto_emoji]);
     let ui = Names::new().unwrap();
     ui.window()

@@ -1184,8 +1184,10 @@ export component MailReadingPane inherits FocusScope {
     in property <int> selected_avatar_tone: 0;
     in property <image> selected_favicon;
     in property <bool> selected_has_favicon: false;
-    in property <string> selected_plain_text: "";
-    in property <string> selected_source: "";
+    in property <bool> has-plain-text: false;
+    pure callback plain-text() -> string;
+    pure callback text-view() -> string;
+    in-out property <string> selected_source: "";
     in property <string> selected_text: "";
     in property <bool> has_selection: false;
     in property <string> clipboard_request: "";
@@ -1379,6 +1381,9 @@ export component MailReadingPane inherits FocusScope {
     in-out property <bool> rendering_info_open: false;
     in-out property <float> email-content-aspect: 900 / 520;
     in-out property <length> email-scroll-y: 0px;
+    // How much of its last change keeps what is read in place as pictures
+    // above it load. The pane takes it back to 0.
+    in-out property <length> email-scroll-carried: 0px;
     // The card position we last set or saw the user scroll to.
     private property <length> accordion-scroll-y: 0px;
     // The message scroll that the pane's own scroll stands for. The pane's
@@ -1431,7 +1436,9 @@ export component MailReadingPane inherits FocusScope {
         bars-height: root.heading-height;
         content-y: root.accordion-scroll-y;
         keep-near-top: root.heading-height;
+        returns-hidden: root.returning-hidden;
     }
+    out property <bool> heading-hidden: heading-scroll.hidden;
     // The message and the edge fade start below the visible heading.
     private property <length> heading-cover: heading-scroll.bars-cover;
     // Moving the keyboard into the heading brings it back, here for the
@@ -1586,17 +1593,26 @@ export component MailReadingPane inherits FocusScope {
     callback open_message_in_browser();
     callback copy_email_status(string);
     callback report_rendering_issue();
+    callback html-source() -> string;
+    callback copy-html-source();
+    changed source_mode => {
+        root.selected_source = root.source_mode ? root.html-source() : "";
+    }
     callback email-pointer-event(float, float, string, bool, bool, bool, bool);
     callback email-scroll(float, float);
     callback email-key-event(string, bool, bool, bool, bool, bool, bool);
     callback select-email-text();
     callback load-remote-images-for-message();
 
+    // The plain text and the HTML source are built as they show, so each takes
+    // the focus itself, also when it was asked to before it was there.
+    private property <bool> view-wants-focus: false;
     public function focus-content() {
-        if root.source_mode { source-editor.focus(); }
-        else if root.text_mode { plain-text-editor.focus(); }
-        else if EmailReader.reader-mode { reader-focus.focus(); }
-        else { email-focus.focus(); }
+        root.view-wants-focus = root.source_mode || root.text_mode;
+        if !root.view-wants-focus {
+            if EmailReader.reader-mode { reader-focus.focus(); }
+            else { email-focus.focus(); }
+        }
     }
 
     // Moves the focus to the message for a control that goes away. As a
@@ -1813,6 +1829,8 @@ export component MailReadingPane inherits FocusScope {
     private property <int> transition-message-id: EmailReader.message-id;
 
     changed transition-message-id => {
+        root.returning = false;
+        root.returning-hidden = false;
         root.show-message-header();
         // The labels were those of the message before.
         root.close-labels();
@@ -1845,16 +1863,40 @@ export component MailReadingPane inherits FocusScope {
         // when a page step lands on a fraction of a pixel.
         root.accordion-scroll-y = email-scroll.content-y;
     }
+    // Moves the card together with what is read on it. A scroll that is under
+    // way goes on from there, as Flickable's motions add to where the content
+    // is, and so does a finger on it.
+    function carry-card-scroll(by: length) {
+        heading-scroll.user-step = false;
+        email-scroll.content-y += by;
+        root.accordion-scroll-y = email-scroll.content-y;
+    }
+    // A pane that takes the place of another one goes back to where that one
+    // was, within the sender and toolbar or an earlier reply. It aims there
+    // while the message loads, until the user scrolls. The body's offset is
+    // restored as for a tab (src/tabs.rs).
+    private property <bool> returning: false;
+    private property <length> returning-past: 0px;
+    private property <bool> returning-hidden: false;
+    out property <length> past-header: root.applied-email-scroll-y == 0px ? root.scrolled-past-header : 0px;
+    public function return-to(past: length, heading-hidden: bool) {
+        root.returning-hidden = heading-hidden;
+        root.returning = past != 0px;
+        root.returning-past = past;
+        root.aim-scroll();
+    }
     function aim-scroll() {
         root.follows-aimed-scroll = true;
-        root.scrolled-past-header = 0px;
+        root.scrolled-past-header = root.returning ? root.returning-past : 0px;
         root.adjust-scroll-to-layout();
     }
     function adjust-scroll-to-layout() {
-        let y = root.scrolled-past-header < 0px ? root.accordion-scroll-y : root.aimed-scroll-y;
+        let y = root.scrolled-past-header < 0px && !root.returning ? root.accordion-scroll-y : root.aimed-scroll-y;
         let position = max(-root.email-scroll-range, y);
-        if root.follows-aimed-scroll || position != root.accordion-scroll-y {
+        if root.follows-aimed-scroll {
             root.set-card-scroll(position);
+        } else if position != root.accordion-scroll-y {
+            root.carry-card-scroll(position - root.accordion-scroll-y);
         }
         if root.follows-aimed-scroll {
             root.report-email-scroll();
@@ -1904,11 +1946,19 @@ export component MailReadingPane inherits FocusScope {
         root.show-message-header();
     }
     changed email-scroll-y => {
-        if root.email-scroll-y != root.applied-email-scroll-y {
+        let carried = root.email-scroll-carried;
+        root.email-scroll-carried = 0px;
+        let rest = root.email-scroll-y - root.applied-email-scroll-y - carried;
+        if carried != 0px && !root.follows-aimed-scroll && abs(rest / 1px) < 0.5 {
+            root.applied-email-scroll-y = root.email-scroll-y;
+            root.carry-card-scroll(carried);
+            root.sync-email-scroll();
+        } else if root.email-scroll-y != root.applied-email-scroll-y {
             root.applied-email-scroll-y = root.email-scroll-y;
             // The app moved it, for a find match, a link or the caret, and
             // asked to paint the part below the heading. A slid-away heading
             // shows more.
+            root.returning = false;
             root.aim-scroll();
         }
     }
@@ -1937,6 +1987,8 @@ export component MailReadingPane inherits FocusScope {
         // A pending app move takes precedence over an old scroll frame.
         if root.shown && root.email-scroll-y == root.applied-email-scroll-y {
             root.follows-aimed-scroll = false;
+            root.returning = false;
+            root.returning-hidden = false;
             root.scrolled-past-header = root.header-scroll-y - root.accordion-scroll-y;
             root.apply-email-scroll(min(0px, root.accordion-scroll-y + root.message-body-y));
             root.report-email-scroll();
@@ -2041,6 +2093,25 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> label-editor-open: false;
     // The rendering info, the labels and the label editor cover this pane.
     out property <bool> dialog-open: root.rendering_info_open || root.labels-open || root.label-editor-open;
+    // The message shows as it opens, with nothing over it, marked in it,
+    // changed or open beside it that goes when this pane does.
+    out property <bool> at-rest: !root.dialog-open && !root.alternate-body-active && !root.has_selection
+        && !EmailReader.find-open && !EmailReader.caret-mode && !EmailReader.reader-mode && !EmailReader.opens-in-reader-mode
+        && EmailReader.auto-fit && !EmailReader.sections-changed && email-scroll.content-x == 0px && root.translation-at-rest
+        && ReadReceipts.returned.length <= 3 && !Invitation.working && !MessageColors.original && AiSummary.state == "" && AiSummary.replies-state == ""
+        && root.kept-open-total <= 0px && root.reply-at-rest && !TextEncoding.working;
+    // The reply under the message is empty and says who it goes to by itself.
+    // One that is written goes to Drafts once its message goes.
+    private property <bool> reply-at-rest: QuickReply.written == "" && QuickReply.recipients == 0
+        && !QuickReply.sending && !QuickReply.continues;
+    // A translation is asked for again when the message opens in a language
+    // that is always translated, even after the user went back to the original.
+    private property <bool> translation-at-rest: Translation.state != "translating" && Translation.state != "failed"
+        && !(Translation.state == "offer" && Translation.always);
+    // The keys go to the message.
+    out property <bool> message-focused: email-focus.has-focus;
+    // They go to the reply under it.
+    out property <bool> reply-focused: root.quick-reply && root.writing-reply;
     private property <int> back-presses: DialogBack.view-presses;
     changed back-presses => {
         root.rendering_info_open = false;
@@ -2107,13 +2178,12 @@ export component MailReadingPane inherits FocusScope {
         clipboard-source.text = text;
         clipboard-source.select-all();
         clipboard-source.copy();
+        clipboard-source.text = "";
     }
 
     changed clipboard-request-id => {
         if root.clipboard-request-id > 0 {
-            clipboard-source.text = root.clipboard_request;
-            clipboard-source.select-all();
-            clipboard-source.copy();
+            root.copy-to-clipboard(root.clipboard_request);
         }
     }
 
@@ -2833,7 +2903,7 @@ export component MailReadingPane inherits FocusScope {
                                                 avatar-tone: root.selected_avatar_tone;
                                                 favicon: root.selected_favicon;
                                                 has-favicon: root.selected_has_favicon;
-                                                preview: root.selected_plain_text;
+                                                preview: root.plain-text();
                                                 time: root.selected_time;
                                                 to: root.selected_to;
                                                 details: root.selected_details;
@@ -3177,7 +3247,7 @@ export component MailReadingPane inherits FocusScope {
                                                     focus-on-click: true;
                                                     focus-on-tab-navigation: true;
                                                     accessible-role: text;
-                                                    accessible-label: root.selected_plain_text;
+                                                    accessible-label: root.plain-text();
 
                                                     email-input := TouchArea {
                                                         width: parent.width;
@@ -3356,68 +3426,75 @@ export component MailReadingPane inherits FocusScope {
                                                     background: root.accent; accessible-role: none;
                                                 }
 
-                                                plain-text-editor := TextEdit {
-                                                    visible: root.text_mode;
-                                                    x: 16px;
-                                                    y: rendered-button.y + rendered-button.height + 6px;
-                                                    width: parent.width - 32px;
-                                                    height: parent.height - self.y - 16px;
-                                                    // A hidden editor still lays out all of its
-                                                    // text, so it gets the message only when shown.
-                                                    text: !root.text_mode ? ""
-                                                        : EmailReader.authored-text != "" ? EmailReader.authored-text : root.selected_plain_text;
-                                                    read-only: true;
-                                                    flat: true;
-                                                    text-color: MessageColors.foreground;
-                                                    font-size: TypeScale.body-large;
+                                                // The message as plain text, built as it shows.
+                                                if root.text_mode : Rectangle {
+                                                    private property <bool> wants-focus: root.view-wants-focus && !root.source_mode;
+                                                    init => {
+                                                        if self.wants-focus { root.view-wants-focus = false; plain-text-editor.focus(); }
+                                                    }
+                                                    changed wants-focus => {
+                                                        if self.wants-focus { root.view-wants-focus = false; plain-text-editor.focus(); }
+                                                    }
+                                                    plain-text-editor := TextEdit {
+                                                        x: 16px;
+                                                        y: rendered-button.y + rendered-button.height + 6px;
+                                                        width: parent.width - 32px;
+                                                        height: parent.height - self.y - 16px;
+                                                        text: root.text-view();
+                                                        read-only: true;
+                                                        flat: true;
+                                                        text-color: MessageColors.foreground;
+                                                        font-size: TypeScale.body-large;
+                                                    }
+                                                    rendered-button := Button {
+                                                        x: 16px;
+                                                        y: 16px;
+                                                        width: parent.width - 32px;
+                                                        height: max(LayoutMetrics.medium-control-height, self.label-height + 8px);
+                                                        wrap-label: true;
+                                                        text: @tr("Show rendered email");
+                                                        clicked => { root.text_mode = false; }
+                                                    }
                                                 }
 
-                                                // Shown and hidden rather than built when needed, so
-                                                // the plain text can start below it.
-                                                rendered-button := Button {
-                                                    visible: root.text_mode;
-                                                    x: 16px;
-                                                    y: 16px;
-                                                    width: parent.width - 32px;
-                                                    height: max(LayoutMetrics.medium-control-height, self.label-height + 8px);
-                                                    wrap-label: true;
-                                                    text: @tr("Show rendered email");
-                                                    clicked => { root.text_mode = false; }
-                                                }
-
-                                                source-editor := TextEdit {
-                                                    visible: root.source_mode;
-                                                    x: 16px;
-                                                    y: html-source-bar.y + html-source-bar.height + 14px;
-                                                    width: parent.width - 32px;
-                                                    height: parent.height - self.y - 16px;
-                                                    text: root.source_mode ? root.selected_source : "";
-                                                    read-only: true;
-                                                    flat: true;
-                                                    font-size: TypeScale.secondary;
-                                                }
-
-                                                // Shown and hidden rather than built when needed, so
-                                                // the source editor can start below it.
-                                                html-source-bar := SourceBar {
-                                                    visible: root.source_mode;
-                                                    x: 16px;
-                                                    y: 14px;
-                                                    width: parent.width - 32px;
-                                                    compact: root.compact;
-                                                    text: @tr("Copy this HTML into your GitHub rendering issue.");
-                                                    text-color: root.secondary-text;
-                                                    buttons: [
-                                                        { id: "copy", title: @tr("Copy") },
-                                                        { id: "show-email", title: @tr("Show email") },
-                                                    ];
-                                                    activated(id) => {
-                                                        if id == "copy" {
-                                                            source-editor.select-all();
-                                                            source-editor.copy();
-                                                            root.copy_email_status("Copied HTML source");
-                                                        } else if id == "show-email" {
-                                                            root.source_mode = false;
+                                                // Its HTML source, too.
+                                                if root.source_mode : Rectangle {
+                                                    private property <bool> wants-focus: root.view-wants-focus;
+                                                    init => {
+                                                        if self.wants-focus { root.view-wants-focus = false; source-editor.focus(); }
+                                                    }
+                                                    changed wants-focus => {
+                                                        if self.wants-focus { root.view-wants-focus = false; source-editor.focus(); }
+                                                    }
+                                                    source-editor := TextEdit {
+                                                        x: 16px;
+                                                        y: html-source-bar.y + html-source-bar.height + 14px;
+                                                        width: parent.width - 32px;
+                                                        height: parent.height - self.y - 16px;
+                                                        text: root.selected_source;
+                                                        read-only: true;
+                                                        flat: true;
+                                                        font-size: TypeScale.secondary;
+                                                    }
+                                                    html-source-bar := SourceBar {
+                                                        x: 16px;
+                                                        y: 14px;
+                                                        width: parent.width - 32px;
+                                                        compact: root.compact;
+                                                        text: @tr("Copy this HTML into your GitHub rendering issue.");
+                                                        text-color: root.secondary-text;
+                                                        buttons: [
+                                                            { id: "copy", title: @tr("Copy") },
+                                                            { id: "show-email", title: @tr("Show email") },
+                                                        ];
+                                                        activated(id) => {
+                                                            if id == "copy" {
+                                                                source-editor.select-all();
+                                                                source-editor.copy();
+                                                                root.copy_email_status("Copied HTML source");
+                                                            } else if id == "show-email" {
+                                                                root.source_mode = false;
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -3478,8 +3555,8 @@ export component MailReadingPane inherits FocusScope {
                                                         { id: "save-image", title: @tr("Save image"), group: 1, hidden: EmailReader.context-image == "" },
                                                         { id: "copy-selection", title: @tr("Copy selected text"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
                                                         { id: "copy-rich", title: @tr("Copy formatted selection"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
-                                                        { id: "copy-all", title: @tr("Copy all email text"), group: 2, disabled: root.selected_plain_text == "", hidden: root.context-by-touch },
-                                                        { id: "select-all", title: @tr("Select all email text"), group: 2, disabled: root.selected_plain_text == "", hidden: root.context-by-touch },
+                                                        { id: "copy-all", title: @tr("Copy all email text"), group: 2, disabled: !root.has-plain-text, hidden: root.context-by-touch },
+                                                        { id: "select-all", title: @tr("Select all email text"), group: 2, disabled: !root.has-plain-text, hidden: root.context-by-touch },
                                                         // The user's prompts on the selected text (#241).
                                                         { title: @tr("Ask AI"), group: 3, disabled: !root.has_selection, submenu: "ask-ai", hidden: root.context-by-touch || !AiSummary.offered },
                                                         { id: "explain", title: @tr("Explain"), parent: "ask-ai" },
@@ -3510,7 +3587,7 @@ export component MailReadingPane inherits FocusScope {
                                                         } else if id == "copy-rich" {
                                                             EmailReader.command("copy-rich");
                                                         } else if id == "copy-all" {
-                                                            root.copy-to-clipboard(root.selected_plain_text);
+                                                            root.copy-to-clipboard(root.plain-text());
                                                             root.copy_email_status("Copied email text");
                                                         } else if id == "select-all" {
                                                             root.select-email-text();
@@ -3717,7 +3794,7 @@ export component MailReadingPane inherits FocusScope {
                                                 enabled: root.has_selected && EmailReader.reader-mode;
                                                 focus-on-tab-navigation: true;
                                                 accessible-role: text;
-                                                accessible-label: root.selected_plain_text;
+                                                accessible-label: root.plain-text();
                                                 key-pressed(event) => {
                                                     if !self.has-focus || event.modifiers.control || event.modifiers.meta || event.modifiers.alt || event.modifiers.shift { return reject; }
                                                     let page = max(1px, reader-list.visible-height - 32px);
@@ -4400,8 +4477,8 @@ export component MailReadingPane inherits FocusScope {
                     }
                 }
 
-                RenderingInfoDialog {
-                    open <=> root.rendering_info_open;
+                if root.rendering_info_open : RenderingInfoDialog {
+                    closed => { root.rendering_info_open = false; }
                     shown: root.shown;
                     compact: root.compact;
                     x: 0px;
@@ -4415,10 +4492,7 @@ export component MailReadingPane inherits FocusScope {
                     muted-color: root.muted-text;
                     title-color: root.title-color;
                     copy-source => {
-                        clipboard-source.text = root.selected_source;
-                        clipboard-source.select-all();
-                        clipboard-source.copy();
-                        root.copy_email_status("Copied HTML source");
+                        root.copy-html-source();
                     }
                     report-issue => { root.report_rendering_issue(); }
                 }

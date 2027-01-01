@@ -20,6 +20,7 @@ use flectar_mail_core::device_sync::{
     SyncCodeOutcome, SyncPlan,
 };
 use flectar_mail_core::error::CoreError;
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 use startup::DeviceSyncUpdates;
 use std::{io::Write, path::Path};
@@ -79,7 +80,7 @@ impl SyncController {
 
         let temp_dir = host.paths.temp_dir();
         let staging = temp_dir.clone();
-        runtime.spawn_blocking(move || remove_staged_recovery_codes(&staging));
+        runtime.spawn_blocking_task(move || remove_staged_recovery_codes(&staging));
 
         let actions = Actions {
             app: app.as_weak(),
@@ -659,10 +660,12 @@ impl Actions {
         let temp_dir = self.temp_dir.clone();
         let core = self.core();
         let request: DocumentFuture<bool> = Box::pin(async move {
-            let file = tokio::task::spawn_blocking(move || stage_recovery_code(&temp_dir, &text))
-                .await
-                .map_err(|error| error.to_string())?
-                .map_err(|error| error.to_string())?;
+            let file = flectar_mail_core::tasks::spawn_blocking(move || {
+                stage_recovery_code(&temp_dir, &text)
+            })
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
             // Start in the download folder from Settings, as attachments do.
             let dialog = match core {
                 Some(core) => crate::documents::download_dialog_for(&core).await,
@@ -761,7 +764,7 @@ impl Actions {
                 | DeviceSyncState::Error(_)
                 | DeviceSyncState::PaymentRequired
         ) {
-            self.runtime.spawn(async move {
+            self.runtime.spawn_task(async move {
                 // The status reports it; failing to reach the server keeps
                 // what was known.
                 let _ = core.device_sync_refresh_billing().await;
@@ -1273,7 +1276,7 @@ fn reload_accounts(
         return;
     };
     let updates = ui_tasks.clone();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let _ = updates
             .send(UiTaskUpdate {
                 // Read again after lost events, only one from another device
@@ -1363,7 +1366,7 @@ mod tests {
                 UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
                 false,
                 false,
-                WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+                WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
             );
             state.core = Some(core);
             let scanner = Arc::new(StandIn::default());

@@ -96,6 +96,7 @@ pub(super) fn draw_texture_line(
                     &mut line_buffer[begin..end],
                     format,
                     alpha,
+                    colorize,
                     &data[(row_offset + pos.truncate() as usize) * bpp..][..(end - begin) * bpp],
                 );
             } else {
@@ -204,16 +205,19 @@ pub(super) fn draw_texture_line(
 
     fn has_contiguous_path(format: TexturePixelFormat, alpha: u8, colorize: Color) -> bool {
         match format {
-            TexturePixelFormat::Rgb => true,
+            TexturePixelFormat::Rgb | TexturePixelFormat::AlphaMap => true,
+            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied
+                if colorize.alpha() > 0 =>
+            {
+                true
+            }
             _ if alpha != 0xff => false,
             #[cfg(feature = "image-pixel-format-rgb565")]
             TexturePixelFormat::Rgb565 => true,
             #[cfg(feature = "image-pixel-format-gray8")]
             TexturePixelFormat::Gray8 => true,
-            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied => {
-                colorize.alpha() == 0
-            }
-            TexturePixelFormat::AlphaMap | TexturePixelFormat::SignedDistanceField => false,
+            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied => true,
+            TexturePixelFormat::SignedDistanceField => false,
         }
     }
 
@@ -221,13 +225,34 @@ pub(super) fn draw_texture_line(
         line_buffer: &mut [impl TargetPixel],
         format: TexturePixelFormat,
         alpha: u8,
+        colorize: Color,
         src: &[u8],
     ) {
         match format {
-            TexturePixelFormat::Rgb if alpha == 0xff => {
-                for (pix, p) in line_buffer.iter_mut().zip(src.as_chunks::<3>().0) {
-                    *pix = TargetPixel::from_rgb(p[0], p[1], p[2]);
+            TexturePixelFormat::AlphaMap => {
+                TargetPixel::blend_coverage_slice(line_buffer, src, colorize, alpha, InternalToken);
+            }
+            TexturePixelFormat::Rgba | TexturePixelFormat::RgbaPremultiplied
+                if colorize.alpha() > 0 =>
+            {
+                let mut coverage = [0; 64];
+                let chunks = src.as_chunks::<4>().0.chunks(coverage.len());
+                for (pixels, src) in line_buffer.chunks_mut(coverage.len()).zip(chunks) {
+                    let coverage = &mut coverage[..src.len()];
+                    for (coverage, p) in coverage.iter_mut().zip(src) {
+                        *coverage = p[3];
+                    }
+                    TargetPixel::blend_coverage_slice(
+                        pixels,
+                        coverage,
+                        colorize,
+                        alpha,
+                        InternalToken,
+                    );
                 }
+            }
+            TexturePixelFormat::Rgb if alpha == 0xff => {
+                TargetPixel::copy_rgb(line_buffer, src.as_chunks::<3>().0);
             }
             TexturePixelFormat::Rgb => {
                 for (pix, p) in line_buffer.iter_mut().zip(src.as_chunks::<3>().0) {
@@ -259,7 +284,7 @@ pub(super) fn draw_texture_line(
                     blend_premultiplied(pix, p);
                 }
             }
-            TexturePixelFormat::AlphaMap | TexturePixelFormat::SignedDistanceField => {
+            TexturePixelFormat::SignedDistanceField => {
                 unreachable!("rejected by has_contiguous_path")
             }
         }
@@ -508,7 +533,7 @@ fn corner_radii_on_line(
 /// Where a pixel line crosses a corner arc, approximated by the arc's tangent
 /// at the line's vertical center, and measured from the corner's vertical edge.
 /// A pixel's coverage is 0.5 plus the distance of its center inside the tangent, clamped.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct ArcEdge {
     /// Where the tangent crosses the line's vertical center, in 1/16 pixel.
     center: i32,
@@ -817,14 +842,14 @@ impl_line_command!(super::ConicGradientCommand, |g, rect, line, buffer, left, ri
     draw_conic_gradient(rect, line, g, buffer, left, right)
 });
 impl_line_command!(super::BoxShadowCommand, |shadow, rect, line, buffer, left, _right| {
-    super::box_shadow::draw_box_shadow_line(rect, line, shadow, buffer, left)
+    super::box_shadow::draw_box_shadow_line(rect, line, shadow, shadow.color(), buffer, left)
 });
 
 /// Where the arcs of one [`super::ShapeClip`] cross a line.
 /// The arcs are relative to the shape's left edge rather than the buffer,
 /// so the coverage doesn't depend on where the dirty region splits the line.
-#[derive(Clone, Copy, Default)]
-struct ClipSpan {
+#[derive(Clone, Copy)]
+pub(super) struct ClipSpan {
     /// The shape's left edge, in pixels left of the buffer.
     left_offset: u32,
     len: usize,
@@ -931,6 +956,10 @@ const EDGE_CHUNK: usize = 16;
 /// Most runs have a few entries; a longer one recomputes its spans for each edge chunk.
 const CACHED_SPANS: usize = 4;
 
+/// Storage that a [`LineClip`] borrows,
+/// because returning the spans by value copies them all for every line.
+pub(super) type SpanCache = [Option<ClipSpan>; CACHED_SPANS];
+
 /// A command's clip run on one line of its buffer.
 pub(super) struct LineClip<'a> {
     rect: &'a PhysicalRect,
@@ -939,7 +968,7 @@ pub(super) struct LineClip<'a> {
     len: usize,
     extra_left_clip: i16,
     extra_right_clip: i16,
-    spans: [ClipSpan; CACHED_SPANS],
+    spans: &'a mut SpanCache,
     span_count: usize,
     /// The pixels the run covers at all.
     pub outer: core::ops::Range<usize>,
@@ -951,6 +980,7 @@ impl<'a> LineClip<'a> {
     /// `None` if the run doesn't clip this line of `len` pixels.
     #[inline]
     pub fn new(
+        spans: &'a mut SpanCache,
         rect: &'a PhysicalRect,
         line: PhysicalLength,
         clips: &'a [super::ShapeClip],
@@ -969,14 +999,14 @@ impl<'a> LineClip<'a> {
             len,
             extra_left_clip,
             extra_right_clip,
-            spans: Default::default(),
+            spans,
             span_count: 0,
             outer: 0..len,
             inner: 0..len,
         };
         for span in this.compute_spans() {
             if let Some(cached) = this.spans.get_mut(this.span_count) {
-                *cached = span;
+                *cached = Some(span);
             }
             this.span_count += 1;
             let (outer, inner) = (span.outer(), span.inner());
@@ -1016,7 +1046,7 @@ impl<'a> LineClip<'a> {
                     }
                 };
                 if self.span_count <= CACHED_SPANS {
-                    self.spans[..self.span_count].iter().for_each(&mut apply);
+                    self.spans[..self.span_count].iter().flatten().for_each(&mut apply);
                 } else {
                     self.compute_spans().for_each(|span| apply(&span));
                 }
@@ -1054,7 +1084,9 @@ fn draw_line_with_clips<T: TargetPixel>(
     extra_right_clip: i16,
 ) {
     let len = buffer.len();
-    let Some(line_clip) = LineClip::new(rect, line, clips, len, extra_left_clip, extra_right_clip)
+    let mut spans = SpanCache::default();
+    let Some(line_clip) =
+        LineClip::new(&mut spans, rect, line, clips, len, extra_left_clip, extra_right_clip)
     else {
         cmd.draw_line(rect, line, buffer, extra_left_clip, extra_right_clip);
         return;
@@ -1487,11 +1519,16 @@ fn dither_rgb565(color: PremultipliedRgbaColor, noise: u8) -> PremultipliedRgbaC
     }
 }
 
-fn blend_gradient_slice(
-    slice: &mut [impl TargetPixel],
+/// Every pixel gets the same color, except for the noise of formats that dither.
+fn blend_gradient_slice<T: TargetPixel>(
+    slice: &mut [T],
     color: PremultipliedRgbaColor,
     mut noise: GradientNoise,
 ) {
+    if !T::DITHERS {
+        T::blend_slice(slice, color);
+        return;
+    }
     for pix in slice {
         pix.blend_dithered(color, noise.next(), InternalToken);
     }
@@ -1552,13 +1589,42 @@ pub trait TargetPixel: Sized + Copy {
     /// Create a pixel from the red, gree, blue component in the range 0..=255
     fn from_rgb(red: u8, green: u8, blue: u8) -> Self;
 
+    /// Draw a row of opaque pixels, given as their red, green and blue, over the slice.
+    fn copy_rgb(slice: &mut [Self], rgb: &[[u8; 3]]) {
+        for (pixel, [red, green, blue]) in slice.iter_mut().zip(rgb) {
+            *pixel = Self::from_rgb(*red, *green, *blue);
+        }
+    }
+
+    /// Blend a color to the pixels in the slice, each with its `coverage` in 0..=255, which
+    /// `alpha` scales. The alpha of the color is ignored.
+    #[doc(hidden)]
+    #[inline]
+    fn blend_coverage_slice(
+        slice: &mut [Self],
+        coverage: &[u8],
+        color: Color,
+        alpha: u8,
+        _: InternalToken,
+    ) {
+        let opaque = Self::from_rgb(color.red(), color.green(), color.blue());
+        for (pix, coverage) in slice.iter_mut().zip(coverage) {
+            let coverage = ((*coverage as u16 * alpha as u16) / 255) as u8;
+            blend_coverage(pix, opaque, color, coverage);
+        }
+    }
+
     /// Pixel which will be filled as the background in case the slint view has transparency
     fn background() -> Self {
         Self::from_rgb(0, 0, 0)
     }
 
+    /// Whether `blend_dithered` uses its noise.
+    #[doc(hidden)]
+    const DITHERS: bool = false;
+
     /// Like `blend`, with `noise` in 0..=255 (a fraction of one quantization step).
-    /// Formats with less than 8 bits per channel can use it to dither.
+    /// Formats with less than 8 bits per channel can use it to dither, and set `DITHERS`.
     #[doc(hidden)]
     #[inline]
     fn blend_dithered(&mut self, color: PremultipliedRgbaColor, _noise: u8, _: InternalToken) {
@@ -1629,6 +1695,8 @@ impl TargetPixel for Rgb565Pixel {
         Rgb565Pixel::from_rgb(r, g, b)
     }
 
+    const DITHERS: bool = true;
+
     fn blend_dithered(&mut self, color: PremultipliedRgbaColor, noise: u8, _: InternalToken) {
         self.blend(dither_rgb565(color, noise))
     }
@@ -1680,6 +1748,8 @@ impl TargetPixel for Rgb565BigEndianPixel {
         native.blend(color);
         self.0 = native.0.to_be();
     }
+
+    const DITHERS: bool = true;
 
     fn blend_dithered(&mut self, color: PremultipliedRgbaColor, noise: u8, _: InternalToken) {
         self.blend(dither_rgb565(color, noise))
@@ -1886,6 +1956,41 @@ fn linear_gradient<const N: usize>(
 ) -> super::LinearGradientCommand {
     let stops = super::LinearGradientStop::collect(stops.into_iter(), dx);
     super::LinearGradientCommand { stops, position, dx, dy }
+}
+
+#[test]
+fn rows_of_one_color_match_single_pixels() {
+    let rect = PhysicalRect::from_size(super::PhysicalSize::new(40, 64));
+    let one = LinearGradientPosition::from_integer(1);
+    for (first, last) in [(255, 255), (180, 180), (128, 0), (0, 90), (255, 0)] {
+        let color = |alpha: u8, red: u8| {
+            PremultipliedRgbaColor::from(Color::from_argb_u8(alpha, red, 200, 30))
+        };
+        let (first, last) = (color(first, 255), color(last, 3));
+        let g = linear_gradient([(first, 0.1), (last, 0.9)], Fixed(0), Fixed(0), one / 64);
+        for line in 0..64 {
+            // The color of the row, as a gradient draws it on nothing.
+            let line = PhysicalLength::new(line);
+            let mut on_nothing = [PremultipliedRgbaColor::default()];
+            draw_linear_gradient(&rect, line, &g, &mut on_nothing, 0);
+            fn check<T: TargetPixel + PartialEq + core::fmt::Debug>(
+                ground: impl Fn(u8) -> T,
+                draw: impl Fn(&mut [T]),
+                color: PremultipliedRgbaColor,
+            ) {
+                let mut row: [T; 40] = core::array::from_fn(|x| ground(x as u8 * 6));
+                let mut expected = row;
+                draw(&mut row);
+                expected.iter_mut().for_each(|pixel| pixel.blend(color));
+                assert_eq!(row, expected);
+            }
+            check(
+                |x| Rgb8Pixel::new(x, 255 - x, 77),
+                |row| draw_linear_gradient(&rect, line, &g, row, 0),
+                on_nothing[0],
+            );
+        }
+    }
 }
 
 #[test]
@@ -2102,6 +2207,71 @@ fn blend_stops_interpolates_like_float() {
                 && near(actual.alpha, c1.alpha, c2.alpha),
             "position {position}: {actual:?}"
         );
+    }
+}
+
+#[test]
+fn unscaled_coverage_matches_pixel_by_pixel() {
+    use super::{SceneTexture, SceneTextureExtra};
+
+    // Every coverage, and the same as the alpha of pictures whose own colors don't count.
+    let map: alloc::vec::Vec<u8> = (0..=255).collect();
+    let rgba: alloc::vec::Vec<u8> = map.iter().flat_map(|a| [a / 2, 7, a / 3, *a]).collect();
+    let color = Color::from_rgb_u8(27, 110, 243);
+    let under = |i: usize| PremultipliedRgbaColor {
+        red: (i * 7) as u8,
+        green: (i * 3) as u8,
+        blue: i as u8,
+        alpha: 255 - (i / 2) as u8,
+    };
+    for (format, data) in [
+        (TexturePixelFormat::AlphaMap, &map),
+        (TexturePixelFormat::Rgba, &rgba),
+        (TexturePixelFormat::RgbaPremultiplied, &rgba),
+    ] {
+        for alpha in [255, 254, 128, 3, 0] {
+            // The second is drawn from the middle of the picture and wraps around its end.
+            for (start, len) in [(0, 256), (200, 100)] {
+                let texture = SceneTexture {
+                    data,
+                    format,
+                    pixel_stride: 256,
+                    extra: SceneTextureExtra {
+                        dx: Fixed::from_integer(1),
+                        dy: Fixed::from_integer(1),
+                        off_x: super::scene::TextureStep::from_integer(start),
+                        off_y: super::scene::TextureStep::default(),
+                        colorize: color,
+                        alpha,
+                        rotation: Default::default(),
+                    },
+                };
+                let mut line: alloc::vec::Vec<_> = (0..len).map(under).collect();
+                draw_texture_line(
+                    &PhysicalRect::from_size(euclid::size2(len as i16, 1)),
+                    PhysicalLength::new(0),
+                    &texture,
+                    &mut line,
+                    0,
+                    0,
+                );
+                for (i, found) in line.iter().enumerate() {
+                    let coverage = (start as usize + i) % 256 * alpha as usize / 255;
+                    let mut expected = under(i);
+                    expected.blend(PremultipliedRgbaColor::premultiply(Color::from_argb_u8(
+                        coverage as u8,
+                        27,
+                        110,
+                        243,
+                    )));
+                    assert_eq!(
+                        bytemuck::bytes_of(found),
+                        bytemuck::bytes_of(&expected),
+                        "pixel {i} from {start} with {alpha}"
+                    );
+                }
+            }
+        }
     }
 }
 

@@ -38,7 +38,7 @@ slint::slint! {
     export component MailKeyboardHarness inherits Window {
         preferred-width: 500px;
         preferred-height: 400px;
-        in-out property <[EmailRow]> emails;
+        in-out property <int> email_count;
         in-out property <[MailListEntry]> entries;
         in-out property <bool> preview: true;
         in-out property <bool> dark: false;
@@ -62,7 +62,7 @@ slint::slint! {
         list := MailListPane {
             width: parent.width;
             height: parent.height;
-            emails: root.emails;
+            email_count: root.email_count;
             list_entries: root.entries;
             preview-on-navigation: root.preview;
             selected_scope: root.scope;
@@ -97,7 +97,7 @@ slint::slint! {
     export component MailViewKeyboardHarness inherits Window {
         preferred-width: 1200px;
         preferred-height: 600px;
-        in-out property <[EmailRow]> emails;
+        in-out property <int> email_count;
         in-out property <[MailListEntry]> entries;
         in-out property <string> layout-mode: "default";
         in-out property <bool> compact: false;
@@ -125,7 +125,7 @@ slint::slint! {
             Palette.color-scheme = ColorScheme.light;
             ReaderUi.selected_sender = "Navigation sender";
             ReaderUi.selected_subject = "Keyboard navigation test";
-            ReaderUi.selected_plain_text = "A fictional message for keyboard testing.";
+            ReaderUi.has-plain-text = true;
             ReaderUi.selected_is_draft = root.draft;
         }
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
@@ -135,7 +135,7 @@ slint::slint! {
             width: parent.width;
             height: parent.height;
             available-width: parent.width;
-            emails: root.emails;
+            email_count: root.email_count;
             list_entries: root.entries;
             layout-mode: root.layout-mode;
             compact: root.compact;
@@ -318,9 +318,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     let mut projection = vec![header("today")];
     projection.extend((1..=30).map(message));
     let entries = Rc::new(VecModel::from(projection));
-    ui.set_emails(ModelRc::new(VecModel::from(
-        (1..=30).map(|id| message(id).email).collect::<Vec<_>>(),
-    )));
+    ui.set_email_count(30);
     ui.set_entries(entries.clone().into());
     let selected = Rc::new(Cell::new(-1));
     let opened = Rc::new(Cell::new(-1));
@@ -483,10 +481,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     workspace
         .window()
         .set_size(slint::PhysicalSize::new(1200, 600));
-    workspace.set_emails(ModelRc::new(VecModel::from(vec![
-        message(1).email,
-        message(2).email,
-    ])));
+    workspace.set_email_count(2);
     workspace.set_entries(ModelRc::new(VecModel::from(vec![message(1), message(2)])));
     let selected = Rc::new(Cell::new(-1));
     let count = selected.clone();
@@ -775,9 +770,7 @@ fn another_layout_keeps_the_lists_place_and_goes_to_the_open_message() {
         .on_target(mail_navigation::target);
     ui.global::<MotionSettings>().set_enabled(false);
     ui.window().set_size(slint::PhysicalSize::new(1200, 600));
-    ui.set_emails(ModelRc::new(VecModel::from(
-        (1..=60).map(|id| message(id).email).collect::<Vec<_>>(),
-    )));
+    ui.set_email_count(60);
     let entries = Rc::new(VecModel::from(sections(60)));
     ui.set_entries(ModelRc::from(entries.clone()));
     let open = |id: i32, open: bool| {
@@ -1012,9 +1005,7 @@ fn mail_shortcuts_act_on_what_has_focus() {
         .on_target(mail_navigation::target);
     ui.global::<MotionSettings>().set_enabled(false);
     ui.window().set_size(slint::PhysicalSize::new(1200, 600));
-    ui.set_emails(ModelRc::new(VecModel::from(
-        (1..=3).map(|id| message(id).email).collect::<Vec<_>>(),
-    )));
+    ui.set_email_count(3);
     ui.set_entries(ModelRc::new(VecModel::from(
         (1..=3).map(message).collect::<Vec<_>>(),
     )));
@@ -1186,12 +1177,7 @@ fn keys_leave_mail_where_its_folder_keeps_it() {
         no_trash: true,
         ..Default::default()
     };
-    ui.set_emails(ModelRc::new(VecModel::from(
-        entries
-            .iter()
-            .map(|entry| entry.email.clone())
-            .collect::<Vec<_>>(),
-    )));
+    ui.set_email_count(entries.len() as i32);
     ui.set_entries(ModelRc::new(VecModel::from(entries)));
     let selected = Rc::new(Cell::new(-1));
     let opened = selected.clone();
@@ -1238,9 +1224,7 @@ fn an_opened_message_takes_the_focus_once_it_shows() {
         .on_target(mail_navigation::target);
     ui.global::<MotionSettings>().set_enabled(false);
     ui.window().set_size(slint::PhysicalSize::new(1200, 600));
-    ui.set_emails(ModelRc::new(VecModel::from(
-        (1..=3).map(|id| message(id).email).collect::<Vec<_>>(),
-    )));
+    ui.set_email_count(3);
     ui.set_entries(ModelRc::new(VecModel::from(
         (1..=3).map(message).collect::<Vec<_>>(),
     )));
@@ -1329,9 +1313,7 @@ fn changed_keys_act_in_place_of_the_defaults() {
         .on_target(mail_navigation::target);
     ui.global::<MotionSettings>().set_enabled(false);
     ui.window().set_size(slint::PhysicalSize::new(1200, 600));
-    ui.set_emails(ModelRc::new(VecModel::from(
-        (1..=3).map(|id| message(id).email).collect::<Vec<_>>(),
-    )));
+    ui.set_email_count(3);
     ui.set_entries(ModelRc::new(VecModel::from(
         (1..=3).map(message).collect::<Vec<_>>(),
     )));
@@ -1402,9 +1384,7 @@ fn number_keys_label_what_has_focus() {
         .on_target(mail_navigation::target);
     ui.global::<MotionSettings>().set_enabled(false);
     ui.window().set_size(slint::PhysicalSize::new(1200, 600));
-    ui.set_emails(ModelRc::new(VecModel::from(
-        (1..=3).map(|id| message(id).email).collect::<Vec<_>>(),
-    )));
+    ui.set_email_count(3);
     ui.set_entries(ModelRc::new(VecModel::from(
         (1..=3).map(message).collect::<Vec<_>>(),
     )));
@@ -1609,12 +1589,7 @@ fn reply_mark_and_star_keys_keep_the_cursor() {
     let mut entries = (1..=3).map(message).collect::<Vec<_>>();
     entries[0].email.unread = true;
     entries[1].email.starred = true;
-    ui.set_emails(ModelRc::new(VecModel::from(
-        entries
-            .iter()
-            .map(|entry| entry.email.clone())
-            .collect::<Vec<_>>(),
-    )));
+    ui.set_email_count(entries.len() as i32);
     ui.set_entries(ModelRc::new(VecModel::from(entries)));
     let selected = Rc::new(Cell::new(-1));
     let opened = selected.clone();
@@ -1809,9 +1784,7 @@ fn log_checks(ui: &MailKeyboardHarness) -> Rc<Checks> {
 fn six_messages(ui: &MailKeyboardHarness) {
     let mut rows = (1..=6).map(message).collect::<Vec<_>>();
     rows[0].email.selected = true;
-    ui.set_emails(ModelRc::new(VecModel::from(
-        rows.iter().map(|row| row.email.clone()).collect::<Vec<_>>(),
-    )));
+    ui.set_email_count(6);
     let mut entries = vec![header("today")];
     entries.extend(rows);
     ui.set_entries(ModelRc::new(VecModel::from(entries)));

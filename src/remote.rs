@@ -4,7 +4,9 @@
 //! of the message. HTTP(S) loading is a separate, feature- and consent-gated
 //! capability with strict byte/pixel budgets and public-address pinning.
 
-use blitz_traits::net::{Bytes, NetHandler, NetProvider, NetWaker, Request};
+use crate::email_document::EmbeddedPictures;
+use crate::email_document::pictures::{Arrival, Coming};
+use blitz_traits::net::{Body, Bytes, NetHandler, NetProvider, NetWaker, Request};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits, metadata::Orientation};
 #[cfg(feature = "remote-content")]
 use reqwest::redirect::Policy;
@@ -12,6 +14,7 @@ use std::{
     collections::HashMap,
     io::Cursor,
     sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
 };
 #[cfg(feature = "remote-content")]
 use std::{net::SocketAddr, time::Duration};
@@ -137,8 +140,139 @@ pub fn email_image_provider_prioritized(
     }))
 }
 
+/// How the body of a request starts that tells of a file. No address does.
+const IN_FILE: &str = "file:";
+
+/// Tells [`load_embedded_image`] of the picture of `len` bytes at `path`.
+fn file_reference(path: &std::path::Path, len: usize) -> String {
+    // The core stores the paths as text.
+    format!("{IN_FILE}{len}:{}", path.display())
+}
+
+/// The same for a picture that had to come. One that can't be had fails there
+/// as a file that is gone.
+fn arrived_reference(arrived: Option<(std::path::PathBuf, usize)>) -> String {
+    let (path, len) = arrived.unwrap_or_default();
+    file_reference(&path, len)
+}
+
+/// How a page waits for the picture that `arrival` tells of.
+pub(crate) fn once_here(arrival: flectar_mail_core::pictures::Arrival) -> Coming {
+    Arc::new(move || {
+        let arrived = arrival.clone().wait();
+        Box::pin(async { arrived.await.map(|picture| (picture.path, picture.len)) })
+    })
+}
+
+/// Hands a document's requests on, those for a picture that its page holds with
+/// the address it has there as their body, and those for one in a file with where
+/// that is, once it's here. Their own is short.
+struct EmbeddedImageProvider {
+    pictures: Arc<EmbeddedPictures>,
+    provider: Arc<dyn NetProvider>,
+    ledger: Option<ResourceLedger>,
+    /// Closes with the document, the only one that keeps this provider.
+    document: tokio::sync::watch::Sender<()>,
+}
+
+impl EmbeddedImageProvider {
+    /// Hands `request` on once the picture it's for has come. It takes no turn
+    /// and none of its document's limits until then.
+    fn fetch_once_here(
+        &self,
+        coming: Arrival,
+        document_id: usize,
+        mut request: Request,
+        handler: Box<dyn NetHandler>,
+    ) {
+        let provider = Arc::clone(&self.provider);
+        let ledger = self.ledger.clone();
+        if let Some(ledger) = &ledger {
+            let loading = ResourceState::Loading;
+            record(ledger, document_id, request.url.as_str(), loading);
+        }
+        let mut document = self.document.subscribe();
+        flectar_mail_core::tasks::spawn(async move {
+            let arrived = tokio::select! {
+                arrived = coming => Some(arrived),
+                _ = document.changed() => None,
+            };
+            // Handed on, it's one that the document asks for just now.
+            if let Some(ledger) = &ledger {
+                forget_resource(ledger, document_id, request.url.as_str());
+            }
+            let Some(arrived) = arrived else {
+                return;
+            };
+            request.body = Body::Bytes(arrived_reference(arrived).into());
+            provider.fetch(document_id, request, handler);
+        });
+    }
+}
+
+/// Resolves once the document that sent `request` is gone.
+async fn aborted(request: &Request) {
+    while !request.signal.as_ref().is_some_and(|s| s.aborted()) {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+impl NetProvider for EmbeddedImageProvider {
+    fn fetch(&self, document_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
+        if let Some(address) = self.pictures.address(request.url.as_str()) {
+            request.body = Body::Bytes(address);
+        } else if let Some(file) = self.pictures.file(request.url.as_str()) {
+            let reference = match file.coming.as_ref().map(|coming| coming()) {
+                None => file_reference(&file.path, file.len),
+                Some(mut coming) => {
+                    let mut now = Context::from_waker(Waker::noop());
+                    match coming.as_mut().poll(&mut now) {
+                        Poll::Ready(arrived) => arrived_reference(arrived),
+                        Poll::Pending => {
+                            return self.fetch_once_here(coming, document_id, request, handler);
+                        }
+                    }
+                }
+            };
+            request.body = Body::Bytes(reference.into());
+        }
+        self.provider.fetch(document_id, request, handler);
+    }
+
+    fn is_noop(&self) -> bool {
+        self.provider.is_noop()
+    }
+}
+
+/// `provider` for a document that names `pictures` by their short addresses.
+/// `ledger` is where it writes what became of each image.
+pub(crate) fn with_embedded_pictures(
+    provider: Arc<dyn NetProvider>,
+    ledger: Option<&ResourceLedger>,
+    pictures: Option<Arc<EmbeddedPictures>>,
+) -> Arc<dyn NetProvider> {
+    match pictures {
+        Some(pictures) => Arc::new(EmbeddedImageProvider {
+            pictures,
+            provider,
+            ledger: ledger.cloned(),
+            document: Default::default(),
+        }),
+        None => provider,
+    }
+}
+
+/// The `data:` address a request is for, whole.
+pub(crate) fn data_address(request: &Request) -> &str {
+    match &request.body {
+        Body::Bytes(address) => std::str::from_utf8(address).unwrap_or_default(),
+        _ => request.url.as_str(),
+    }
+}
+
 impl NetProvider for LimitedImageProvider {
-    fn fetch(&self, document_id: usize, request: Request, handler: Box<dyn NetHandler>) {
+    fn fetch(&self, document_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
+        let decoded_width = blitz_dom::net::take_decoded_width(&mut request);
         let embedded = request.url.scheme() == "data";
         let permitted = (embedded
             && request
@@ -156,11 +290,29 @@ impl NetProvider for LimitedImageProvider {
                     false
                 }
             };
+        // A document asks for a picture once, and again only for one whose size
+        // it knows, to have it at the size it shows. That took its share of the
+        // limits the first time. One from the web comes with its bytes, and its
+        // server is never asked a second time.
+        let kept = match &request.body {
+            Body::Bytes(bytes) if !embedded => Some(bytes.clone()),
+            _ => None,
+        };
+        // The first time may not be recorded as ready yet.
+        let again = kept.is_some()
+            || embedded
+            && matches!(
+                self.ledger
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&resource_key(document_id, request.url.as_str())),
+                Some(ResourceState::Loading | ResourceState::Ready)
+            );
         // Rejected trackers must not spend the embedded-image allowance.
         if request.method != blitz_traits::net::http::Method::GET
             || !permitted
             || request.signal.as_ref().is_some_and(|s| s.aborted())
-            || !reserve_request(&self.budgets, document_id, embedded)
+            || !(again || reserve_request(&self.budgets, document_id, embedded))
         {
             record(
                 &self.ledger,
@@ -175,32 +327,46 @@ impl NetProvider for LimitedImageProvider {
             self.waker.wake(document_id);
             return;
         }
-        record(
-            &self.ledger,
-            document_id,
-            request.url.as_str(),
-            ResourceState::Loading,
-        );
+        if !again {
+            record(
+                &self.ledger,
+                document_id,
+                request.url.as_str(),
+                ResourceState::Loading,
+            );
+        }
         let ledger = self.ledger.clone();
         let waker = Arc::clone(&self.waker);
         let scheduler = self.scheduler.clone();
         let priorities = self.priorities.clone();
         let budgets = Arc::clone(&self.budgets);
-        tokio::spawn(async move {
+        flectar_mail_core::tasks::spawn(async move {
             let started = crate::renderer::render_timings_enabled().then(std::time::Instant::now);
             let work = async {
                 let permit = scheduler
                     .clone()
-                    .acquire(document_id, request.url.as_str(), embedded, priorities)
+                    .acquire(
+                        document_id,
+                        request.url.as_str(),
+                        embedded || kept.is_some(),
+                        priorities,
+                    )
                     .await;
                 let queued = started.map(|start| start.elapsed());
                 // Queueing behind other images must not consume the download
                 // deadline. A newsletter can use all 64 request slots.
                 let bytes = tokio::time::timeout(std::time::Duration::from_secs(16), async {
+                    if let Some(bytes) = kept {
+                        return Ok(bytes);
+                    }
                     match request.url.scheme() {
-                        "data" => load_data_image_checked(request.url.as_str()),
+                        "data" => load_embedded_image(&request).await.map(Bytes::from),
                         #[cfg(feature = "remote-content")]
-                        "http" | "https" => load_http_image(&request).await,
+                        "http" | "https" => load_http_image(&request).await.map(|mut bytes| {
+                            // The document may keep them.
+                            bytes.shrink_to_fit();
+                            Bytes::from(bytes)
+                        }),
                         _ => Err(ImageRejection::Failed),
                     }
                 })
@@ -228,8 +394,8 @@ impl NetProvider for LimitedImageProvider {
                         bytes.len()
                     );
                 }
-                let image_work = match validated_image_work(&bytes) {
-                    Ok(work) => work,
+                let image_pixels = match validated_image_work(&bytes) {
+                    Ok(pixels) => pixels,
                     Err(ImageRejection::Limited) => {
                         record(
                             &ledger,
@@ -245,18 +411,10 @@ impl NetProvider for LimitedImageProvider {
                 // The byte permit is acquired before the image decoder can
                 // allocate pixels. A cancelled waiter releases its slot; once
                 // spawned, the blocking worker owns both permits until done.
-                let Some(decode_permit) = scheduler
-                    .acquire_decode_bytes(image_work.estimated_bytes)
-                    .await
-                else {
-                    record(
-                        &ledger,
-                        document_id,
-                        request.url.as_str(),
-                        ResourceState::Limited,
-                    );
-                    waker.wake(document_id);
-                    return None;
+                // Reading only the size of an image waits for no other.
+                let decode_permit = match decode_bytes(&bytes, decoded_width) {
+                    0 => None,
+                    needed => Some(scheduler.acquire_decode_bytes(needed).await?),
                 };
                 let signal = request.signal.clone();
                 let url = request.url.to_string();
@@ -264,17 +422,19 @@ impl NetProvider for LimitedImageProvider {
                 let decode_waker = waker.clone();
                 // Decoding may block. Keep it off Tokio's async executor and
                 // hold the work permit.
-                tokio::task::spawn_blocking(move || {
+                flectar_mail_core::tasks::spawn_blocking(move || {
                     let _permit = permit;
                     let _decode_permit = decode_permit;
                     let decode_start = started.map(|_| std::time::Instant::now());
                     if signal.as_ref().is_some_and(|s| s.aborted()) {
                         return;
                     }
-                    if reserve_image(&budgets, document_id, bytes.len() as u64, image_work.pixels) {
+                    if again
+                        || reserve_image(&budgets, document_id, bytes.len() as u64, image_pixels)
+                    {
                         let decoded =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                handler.bytes(url.clone(), Bytes::from(bytes));
+                                handler.bytes(url.clone(), bytes);
                             }));
                         if signal.as_ref().is_some_and(|s| s.aborted()) {
                             // Navigation may abort while Blitz is decoding.
@@ -320,16 +480,8 @@ impl NetProvider for LimitedImageProvider {
                 .await
                 .ok()
             };
-            let cancelled = async {
-                loop {
-                    if request.signal.as_ref().is_some_and(|s| s.aborted()) {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                }
-            };
             tokio::select! {
-                _ = cancelled => {},
+                _ = aborted(&request) => {},
                 _ = work => {},
             }
             let mut states = ledger
@@ -556,11 +708,62 @@ fn load_data_image_checked(url: &str) -> Result<Vec<u8>, ImageRejection> {
     if data.mime_type().type_ != "image" || data.mime_type().subtype == "svg+xml" {
         return Err(ImageRejection::Failed);
     }
-    let (bytes, _) = data.decode_to_vec().map_err(|_| ImageRejection::Failed)?;
+    // Room for all of it at once, as growing step by step ends with up to
+    // twice as much.
+    let (kind, body) = url.split_once(',').unwrap_or_default();
+    let kind = kind.trim_ascii_end().as_bytes();
+    let is_base64 = kind
+        .last_chunk::<6>()
+        .is_some_and(|end| end.eq_ignore_ascii_case(b"base64"));
+    let encoded = if is_base64 { body.len() } else { 0 };
+    let mut bytes = Vec::with_capacity(encoded.div_ceil(4) * 3);
+    data.decode(|part| {
+        bytes.extend_from_slice(part);
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .map_err(|_| ImageRejection::Failed)?;
     if bytes.len() > MAX_EMBEDDED_RESOURCE_BYTES {
         return Err(ImageRejection::Limited);
     }
     Ok(bytes)
+}
+
+/// The picture that a `data:` request is for: from the address itself, or from
+/// the file that [`file_reference`] told of.
+async fn load_embedded_image(request: &Request) -> Result<Vec<u8>, ImageRejection> {
+    let address = data_address(request);
+    let Some((len, path)) = address
+        .strip_prefix(IN_FILE)
+        .and_then(|file| file.split_once(':'))
+    else {
+        return load_data_image_checked(address);
+    };
+    let len = len.parse().map_err(|_| ImageRejection::Failed)?;
+    if len > MAX_EMBEDDED_RESOURCE_BYTES {
+        return Err(ImageRejection::Limited);
+    }
+    if request.url.as_str().starts_with("data:image/svg+xml;") {
+        return Err(ImageRejection::Failed);
+    }
+    let path = std::path::PathBuf::from(path);
+    let read = tokio::task::spawn_blocking(move || read_picture_file(&path, len)).await;
+    read.ok()
+        .and_then(Result::ok)
+        .flatten()
+        .ok_or(ImageRejection::Failed)
+}
+
+/// The bytes of a picture's file. None for one with another length than `len`,
+/// which isn't that picture any more.
+fn read_picture_file(path: &std::path::Path, len: usize) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() != len as u64 {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(len);
+    file.take(len as u64).read_to_end(&mut bytes)?;
+    Ok((bytes.len() == len).then_some(bytes))
 }
 
 /// The embedded picture at `url`, for the composer.
@@ -583,13 +786,24 @@ fn composer_shows(bytes: &[u8]) -> bool {
             })
 }
 
-#[derive(Clone, Copy)]
-struct ImageWorkEstimate {
-    pixels: u64,
-    estimated_bytes: u64,
+/// How much memory it takes to decode an image `width` pixels wide, in bytes.
+/// A width of 0 stands for one whose size is read first, which takes none
+/// unless it's small. What the limits admit may always be decoded, alone if
+/// it's that large.
+fn decode_bytes(bytes: &[u8], width: Option<u32>) -> u64 {
+    let mut limits = image_decode_limits();
+    let size_first = width == Some(0);
+    if let Some(width) = width.filter(|width| *width > 0) {
+        limits.target_dimension = width.min(limits.target_dimension);
+    }
+    match limits.working_bytes(bytes, size_first) {
+        0 => 0,
+        needed => (needed + bytes.len() as u64).min(scheduler::DECODE_BUDGET_BYTES),
+    }
 }
 
-fn validated_image_work(bytes: &[u8]) -> Result<ImageWorkEstimate, ImageRejection> {
+/// How many pixels an image keeps, if it's within the limits.
+fn validated_image_work(bytes: &[u8]) -> Result<u64, ImageRejection> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| ImageRejection::Failed)?;
@@ -623,34 +837,7 @@ fn validated_image_work(bytes: &[u8]) -> Result<ImageWorkEstimate, ImageRejectio
     // pixels discarded by downsampling.
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let target = image_decode_limits().target_size_oriented((width, height), orientation);
-    let retained_pixels = u64::from(target.0) * u64::from(target.1);
-    // The decoder may hold its source buffer, a resize intermediate,
-    // and RGBA output at once. Charge two RGBA buffers at both source
-    // and target sizes, plus the compressed input. For large JPEGs, IDCT
-    // scaling bounds the working allocation; the general cap also covers
-    // fallbacks. A PNG reduced row by row never has a source buffer, only
-    // the reduced image and its copy in strips.
-    let source_pixels = if in_rows && target != (width, height) {
-        0
-    } else if is_jpeg {
-        pixels.min(MAX_IMAGE_PIXELS)
-    } else {
-        pixels
-    };
-    let estimated_bytes = source_pixels
-        .checked_add(retained_pixels)
-        .and_then(|total| total.checked_mul(8))
-        .and_then(|total| total.checked_add(u64::try_from(bytes.len()).ok()?))
-        .ok_or(ImageRejection::Limited)?;
-    Ok(ImageWorkEstimate {
-        pixels: retained_pixels,
-        estimated_bytes,
-    })
-}
-
-#[cfg(test)]
-fn validated_pixel_count(bytes: &[u8]) -> Option<u64> {
-    validated_image_work(bytes).ok().map(|work| work.pixels)
+    Ok(u64::from(target.0) * u64::from(target.1))
 }
 
 fn reserve_request(
@@ -905,14 +1092,10 @@ mod tests {
                 image::RgbImage::new(width, height)
                     .write_to(&mut bytes, format)
                     .unwrap();
-                let budget = validated_pixel_count(bytes.get_ref()).unwrap();
-                let work = validated_image_work(bytes.get_ref()).unwrap();
+                let budget = validated_image_work(bytes.get_ref()).unwrap();
                 let source_bytes = u64::from(width) * u64::from(height) * 4;
-                let retained_bytes = work.pixels * 4;
-                assert!(
-                    work.estimated_bytes
-                        >= source_bytes + retained_bytes + bytes.get_ref().len() as u64
-                );
+                let needed = decode_bytes(bytes.get_ref(), None);
+                assert!(needed >= source_bytes + budget * 4 + bytes.get_ref().len() as u64);
                 let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
                 let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
                 assert!(
@@ -931,16 +1114,51 @@ mod tests {
             .write_to(&mut bytes, image::ImageFormat::Jpeg)
             .unwrap();
 
-        let budget = validated_pixel_count(bytes.get_ref())
+        let budget = validated_image_work(bytes.get_ref())
             .expect("a common 12 MP phone JPEG should fit the bounded JPEG path");
-        let work = validated_image_work(bytes.get_ref()).unwrap();
-        assert!(work.estimated_bytes <= 128 * 1024 * 1024);
         let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
 
         assert!(decoded.pixel_width <= MAX_DECODED_WIDTH);
         let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
         assert!(retained <= MAX_DECODED_PIXELS);
         assert!(budget >= retained);
+    }
+
+    /// A decode counts for what it holds at the size it shows, and a photo
+    /// whose size is asked for first for nothing.
+    #[test]
+    fn a_photo_takes_as_much_of_the_budget_as_its_size_on_screen() {
+        let photo = |width, height| {
+            let mut bytes = Cursor::new(Vec::new());
+            image::RgbImage::new(width, height)
+                .write_to(&mut bytes, image::ImageFormat::Jpeg)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let phone = photo(4032, 3024);
+        let file = phone.len() as u64;
+        assert_eq!(decode_bytes(&phone, Some(0)), 0);
+        // It comes at a quarter, as planes and as pixels.
+        let quarter = 1008 * 756 * 3;
+        assert_eq!(decode_bytes(&phone, Some(560)), 2 * quarter + file);
+
+        // A progressive one keeps two bytes for each of its samples as well.
+        let mut progressive = photo(3000, 2000);
+        let file = progressive.len() as u64;
+        let quarter = 750 * 500 * 3;
+        assert_eq!(decode_bytes(&progressive, Some(400)), 2 * quarter + file);
+        let frame = progressive.windows(2).position(|two| two == [0xFF, 0xC0]);
+        progressive[frame.unwrap() + 1] = 0xC2;
+        let coefficients = 2 * 3 * 3008 * 2000;
+        let needed = decode_bytes(&progressive, Some(400));
+        assert_eq!(needed, coefficients + 2 * quarter + file);
+        assert!(needed * 2 < scheduler::DECODE_BUDGET_BYTES);
+
+        // A small one is decoded right away.
+        let small = photo(100, 100);
+        let pixels = 100 * 100 * 8 * 2;
+        assert_eq!(decode_bytes(&small, Some(0)), pixels + small.len() as u64);
+        assert_eq!(decode_bytes(b"no image", None), 0);
     }
 
     /// The same PNG with a header that says it is interlaced.
@@ -963,18 +1181,17 @@ mod tests {
                 .write_to(&mut bytes, format)
                 .unwrap();
 
-            let work = validated_image_work(bytes.get_ref())
+            let pixels = validated_image_work(bytes.get_ref())
                 .expect("a tall PNG and a tall JPEG fit the limits");
-            assert!(work.pixels <= MAX_DECODED_PIXELS);
-            // The PNG is never held whole, the JPEG may be.
-            let source = match format {
+            assert!(pixels <= MAX_DECODED_PIXELS);
+            // The PNG is never held whole. The JPEG is, as half its width is
+            // less than it keeps, with a byte for each pixel.
+            let whole = match format {
                 image::ImageFormat::Png => 0,
-                _ => MAX_IMAGE_PIXELS,
+                _ => 1047 * 13_968,
             };
-            assert_eq!(
-                work.estimated_bytes,
-                (source + work.pixels) * 8 + bytes.get_ref().len() as u64
-            );
+            let needed = decode_bytes(bytes.get_ref(), None);
+            assert_eq!(needed, whole + pixels * 8 + bytes.get_ref().len() as u64);
 
             let decoded = image_decode_limits().decode(bytes.get_ref()).unwrap();
             assert_eq!((decoded.width, decoded.height), (1047, 13_968));
@@ -993,7 +1210,7 @@ mod tests {
             );
             let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
             assert!(retained <= MAX_DECODED_PIXELS);
-            assert!(work.pixels >= retained);
+            assert!(pixels >= retained);
         }
     }
 
@@ -1007,7 +1224,6 @@ mod tests {
             validated_image_work(gif.get_ref()).err(),
             Some(ImageRejection::Limited)
         );
-        assert!(validated_pixel_count(gif.get_ref()).is_none());
 
         // A PNG over the larger limits, and an interlaced one over the general ones.
         let png = |height| {
@@ -1031,9 +1247,8 @@ mod tests {
             validated_image_work(b"<html>error</html>").err(),
             Some(ImageRejection::Failed)
         );
-        assert!(validated_pixel_count(b"<html>error</html>").is_none());
         assert_eq!(
-            validated_pixel_count(&load_data_image(PIXEL).unwrap()),
+            validated_image_work(&load_data_image(PIXEL).unwrap()).ok(),
             Some(1)
         );
     }
@@ -1075,6 +1290,72 @@ mod tests {
             load_data_image_checked("data:image/png;base64,%"),
             Err(ImageRejection::Failed)
         );
+    }
+    #[tokio::test]
+    async fn a_picture_in_a_file_is_that_file_as_long_as_it_has_its_length() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("one: 2, é.png");
+        let bytes = load_data_image(PIXEL).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let load = async |kind: &str, len: usize| {
+            let address = format!("data:{kind};picture=1-2,");
+            let mut request = Request::get(url::Url::parse(&address).unwrap());
+            request.body = Body::Bytes(file_reference(&path, len).into());
+            load_embedded_image(&request).await
+        };
+        assert_eq!(load("image/png", bytes.len()).await, Ok(bytes.clone()));
+        for len in [0, bytes.len() - 1, bytes.len() + 1] {
+            let loaded = load("image/png", len).await;
+            assert_eq!(loaded, Err(ImageRejection::Failed), "{len}");
+        }
+        let loaded = load("image/png", MAX_EMBEDDED_RESOURCE_BYTES + 1).await;
+        assert_eq!(loaded, Err(ImageRejection::Limited));
+        let loaded = load("image/svg+xml", bytes.len()).await;
+        assert_eq!(loaded, Err(ImageRejection::Failed));
+        std::fs::remove_file(&path).unwrap();
+        let loaded = load("image/png", bytes.len()).await;
+        assert_eq!(loaded, Err(ImageRejection::Failed));
+    }
+
+    /// A message can write an address that looks like a short one.
+    #[tokio::test]
+    async fn an_address_of_the_senders_own_names_no_file() {
+        let page = "<img src=\"data:image/png;picture=1-2,\">";
+        let scanned = crate::email_document::ScannedHtml::new(page);
+        assert!(scanned.pictures().is_none());
+        let address = url::Url::parse("data:image/png;picture=1-2,").unwrap();
+        // It holds no bytes, and the reader shows nothing for those.
+        let loaded = load_embedded_image(&Request::get(address)).await;
+        assert_eq!(loaded, Ok(Vec::new()));
+        assert!(matches!(
+            validated_image_work(&[]),
+            Err(ImageRejection::Failed)
+        ));
+    }
+
+    #[test]
+    fn a_picture_in_the_page_takes_no_more_room_than_it_has_bytes() {
+        use base64::Engine as _;
+        let mut bytes = load_data_image(PIXEL).unwrap();
+        bytes.resize(100_001, 7);
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let lines = data.as_bytes().chunks(76).map(str::from_utf8);
+        let lines: Vec<_> = lines.map(Result::unwrap).collect();
+        for (url, spare) in [
+            (format!("data:image/png;base64,{data}"), 3),
+            (format!("data:image/png; BASE64 ,{data}"), 3),
+            (
+                format!("data:image/png;base64,{}", lines.join("\r\n")),
+                4000,
+            ),
+        ] {
+            let loaded = load_data_image_checked(&url).unwrap();
+            assert_eq!(loaded, bytes);
+            assert!(loaded.capacity() <= bytes.len() + spare);
+        }
+        let percent: String = bytes.iter().map(|byte| format!("%{byte:02x}")).collect();
+        let loaded = load_data_image_checked(&format!("data:image/png,{percent}")).unwrap();
+        assert_eq!(loaded, bytes);
     }
     #[test]
     fn blocked_trackers_leave_embedded_budget_available_and_cancelled_requests_do_not_decode() {
@@ -1118,6 +1399,36 @@ mod tests {
                 ledger.lock().unwrap().get(&resource_key(1, PIXEL)),
                 Some(&ResourceState::Ready)
             );
+        });
+    }
+    #[test]
+    #[cfg(feature = "remote-content")]
+    fn a_picture_the_document_kept_is_decoded_again_without_its_server() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let provider =
+                email_image_provider_tracked(Arc::new(|_| {}), true, ResourceLedger::default())
+                    .unwrap();
+            // More often than a message may load pictures, from a name that
+            // never leads to a server.
+            let times = usize::from(MAX_DOCUMENT_REQUESTS) + 1;
+            let address = url::Url::parse("https://pictures.invalid/a.png").unwrap();
+            for _ in 0..times {
+                let mut request = Request::get(address.clone());
+                request.body = Body::Bytes(load_data_image(PIXEL).unwrap().into());
+                provider.fetch(1, request, Box::new(Counter(count.clone())));
+            }
+            for _ in 0..1000 {
+                if count.load(std::sync::atomic::Ordering::SeqCst) == times {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            panic!("{count:?} of {times} were decoded");
         });
     }
     #[test]

@@ -4,6 +4,7 @@ use crate::mail::{Acted, MailConversation, MailPage};
 use flectar_mail_core::models::{
     ActionKind, ActionParams, ArchiveFrom, CancelledSend, KeptForSending,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 
 #[derive(Clone)]
 struct PageRequest {
@@ -465,7 +466,7 @@ pub(super) fn register(
         page_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_navigation_updates()),
     );
-    runtime.spawn(latest_load::run(
+    runtime.spawn_task(latest_load::run(
         page_rx,
         |request: PageRequest| async move {
             let page = match request.from {
@@ -505,7 +506,7 @@ pub(super) fn register(
         action_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_action_updates()),
     );
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         while let Some(request) = action_rx.recv().await {
             if updates.send(run(request).await).await.is_err() {
                 break;
@@ -1094,7 +1095,7 @@ fn load_from(
 
 /// What the list that is about to load opens in the reader beside it.
 fn opens(app: &AppWindow, state: &InboxState) -> Opens {
-    if app.get_active_view() != "mail"
+    if !mail_view_model::mail_shows(app)
         || !mail_view_model::shows_message_beside_list(app)
         // It opens the message its tab had open.
         || state.restore_thread_message.is_some()
@@ -1132,12 +1133,14 @@ async fn read_along(
     Some(Box::new((row.clone(), conversation)))
 }
 
-/// Whether the message a conversation opens at has a [`LONG_BODY`].
+/// Whether the message a conversation opens at has a [`LONG_BODY`]. Pictures in
+/// files don't count, as they load once it is laid out.
 pub(super) fn opens_long(conversation: &MailConversation) -> bool {
     let opens_on = conversation.messages.get(conversation.opening_index());
     opens_on.is_some_and(|message| {
-        let body = message.html.as_ref().or(message.text.as_ref());
-        body.is_some_and(|body| body.len() > LONG_BODY)
+        let html = message.html.as_ref().map(|page| page.short().len());
+        let body = html.or(message.text.as_ref().map(String::len));
+        body.is_some_and(|length| length > LONG_BODY)
     })
 }
 
@@ -1185,7 +1188,7 @@ fn show_page(
         now.messages = page.messages;
         now.list_order = page.order;
         now.window_start = page.start;
-        now.labels = page.labels;
+        now.labels = Rc::new(page.labels);
         now.next_cursor = page.next_cursor;
         // Rows of the last results may have been checked while they stayed on
         // the screen.
@@ -1279,7 +1282,7 @@ fn land(
     until: Instant,
 ) -> bool {
     stop_keeping(&state.borrow());
-    if app.get_active_view() != "mail" {
+    if !mail_view_model::mail_shows(app) {
         return false;
     }
     let wanted = generation(&state.borrow());
@@ -1329,7 +1332,7 @@ fn keep_shown(
         };
         // The next letter doesn't start the wait over.
         if !work.keeping.running() {
-            if app.get_active_view() != "mail" || state_now.mail_list_entries.row_count() == 0 {
+            if !mail_view_model::mail_shows(app) || state_now.mail_list_entries.row_count() == 0 {
                 return false;
             }
             let app = app.as_weak();
@@ -1633,6 +1636,40 @@ mod tests {
             refresh_limit(150, "invoice"),
             MAX_SEARCH_REFRESH_ROWS as i64
         );
+    }
+
+    /// A message with a photo shows together with its list, as its text does.
+    #[test]
+    fn a_photo_in_a_file_makes_no_body_long() {
+        use flectar_mail_core::message_page::{MessagePage, PictureFile};
+
+        let opens_long = |page: MessagePage| {
+            let mut message = crate::mail::fixture_messages().remove(0);
+            message.html = Some(page);
+            opens_long(&MailConversation {
+                opens_on: i64::from(message.id),
+                messages: vec![message],
+            })
+        };
+        let address = "data:image/jpeg;picture=1-2,";
+        let photo = |text: &str| {
+            let file = PictureFile {
+                attachment_id: 1,
+                content_id: "photo@x".into(),
+                mime_type: "image/jpeg".into(),
+                len: 3_000_000,
+                path: "photo".into(),
+                coming: None,
+            };
+            let page = format!("<p>{text}</p><img src=\"{address}\">");
+            let page = MessagePage::new(page.into(), Arc::new([(address.into(), file)].into()));
+            assert!(page.whole_len() > 4_000_000);
+            page
+        };
+        assert!(!opens_long(photo("Look")));
+        let text = "a".repeat(LONG_BODY + 1);
+        assert!(opens_long(photo(&text)));
+        assert!(opens_long(text.into()));
     }
 
     /// A row in Drafts stands for messages, of which it can have several, but
@@ -2218,7 +2255,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         )));
         crate::undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
         let notice = app.global::<Notice>();
@@ -2537,7 +2574,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         )));
         state.borrow_mut().core = Some(source.clone());
         // The action queue, whose batches the test runs as its worker would.

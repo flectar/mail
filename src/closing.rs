@@ -10,6 +10,8 @@
 //! app once they have answered. On Linux the app is sent SIGTERM, which ends
 //! a process that doesn't listen for it.
 
+#[cfg(linux_desktop)]
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -113,7 +115,7 @@ fn once_told(runtime: &tokio::runtime::Handle, end: impl FnOnce() + Send + 'stat
             return;
         }
     };
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         if told.recv().await.is_none() {
             return;
         }

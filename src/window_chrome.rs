@@ -27,6 +27,8 @@ use std::cell::Cell;
 mod activation;
 #[cfg(linux_desktop)]
 mod linux;
+#[cfg(linux_desktop)]
+pub(crate) use linux::ask;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
@@ -88,6 +90,44 @@ const RECENT_FOCUS: std::time::Duration = std::time::Duration::from_millis(500);
 thread_local! {
     /// When the main window last lost the focus.
     static FOCUS_LOST: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
+/// The system gave the main window the focus, or took it.
+#[cfg(desktop)]
+fn focus_changed(app: &AppWindow, focused: bool) {
+    let chrome = app.global::<WindowChrome>();
+    // X11 and macOS also call a new window inactive that never had it.
+    if !focused && chrome.get_active() {
+        FOCUS_LOST.with(|lost| lost.set(Some(std::time::Instant::now())));
+    }
+    chrome.set_active(focused);
+    if focused {
+        OPENING.with(slint::Timer::stop);
+        chrome.set_opening(false);
+    }
+}
+
+/// How long a window that opens looks like the active one without the focus.
+#[cfg(desktop)]
+const FIRST_FOCUS: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[cfg(desktop)]
+thread_local! {
+    static OPENING: slint::Timer = slint::Timer::default();
+}
+
+/// Call it as the main window is about to show.
+#[cfg(desktop)]
+pub(crate) fn opening(app: &AppWindow) {
+    app.global::<WindowChrome>().set_opening(true);
+    let app = app.as_weak();
+    OPENING.with(|timer| {
+        timer.start(slint::TimerMode::SingleShot, FIRST_FOCUS, move || {
+            if let Some(app) = app.upgrade() {
+                app.global::<WindowChrome>().set_opening(false);
+            }
+        });
+    });
 }
 
 /// Whether the main window has the focus, or had it a moment ago.
@@ -208,7 +248,7 @@ pub(crate) fn prepare(startup: WindowFrame) {
     windows::prepare(startup);
 }
 
-pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
+pub(crate) fn register(app: &AppWindow, #[cfg(linux_desktop)] asked: linux::Asked) {
     let chrome = app.global::<WindowChrome>();
     chrome.set_platform(PLATFORM.into());
 
@@ -232,13 +272,11 @@ pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     });
 
     #[cfg(linux_desktop)]
-    linux::register(app, runtime);
+    linux::register(app, asked);
     #[cfg(target_os = "windows")]
     windows::register(app);
     #[cfg(target_os = "macos")]
     macos::register(app);
-    #[cfg(not(linux_desktop))]
-    let _ = runtime;
     apply_preference(app, STARTUP_FRAME.get());
 
     #[cfg(desktop)]
@@ -292,6 +330,8 @@ pub(crate) fn undo_key(
 #[cfg(desktop)]
 fn register_desktop_events(app: &AppWindow) {
     let chrome = app.global::<WindowChrome>();
+    // Wayland and Windows say nothing of a window that never gets the focus.
+    chrome.set_active(false);
     let weak = app.as_weak();
     chrome.on_title_bar_gesture(move |gesture, x, y| {
         let Some(app) = weak.upgrade() else {
@@ -318,9 +358,17 @@ fn register_desktop_events(app: &AppWindow) {
             crate::look::apple::sidebar::before_frame(&app);
             // Work waiting for this frame runs once it is drawn.
             crate::next_frame::redraw();
+            crate::spare_frames::drawn();
         } else {
             crate::memory::window_used();
         }
+        PRESSED.set(matches!(
+            event,
+            winit::event::WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                ..
+            }
+        ));
         // A key pressed anywhere hands help to the keyboard, so the help of a
         // control under a resting pointer does not stay over what the key
         // opened.
@@ -394,22 +442,25 @@ fn register_desktop_events(app: &AppWindow) {
                 crate::look::windows::settings::pointer_moved(&app);
             }
             winit::event::WindowEvent::Focused(focused) => {
-                let chrome = app.global::<WindowChrome>();
-                chrome.set_active(*focused);
+                focus_changed(&app, *focused);
                 #[cfg(appkit_look)]
                 crate::look::apple::settings::set_in_front(&app, *focused);
-                if !*focused {
-                    FOCUS_LOST.with(|lost| lost.set(Some(std::time::Instant::now())));
-                }
                 if *focused {
                     crate::default_email_app::window_focused(&app);
                     crate::notifications::ui::refresh_availability();
                 }
                 #[cfg(linux_desktop)]
-                if *focused && chrome.get_integrated() {
+                if *focused && app.global::<WindowChrome>().get_integrated() {
                     linux::refresh(&app);
                 }
-                report_minimized(&app);
+                // A window with the focus isn't minimized, and one that shows
+                // for the first time isn't either. The X server answers that
+                // only once the window manager is done with the window.
+                if cfg!(linux_desktop) && *focused {
+                    crate::window_controller::minimized_changed(&app, false);
+                } else if crate::next_frame::is_drawn() {
+                    report_minimized(&app);
+                }
             }
             winit::event::WindowEvent::Moved(_) => {
                 crate::window_places::changed(crate::window_places::Kind::Main, &app);
@@ -510,6 +561,36 @@ fn show_window_menu(window: &slint::Window, x: f32, y: f32) {
             f64::from(y * scale),
         ));
     });
+}
+
+#[cfg(desktop)]
+thread_local! {
+    /// Whether the main window's latest event is the press of a mouse button.
+    static PRESSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Draws what the press of a mouse button changed at once, as
+/// [`draw_at_once`] does. The pointer often reached what it presses a moment
+/// before, and that still fades in. A held key goes on at the beat, so it
+/// draws no more frames than the display shows.
+pub(crate) fn draw_press_at_once(window: &slint::Window) {
+    #[cfg(desktop)]
+    if PRESSED.get() {
+        draw_at_once(window);
+    }
+    #[cfg(not(desktop))]
+    let _ = window;
+}
+
+/// Draws what just changed without waiting for the next beat of 60 a second,
+/// which Slint keeps on X11 by a timer. A change that follows right after
+/// another one would wait there for up to a beat, and nothing is gained by it,
+/// as no display is waited for. Elsewhere the display sets the pace.
+pub(crate) fn draw_at_once(window: &slint::Window) {
+    #[cfg(linux_desktop)]
+    linux::draw_at_once(window);
+    #[cfg(not(linux_desktop))]
+    let _ = window;
 }
 
 /// Minimize a window. Wayland never tells whether a window is minimized, so
@@ -631,6 +712,12 @@ pub(crate) fn before_show(app: &AppWindow) {
     windows::rearm();
     #[cfg(appkit_look)]
     crate::look::apple::sidebar::before_show(app);
+    // The new window doesn't have the focus the one before was closed with.
+    #[cfg(desktop)]
+    if !app.window().has_winit_window() {
+        app.global::<WindowChrome>().set_active(false);
+        opening(app);
+    }
     let _ = app;
 }
 
@@ -676,5 +763,66 @@ mod focus_tests {
             now
         ));
         assert!(!focus_is_recent(false, Some(now - RECENT_FOCUS), now));
+    }
+}
+
+#[cfg(all(test, desktop))]
+mod active_tests {
+    use super::*;
+    use slint::platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+    use std::rc::Rc;
+
+    struct Headless(Rc<MinimalSoftwareWindow>, Rc<Cell<std::time::Duration>>);
+
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+
+        fn duration_since_start(&self) -> std::time::Duration {
+            self.1.get()
+        }
+    }
+
+    /// New mail is told of, and the tray icon brings the window to the front,
+    /// unless the user is looking at the window.
+    #[test]
+    fn a_window_without_the_focus_yet_is_not_the_active_one() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let clock = Rc::new(Cell::new(std::time::Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless(window, clock.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let active = || app.global::<WindowChrome>().get_active();
+        let looks_active = || app.global::<WindowChrome>().get_looks_active();
+        let wait = |time| {
+            clock.set(clock.get() + time);
+            slint::platform::update_timers_and_animations();
+        };
+
+        register_desktop_events(&app);
+        opening(&app);
+        assert!(!active() && looks_active());
+        focus_changed(&app, false);
+        assert!(!recently_focused(&app), "it never had the focus");
+        focus_changed(&app, true);
+        assert!(active() && looks_active());
+
+        // Closed with the focus, and shown again without it.
+        before_show(&app);
+        assert!(!active() && !recently_focused(&app));
+        focus_changed(&app, true);
+        focus_changed(&app, false);
+        assert!(!active() && recently_focused(&app));
+        assert!(!looks_active(), "a window that lost it shows that at once");
+
+        before_show(&app);
+        wait(FIRST_FOCUS / 2);
+        focus_changed(&app, false);
+        assert!(!active() && looks_active());
+        wait(FIRST_FOCUS);
+        assert!(!looks_active(), "nobody gave it the focus");
     }
 }

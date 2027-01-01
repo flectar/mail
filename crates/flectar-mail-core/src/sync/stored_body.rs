@@ -35,7 +35,7 @@ pub(crate) async fn store(ctx: &SyncCtx, message_id: i64) -> Result<()> {
     let raw =
         crate::file_io::read(&path, crate::MAX_CACHED_MESSAGE_BYTES, "cached message").await?;
     // Parsing a large message takes a while.
-    let parsed = tokio::task::spawn_blocking(move || ingest::parse_or_text(&raw))
+    let parsed = crate::tasks::spawn_blocking(move || ingest::parse_or_text(&raw))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))?;
     let thread_ids = ctx

@@ -496,7 +496,7 @@ impl ComposeSession {
         // A phone's app that isn't on the screen is given the time for this.
         #[cfg(background_checks)]
         let awake = (upload != Upload::No || !kept.awake.get()).then(crate::platform::stay_awake);
-        let job = composers.runtime.spawn_blocking(move || {
+        let job = composers.runtime.spawn_blocking_task(move || {
             let ended = moment.write(&core, &runtime, &shared);
             if let Err(error) = &ended {
                 let error = without_names(error);
@@ -992,11 +992,11 @@ impl Moment {
             let named = ComposeQuote {
                 forward: quote.forward,
                 plain: name("text"),
-                html: name("html"),
+                html: name("html").into(),
             };
             if !known.contains(&named.plain) {
                 parts.push((named.plain.clone(), self.quoted_text(&quote.plain)));
-                parts.push((named.html.clone(), quote.html.clone()));
+                parts.push((named.html.to_string(), quote.html.to_string()));
             }
             named
         });
@@ -1164,7 +1164,7 @@ pub(crate) fn tell_what_came_back(app: &AppWindow) {
         };
         let core = core.file_core();
         let app = app.as_weak();
-        composers.runtime.spawn(async move {
+        composers.runtime.spawn_task(async move {
             match core.came_back().await {
                 Ok(true) => {}
                 Ok(false) => return,
@@ -1182,7 +1182,7 @@ pub(crate) fn tell_what_came_back(app: &AppWindow) {
                 Timer::single_shot(SEEN_AFTER, move || {
                     if app.upgrade().is_some_and(|app| is_seen(&app)) {
                         with_composers(|composers| {
-                            composers.runtime.spawn(async move {
+                            composers.runtime.spawn_task(async move {
                                 if let Err(error) = core.told_came_back().await {
                                     tracing::warn!(%error, "could not note what was told");
                                 }

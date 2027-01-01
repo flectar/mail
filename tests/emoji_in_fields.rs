@@ -75,8 +75,8 @@ fn field(window: &slint::Window, label: &str) -> ItemRc {
 fn fields_with_the_fonts_of_the_environment() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
-    emoji_font::use_for_emoji().unwrap();
     let mut fonts = slint::fontique_012::shared_collection();
+    emoji_font::use_for_emoji(&mut fonts).unwrap();
     assert!(
         fonts.family_id("Noto Color Emoji").is_some(),
         "the system's emoji font is there"

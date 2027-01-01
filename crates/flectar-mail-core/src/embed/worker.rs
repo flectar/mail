@@ -26,7 +26,7 @@ const ERR_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Spawn the worker. Returns immediately; the task runs for the process life.
 pub fn spawn(db: Db, state: Arc<EmbedState>, paths: Arc<Paths>, pace: Arc<Pace>) {
-    tokio::spawn(async move {
+    crate::tasks::spawn(async move {
         run(db, state, paths, pace).await;
     });
 }
@@ -110,7 +110,7 @@ async fn tick(
             Vec::new()
         } else {
             let e = embedder.clone();
-            tokio::task::spawn_blocking(move || e.embed(&chunks))
+            crate::tasks::spawn_blocking(move || e.embed(&chunks))
                 .await
                 .map_err(|e| CoreError::Other(format!("embed join: {e}")))??
         };
@@ -150,7 +150,7 @@ async fn ensure_ready(
     // corrupt artifacts are replaced atomically from the pinned Hub revision.
     super::ensure_model(&models_dir, spec).await?;
     let dir = model_dir(&models_dir, spec.key);
-    let embedder = tokio::task::spawn_blocking(move || LocalCandle::load_preverified(&dir, spec))
+    let embedder = crate::tasks::spawn_blocking(move || LocalCandle::load_preverified(&dir, spec))
         .await
         .map_err(|e| CoreError::Other(format!("embed load join: {e}")))??;
     let embedder = Arc::new(embedder);

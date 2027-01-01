@@ -8,11 +8,16 @@ mod embedded;
 mod emoji_pictures;
 mod interaction;
 mod layout_block;
+pub(crate) mod lines;
+#[cfg(test)]
+mod lines_tests;
 mod quotes;
+mod reading_place;
 #[cfg(test)]
 mod regression;
 mod semantics;
 mod text;
+mod without_alpha;
 use crate::email_document::ScannedHtml;
 use crate::message_appearance::{AppearanceDocument, EmailAppearance};
 #[cfg(test)]
@@ -30,6 +35,7 @@ use blitz_traits::{SmolStr, net::NetProvider, node_id::NodeId, shell::Viewport};
 use details::FindMatch;
 pub(crate) use details::set_default_summary;
 pub(crate) use embedded::{HEADER_VALUE, HeaderLines, set_header_lines};
+use i_slint_core::input::PressTime;
 use keyboard_types::{Key, NamedKey};
 pub(crate) use layout_block::{LayoutPicture, paint_layout_block};
 use parley::layout::PositionedLayoutItem;
@@ -37,11 +43,12 @@ pub(crate) use quotes::{
     Repeated, forget_messages as forget_opened_quotes, is_opened as quote_is_opened,
     set_name as set_quote_name, set_opened as set_quote_opened, shows_alike,
 };
+use reading_place::ReadingPlace;
 use semantics::*;
 #[cfg(feature = "gpu-renderer")]
 use slint::wgpu_30::wgpu;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
@@ -187,10 +194,11 @@ pub struct PreparedEmail {
     #[cfg(any(feature = "gpu-renderer", test))]
     node_count: usize,
     pub links: Vec<EmailLink>,
-    pub plain_text: String,
     pub notice: Option<String>,
     abort: Option<blitz_traits::net::AbortController>,
     resolved_size: (u32, u32, u32, u32, u32),
+    /// A section was opened or closed since the message was prepared.
+    sections_changed: bool,
 }
 
 impl Drop for PreparedEmail {
@@ -207,6 +215,51 @@ pub struct RenderedEmailTile {
     /// Normalized against the logical email width, like link coordinates.
     pub y: f32,
     pub height: f32,
+    /// Its pixels, which `image` doesn't have while they are packed.
+    #[cfg(any(test, skia_window))]
+    packed: Option<PackedTile>,
+}
+
+/// The pixels of a tile while the app isn't on the screen, and their size.
+#[cfg(any(test, skia_window))]
+#[derive(Clone)]
+struct PackedTile {
+    width: u32,
+    height: u32,
+    pixels: Rc<[u8]>,
+}
+
+#[cfg(any(test, skia_window))]
+impl RenderedEmailTile {
+    /// Pack its pixels if they shrink enough. `room` is where they are packed
+    /// first.
+    fn pack(&mut self, room: &mut Vec<u8>) {
+        if self.packed.is_some() {
+            return;
+        }
+        let Some(pixels) = self.image.to_rgba8_premultiplied() else {
+            return;
+        };
+        if let Some(packed) = crate::packed_pixels::pack(pixels.as_bytes(), room) {
+            self.packed = Some(PackedTile {
+                width: pixels.width(),
+                height: pixels.height(),
+                pixels: packed.into(),
+            });
+            self.image = slint::Image::default();
+        }
+    }
+
+    /// Returns whether it was packed.
+    fn unpack(&mut self) -> bool {
+        let Some(packed) = self.packed.take() else {
+            return false;
+        };
+        let mut pixels = slint::SharedPixelBuffer::new(packed.width, packed.height);
+        crate::packed_pixels::unpack(&packed.pixels, pixels.make_mut_bytes());
+        self.image = slint::Image::from_rgba8_premultiplied(pixels);
+        true
+    }
 }
 
 pub struct RenderedEmail {
@@ -303,6 +356,9 @@ pub struct GpuEmailRenderer {
     pub loaded_key: Option<(u64, bool)>,
     /// What the message shown repeats, once its body is in.
     pub repeated_end: Option<flectar_mail_core::repeated_text::RepeatedEnd>,
+    /// The same of the message that a hidden window let go of, by its number.
+    /// It comes back as it was, whatever is found meanwhile.
+    pub left_end: Option<(i32, flectar_mail_core::repeated_text::RepeatedEnd)>,
     pub zoom: f32,
     pub auto_fit: bool,
     fit_viewport: Option<(f32, f32)>,
@@ -315,6 +371,9 @@ pub struct GpuEmailRenderer {
     resources: crate::remote::ResourceLedger,
     resource_priorities: crate::remote::ResourcePriorities,
     image_priority_window: Option<(usize, u64, u32, u32)>,
+    /// The document and its `metadata_revision` that pictures were last decoded
+    /// for.
+    images_decoded_for: Option<(usize, u64)>,
     pub(crate) press_link: Option<(f32, f32, String)>,
     /// Where a press on a section's summary began, and that section.
     pub(crate) press_section: Option<(f32, f32, NodeId)>,
@@ -356,6 +415,12 @@ pub struct GpuEmailRenderer {
     /// The part of the message in view, in document pixels.
     visible_scroll_y: f32,
     visible_height: f32,
+    /// What the view keeps in its place through the next layout, which pictures
+    /// asked for.
+    reading_place: Option<ReadingPlace>,
+    /// How far the view moved for that since the reader was last told, in
+    /// logical pixels.
+    pub(crate) view_moved: Cell<f32>,
     tiles: BTreeMap<u32, RenderedEmailTile>,
     /// The tiles of the last frame, which show until the next one.
     shown_tiles: Vec<u32>,
@@ -365,7 +430,8 @@ pub struct GpuEmailRenderer {
     #[cfg(any(feature = "gpu-renderer", test))]
     gpu_refused: Option<usize>,
     pointer_down: bool,
-    last_pointer_down: Option<(Instant, f32, f32)>,
+    last_pointer_down: Option<(PressTime, f32, f32)>,
+    press_time: PressTime,
     resource_runtime: Option<tokio::runtime::Handle>,
     net_provider: Option<Arc<dyn NetProvider>>,
     net_waker: Option<Arc<dyn NetWaker>>,
@@ -396,6 +462,7 @@ impl GpuEmailRenderer {
             appearance: EmailAppearance::default(),
             loaded_key: None,
             repeated_end: None,
+            left_end: None,
             zoom: 1.0,
             auto_fit: false,
             fit_viewport: None,
@@ -408,6 +475,7 @@ impl GpuEmailRenderer {
             resources: Arc::default(),
             resource_priorities: Arc::default(),
             image_priority_window: None,
+            images_decoded_for: None,
             press_link: None,
             press_section: None,
             activation: None,
@@ -429,6 +497,8 @@ impl GpuEmailRenderer {
             content_height: MIN_EMAIL_SURFACE_HEIGHT,
             visible_scroll_y: 0.0,
             visible_height: INITIAL_HEIGHT as f32,
+            reading_place: None,
+            view_moved: Cell::new(0.0),
             tiles: BTreeMap::new(),
             shown_tiles: Vec::new(),
             tile_height: CPU_TILE_ROWS as f32,
@@ -436,6 +506,7 @@ impl GpuEmailRenderer {
             gpu_refused: None,
             pointer_down: false,
             last_pointer_down: None,
+            press_time: PressTime::default(),
             resource_runtime: None,
             net_provider: None,
             net_waker: None,
@@ -546,7 +617,7 @@ impl GpuEmailRenderer {
 
     pub fn prepare_scanned_html(
         &self,
-        html: &ScannedHtml<'_>,
+        html: &ScannedHtml,
         allow_remote_override: bool,
         repeated: &Repeated,
     ) -> Result<PreparedEmail, String> {
@@ -573,6 +644,7 @@ impl GpuEmailRenderer {
             prepare_email_html_at_with_font_ctx(
                 html,
                 provider,
+                Some(&self.resources),
                 self.preparation_size,
                 build_email_font_ctx(),
                 self.appearance,
@@ -597,18 +669,9 @@ impl GpuEmailRenderer {
             .resource_runtime
             .as_ref()
             .map(tokio::runtime::Handle::enter);
-        if let Some(email) = self.email.as_mut() {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                drain_email_updates(
-                    email,
-                    &self.resources,
-                    &mut self.dirty,
-                    &mut self.region_dirty,
-                    &mut self.tiles,
-                    &mut self.metadata_revision,
-                    self.tile_height,
-                )
-            }));
+        if self.email.is_some() {
+            let drain = std::panic::AssertUnwindSafe(|| self.drain_updates());
+            let result = std::panic::catch_unwind(drain);
             match result {
                 Ok(_) => {
                     self.metadata_revision += 1;
@@ -622,6 +685,36 @@ impl GpuEmailRenderer {
         true
     }
 
+    /// Take in what arrived for the message, and note what shows before a
+    /// layout that needs.
+    fn drain_updates(&mut self) {
+        let Some(email) = self.email.as_mut() else {
+            return;
+        };
+        let laid_out = !self.dirty;
+        drain_email_updates(
+            email,
+            &self.resources,
+            &mut self.dirty,
+            &mut self.region_dirty,
+            &mut self.tiles,
+            &mut self.metadata_revision,
+            self.tile_height,
+        );
+        if laid_out && self.dirty {
+            self.note_reading_place();
+        }
+    }
+
+    /// Before the layout that pictures asked for.
+    fn note_reading_place(&mut self) {
+        let view = (self.visible_scroll_y, self.visible_height);
+        self.reading_place = self
+            .email
+            .as_ref()
+            .and_then(|email| ReadingPlace::of(&email.document, &self.unit_order, view, self.zoom));
+    }
+
     pub fn set_email(&mut self, mut email: PreparedEmail) {
         if email.appearance.colors != self.appearance {
             email.appearance.colors = self.appearance;
@@ -631,7 +724,6 @@ impl GpuEmailRenderer {
             email.appearance.resolve(&mut email.document);
             email.links =
                 collect_email_links(&email.document, f32::from_bits(email.resolved_size.3));
-            email.plain_text = collect_plain_text(&email.document);
         }
         self.fit_viewport = None;
         self.zoom = self.opening_zoom();
@@ -675,6 +767,8 @@ impl GpuEmailRenderer {
         self.paint_dirty = false;
         self.region_dirty = true;
         self.visible_scroll_y = 0.0;
+        self.reading_place = None;
+        self.view_moved.set(0.0);
         self.tiles.clear();
         self.shown_tiles.clear();
         self.pointer_down = false;
@@ -693,6 +787,7 @@ impl GpuEmailRenderer {
             self.dirty = true;
             return false;
         };
+        email.appearance.page_changed();
         let layout = lay_out_email(email, size, self.zoom);
         self.unit_order = details::inline_roots(&email.document);
         self.layout_count += 1;
@@ -861,7 +956,8 @@ impl GpuEmailRenderer {
     /// Under memory pressure: keep the document and the tiles on screen, and
     /// drop the overscan tiles, the painter with its image cache, and the paint
     /// cache. Until `until` no overscan is painted, as WebKit keeps its tiles
-    /// to the visible area under pressure. Returns whether tiles were dropped.
+    /// to the visible area under pressure. Returns whether tiles that show were
+    /// dropped, which those of an app off the screen don't.
     /// Renderers that share the backend paint no overscan either, and keep
     /// their own tiles until they are given the same call.
     pub fn release_caches(&mut self, until: Instant) -> bool {
@@ -880,13 +976,39 @@ impl GpuEmailRenderer {
         if let Some(email) = self.email.as_mut() {
             email.paint_cache.clear();
         }
+        #[cfg(any(test, skia_window))]
+        if self.tiles.values().any(|tile| tile.packed.is_some()) {
+            return false;
+        }
         self.tiles.len() != before
+    }
+
+    /// The app left the screen: pack the tiles. The view has to let go of
+    /// them, and takes [`Self::retained_tiles`] after [`Self::unpack_tiles`].
+    #[cfg(any(test, skia_window))]
+    pub fn pack_tiles(&mut self) {
+        let mut room = Vec::new();
+        for tile in self.tiles.values_mut() {
+            tile.pack(&mut room);
+        }
+    }
+
+    /// The app comes back to the screen, or paints off it. Returns whether any
+    /// tile was packed.
+    #[cfg(any(test, skia_window))]
+    pub fn unpack_tiles(&mut self) -> bool {
+        let mut unpacked = false;
+        for tile in self.tiles.values_mut() {
+            unpacked |= tile.unpack();
+        }
+        unpacked
     }
 
     /// Once painting stops, give back the CPU painter's working memory. Its
     /// render context keeps every buffer at the size the busiest tile needed.
-    /// Resizing builds a new context and keeps the converted images and
-    /// prepared glyphs, so the next tile only allocates the buffers again.
+    /// Resizing builds a new context and keeps the prepared glyphs. Its copies
+    /// of the pictures it painted go as well, as the document has them, so the
+    /// next tile converts those it shows again.
     pub fn release_paint_buffers(&mut self) {
         // Like the idle hook with the renderer, skip a backend in use.
         let Ok(mut backend) = self.backend.try_borrow_mut() else {
@@ -895,6 +1017,7 @@ impl GpuEmailRenderer {
         if let Some(painter) = backend.cpu_painter.as_mut() {
             let (width, height) = painter.size;
             painter.renderer.resize(width, height);
+            painter.renderer.clear_image_cache();
         }
     }
 
@@ -926,6 +1049,9 @@ impl GpuEmailRenderer {
         let bottom = (top + height) / self.zoom;
         self.visible_scroll_y = (top / self.zoom).max(0.0);
         self.visible_height = (bottom - self.visible_scroll_y).max(1.0);
+        if self.reading_place.is_some() {
+            self.note_reading_place();
+        }
         self.update_image_priorities();
         self.region_dirty = self.shows_blank();
         !self.is_settled()
@@ -948,6 +1074,24 @@ impl GpuEmailRenderer {
             self.tile_height,
             overscan,
         )
+    }
+
+    /// After a layout, or once pictures arrived: have the large ones decoded at
+    /// the size they show, those near the view first.
+    fn decode_shown_images(&mut self) {
+        let Some(email) = self.email.as_mut() else {
+            return;
+        };
+        let shown = (email.document.id(), self.metadata_revision);
+        if self.dirty || self.images_decoded_for == Some(shown) {
+            return;
+        }
+        self.images_decoded_for = Some(shown);
+        let _runtime = self
+            .resource_runtime
+            .as_ref()
+            .map(tokio::runtime::Handle::enter);
+        email.document.decode_shown_images();
     }
 
     fn update_image_priorities(&mut self) {
@@ -1005,7 +1149,7 @@ impl GpuEmailRenderer {
                 .background_images
                 .iter()
                 .flatten()
-                .chain(&element.content_image)
+                .chain(element.content_image.as_deref())
             {
                 priorities.insert(crate::remote::resource_key(
                     email.document.id(),
@@ -1030,6 +1174,12 @@ impl GpuEmailRenderer {
             drop(current);
             crate::remote::reprioritize_images();
         }
+    }
+
+    /// Tells when the press was made that [`handle_pointer_event`](Self::handle_pointer_event) gets
+    /// next. A busy app gets to it later.
+    pub(crate) fn set_press_time(&mut self, press: Option<PressTime>) {
+        self.press_time = press.unwrap_or_default();
     }
 
     /// Forward a Slint pointer event into Blitz's normal DOM event driver.
@@ -1231,16 +1381,8 @@ impl GpuEmailRenderer {
         if !self.auto_fit {
             return None;
         }
+        self.drain_updates();
         let email = self.email.as_mut()?;
-        drain_email_updates(
-            email,
-            &self.resources,
-            &mut self.dirty,
-            &mut self.region_dirty,
-            &mut self.tiles,
-            &mut self.metadata_revision,
-            self.tile_height,
-        );
         if !self.dirty && self.fit_viewport == Some(fit) {
             return None;
         }
@@ -1299,16 +1441,8 @@ impl GpuEmailRenderer {
         if self.auto_fit && self.fit_viewport.map(|(width, _)| width) != Some(fit.0) {
             return None;
         }
+        self.drain_updates();
         let email = self.email.as_mut()?;
-        drain_email_updates(
-            email,
-            &self.resources,
-            &mut self.dirty,
-            &mut self.region_dirty,
-            &mut self.tiles,
-            &mut self.metadata_revision,
-            self.tile_height,
-        );
         if self.dirty || email.document.has_pending_critical_resources() {
             return None;
         }
@@ -1325,6 +1459,9 @@ impl GpuEmailRenderer {
         // The appearance is worked out from the message's own styles, which
         // its colors may hide, so any style made again calls for it again.
         let restyled = style_identity(&email.document) != styles;
+        if restyled {
+            email.appearance.page_changed();
+        }
         let moved = restyled || layout_geometry(&email.document) != boxes;
         if let Some(start) = start {
             eprintln!(
@@ -1411,6 +1548,12 @@ impl GpuEmailRenderer {
             return Ok(None);
         }
         self.catch_up_with_device();
+        // The idle step packs them again while the app is off the screen, so it
+        // has to come even if there is nothing to paint.
+        #[cfg(any(test, skia_window))]
+        if self.unpack_tiles() {
+            crate::memory::release_free_heap_when_idle();
+        }
         let start = render_timings_enabled().then(Instant::now);
         let layouts = self.layout_count;
         let tiles = self.tile_count;
@@ -1432,6 +1575,7 @@ impl GpuEmailRenderer {
             }
         };
         self.update_image_priorities();
+        self.decode_shown_images();
         if self.tile_count != tiles {
             // Painting leaves the memory it freed with the allocator.
             crate::memory::release_free_heap_when_idle();
@@ -1444,7 +1588,7 @@ impl GpuEmailRenderer {
                 .values()
                 .map(|tile| {
                     let size = tile.image.size();
-                    u64::from(size.width) * u64::from(size.height) * 3
+                    u64::from(size.width) * u64::from(size.height) * TILE_PIXEL_BYTES
                 })
                 .sum();
             eprintln!(
@@ -1471,18 +1615,10 @@ impl GpuEmailRenderer {
             .resource_runtime
             .as_ref()
             .map(tokio::runtime::Handle::enter);
+        self.drain_updates();
         let Some(email) = self.email.as_mut() else {
             return Ok(None);
         };
-        drain_email_updates(
-            email,
-            &self.resources,
-            &mut self.dirty,
-            &mut self.region_dirty,
-            &mut self.tiles,
-            &mut self.metadata_revision,
-            self.tile_height,
-        );
 
         let size = layout_size(logical_width, logical_height, scale_factor, self.zoom);
         let scale_factor = f32::from_bits(size.2);
@@ -1531,6 +1667,14 @@ impl GpuEmailRenderer {
             self.layout_width = layout.width;
             if layout.limited {
                 self.notice = Some(LIMITED_SURFACE.into());
+            }
+            if let Some(place) = self.reading_place.take() {
+                place.keep(
+                    &email.document,
+                    self.zoom,
+                    &mut self.visible_scroll_y,
+                    &self.view_moved,
+                );
             }
             self.tiles.clear();
             if let Some(start) = start {
@@ -1670,6 +1814,7 @@ impl GpuEmailRenderer {
             });
         }
         self.update_image_priorities();
+        self.decode_shown_images();
         if self.tile_count != tiles {
             crate::memory::release_free_heap_when_idle();
         }
@@ -1688,6 +1833,7 @@ impl GpuEmailRenderer {
     ) -> Result<Option<RenderedEmail>, String> {
         let overscan = self.overscan();
         let settled = self.is_settled();
+        self.drain_updates();
         let Some(email) = self.email.as_mut() else {
             return Ok(None);
         };
@@ -1700,16 +1846,6 @@ impl GpuEmailRenderer {
             &mut self.tiles,
             &mut self.region_dirty,
             GPU_TILE_ROWS as f32 / scale_factor,
-        );
-
-        drain_email_updates(
-            email,
-            &self.resources,
-            &mut self.dirty,
-            &mut self.region_dirty,
-            &mut self.tiles,
-            &mut self.metadata_revision,
-            self.tile_height,
         );
         let needs_layout = self.dirty || self.last_size != Some(size);
         if !needs_layout && !self.paint_dirty && !self.region_dirty && settled {
@@ -1740,6 +1876,14 @@ impl GpuEmailRenderer {
             self.layout_width = layout.width;
             if layout.limited {
                 self.notice = Some(LIMITED_SURFACE.into());
+            }
+            if let Some(place) = self.reading_place.take() {
+                place.keep(
+                    &email.document,
+                    self.zoom,
+                    &mut self.visible_scroll_y,
+                    &self.view_moved,
+                );
             }
             self.tiles.clear();
         }
@@ -1846,6 +1990,8 @@ impl GpuEmailRenderer {
                     image,
                     y: top as f32 / to_width,
                     height: rows as f32 / to_width,
+                    #[cfg(any(test, skia_window))]
+                    packed: None,
                 },
             );
         }
@@ -2022,9 +2168,11 @@ fn render_cpu_pass(
         painted.push((
             index,
             RenderedEmailTile {
-                image: slint::Image::from_rgb8(opaque_pixels(rgba, width, rows)),
+                image: tile_image(rgba, width, rows),
                 y: (index * CPU_TILE_ROWS) as f32 / to_width,
                 height: rows as f32 / to_width,
+                #[cfg(any(test, skia_window))]
+                packed: None,
             },
         ));
     }
@@ -2119,15 +2267,14 @@ fn invalidate_selection_tiles(
 /// Images the reader won't load, such as blocked remote images and ones past
 /// its limits or failing to load, are failed in the document, which lays them
 /// out with their alt text, as browsers lay out an image they can't show.
-fn fail_unavailable_images(email: &mut PreparedEmail, ledger: &crate::remote::ResourceLedger) {
+fn fail_unavailable_images(document: &mut BaseDocument, ledger: &crate::remote::ResourceLedger) {
     use crate::remote::ResourceState;
-    let id = email.document.id();
+    let id = document.id();
     let unavailable: Vec<String> = {
         let states = ledger
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        email
-            .document
+        document
             .pending_image_urls()
             .filter(|url| {
                 matches!(
@@ -2139,7 +2286,7 @@ fn fail_unavailable_images(email: &mut PreparedEmail, ledger: &crate::remote::Re
             .collect()
     };
     for url in unavailable {
-        email.document.fail_image(&url);
+        document.fail_image(&url);
     }
 }
 
@@ -2152,7 +2299,7 @@ fn drain_email_updates(
     metadata_revision: &mut u64,
     tile_height: f32,
 ) -> bool {
-    fail_unavailable_images(email, ledger);
+    fail_unavailable_images(&mut email.document, ledger);
     let updates = email.document.drain_pending_updates();
     *dirty |= updates.layout;
     if updates.changed {
@@ -2347,13 +2494,12 @@ fn resolve_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32)) {
     email.paint_cache.clear();
 }
 
-/// Measure a message Blitz has laid out at `size`: its links, its text and
-/// the surface it takes.
+/// Measure a message Blitz has laid out at `size`: its links and the
+/// surface it takes.
 fn measure_email(email: &mut PreparedEmail, size: (u32, u32, u32, u32, u32), zoom: f32) -> LaidOut {
     let logical_width = f32::from_bits(size.3);
     email.paint_cache.clear();
     email.links = collect_email_links(&email.document, logical_width.max(1.0));
-    email.plain_text = collect_plain_text(&email.document);
     let content_height = content_surface_height(&email.document);
     let width = content_surface_width(&email.document, logical_width) * zoom;
     LaidOut {
@@ -2532,6 +2678,40 @@ fn paint_canvas(
     );
 }
 
+/// What a pixel of [`tile_image`] takes.
+const TILE_PIXEL_BYTES: u64 = if cfg!(skia_window) { 4 } else { 3 };
+
+/// Painted pixels as Slint draws them. Skia would copy an RGB image to RGBA and
+/// keep both, while it shares this one, and finds it opaque. Where the window
+/// is drawn on the CPU its pixels are packed while it rests.
+fn tile_image(rgba: &[u8], width: u32, height: u32) -> slint::Image {
+    if cfg!(skia_window) {
+        return slint::Image::from_rgba8_premultiplied(opaque_rgba(rgba, width, height));
+    }
+    let pixels = opaque_pixels(rgba, width, height);
+    #[cfg(desktop)]
+    let image = crate::packed_tiles::image(pixels);
+    #[cfg(not(desktop))]
+    let image = slint::Image::from_rgb8(pixels);
+    image
+}
+
+/// Painted pixels with an opaque alpha. Under text and pictures the painter
+/// can leave a little less, and one such pixel makes Skia blend the whole
+/// tile. Their colors are those of [`opaque_pixels`].
+fn opaque_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    let mut opaque = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+    let pixels = opaque.make_mut_slice().iter_mut();
+    for (out, &[r, g, b, _]) in pixels.zip(rgba.as_chunks::<4>().0) {
+        *out = slint::Rgba8Pixel { r, g, b, a: 255 };
+    }
+    opaque
+}
+
 /// Painted pixels without their alpha, which is opaque over `paint_canvas`: a
 /// quarter of a tile's memory. Slint draws RGB images as they are, and keeps
 /// its own opaque decoded images in this format.
@@ -2541,9 +2721,10 @@ fn opaque_pixels(
     height: u32,
 ) -> slint::SharedPixelBuffer<slint::Rgb8Pixel> {
     let mut rgb = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width, height);
-    for (out, &[r, g, b, _]) in rgb.make_mut_slice().iter_mut().zip(rgba.as_chunks::<4>().0) {
-        *out = slint::Rgb8Pixel { r, g, b };
-    }
+    without_alpha::copy(
+        rgb.make_mut_bytes().as_chunks_mut::<3>().0,
+        rgba.as_chunks::<4>().0,
+    );
     rgb
 }
 
@@ -2572,12 +2753,12 @@ pub fn prepare_email_html(html: &str) -> Result<PreparedEmail, String> {
 /// a helper there. Keep the two in sync by hand if either changes.
 fn build_email_font_ctx() -> parley::FontContext {
     thread_local! {
-        static FONTS: std::cell::RefCell<EmailFontCtx> = std::cell::RefCell::new(
+        static FONTS: std::cell::RefCell<Box<EmailFontCtx>> = std::cell::RefCell::new(Box::new(
             create_email_font_ctx_with_han_fallback(!cfg!(target_arch = "wasm32")),
-        );
+        ));
     }
     FONTS.with(|fonts| {
-        let EmailFontCtx { font_ctx, han } = &mut *fonts.borrow_mut();
+        let EmailFontCtx { font_ctx, han } = &mut **fonts.borrow_mut();
         if let Some(han) = han {
             han.follow(&mut font_ctx.collection);
         }
@@ -2587,19 +2768,52 @@ fn build_email_font_ctx() -> parley::FontContext {
 
 /// The system's fonts as the UI looked them up. Without it, as in a process
 /// that has no UI, message text looks them up itself.
-static SYSTEM_FONTS: std::sync::OnceLock<parley::fontique::Collection> = std::sync::OnceLock::new();
+static SYSTEM_FONTS: std::sync::OnceLock<SystemFonts> = std::sync::OnceLock::new();
+
+struct SystemFonts {
+    collection: parley::fontique::Collection,
+    han: crate::han_fallback::HanFonts,
+}
 
 /// Let message text use the system fonts of `ui`, the UI's collection. Another
 /// lookup takes milliseconds of the first message, and the system's font
-/// configuration would stay in memory twice.
-pub(crate) fn share_system_fonts(ui: &parley::fontique::Collection) {
-    let _ = SYSTEM_FONTS.set(ui.with_same_system_fonts());
+/// configuration would stay in memory twice. `han` is what
+/// [`HanFonts::of_system`](crate::han_fallback::HanFonts::of_system) found.
+pub(crate) fn share_system_fonts(
+    ui: &parley::fontique::Collection,
+    han: crate::han_fallback::HanFonts,
+) {
+    let _ = SYSTEM_FONTS.set(SystemFonts {
+        collection: ui.with_same_system_fonts(),
+        han,
+    });
+}
+
+/// Have the system sort its fonts for the generic families that messages use
+/// and the UI doesn't. Fontconfig takes 1 to 2 ms for each with a few hundred
+/// fonts, which the first message would wait for.
+#[cfg(linux_desktop)]
+pub(crate) fn prepare_message_fonts() {
+    use parley::fontique::GenericFamily;
+
+    let Some(system) = SYSTEM_FONTS.get() else {
+        return;
+    };
+    let mut fonts = system.collection.clone();
+    // Without the thread the first message waits for it.
+    let _ = std::thread::Builder::new()
+        .name("message-fonts".into())
+        .spawn(move || {
+            for family in [GenericFamily::Monospace, GenericFamily::Serif] {
+                fonts.generic_families(family).next();
+            }
+        });
 }
 
 /// The fonts that a message can name, where the UI looked them up. None as well
 /// where the platform hands over more of them.
 fn named_fonts() -> Option<parley::fontique::Collection> {
-    let mut fonts = SYSTEM_FONTS.get()?.clone();
+    let mut fonts = SYSTEM_FONTS.get()?.collection.clone();
     if crate::platform::email_fonts().is_some() {
         return None;
     }
@@ -2636,10 +2850,11 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
         Blob, Collection, CollectionOptions, FallbackKey, GenericFamily, Script, SourceCache,
     };
 
+    let shared = SYSTEM_FONTS.get().filter(|_| system_fonts);
     let mut font_ctx = parley::FontContext {
         source_cache: SourceCache::new_shared(),
-        collection: match SYSTEM_FONTS.get().filter(|_| system_fonts) {
-            Some(fonts) => fonts.clone(),
+        collection: match shared {
+            Some(fonts) => fonts.collection.clone(),
             None => Collection::new(CollectionOptions {
                 shared: false,
                 system_fonts,
@@ -2648,8 +2863,10 @@ fn create_email_font_ctx_with_han_fallback(system_fonts: bool) -> EmailFontCtx {
     };
     // Ask for each CJK language's family before anything else queries the
     // Han fallback; installed below, after the platform faces.
-    let han_fonts =
-        system_fonts.then(|| crate::han_fallback::HanFonts::discover(&mut font_ctx.collection));
+    let han_fonts = system_fonts.then(|| match shared {
+        Some(fonts) => fonts.han.share_with(&mut font_ctx.collection),
+        None => crate::han_fallback::HanFonts::discover(&mut font_ctx.collection),
+    });
     font_ctx
         .collection
         .register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
@@ -2794,6 +3011,7 @@ pub(crate) fn render_screenshot_email(
     let mut email = prepare_email_html_at_with_font_ctx(
         &ScannedHtml::new(html),
         Some(Arc::new(layout_block::EmbeddedPictures)),
+        None,
         layout_size(
             logical_width as f32,
             INITIAL_HEIGHT as f32,
@@ -2824,7 +3042,7 @@ fn prepare_email_html_with_provider(
 /// Read a message and lay it out at `size`, as `layout_size` gives it.
 #[cfg(test)]
 fn prepare_email_html_at(
-    html: &ScannedHtml<'_>,
+    html: &ScannedHtml,
     net_provider: Option<Arc<dyn NetProvider>>,
     size: (u32, u32, u32, u32, u32),
     appearance: EmailAppearance,
@@ -2832,6 +3050,7 @@ fn prepare_email_html_at(
     prepare_email_html_at_with_font_ctx(
         html,
         net_provider,
+        None,
         size,
         build_email_font_ctx(),
         appearance,
@@ -2847,6 +3066,7 @@ fn prepare_email_html_with_font_ctx(
     prepare_email_html_at_with_font_ctx(
         &ScannedHtml::new(html),
         None,
+        None,
         initial_layout_size(),
         font_ctx,
         EmailAppearance::default(),
@@ -2854,15 +3074,19 @@ fn prepare_email_html_with_font_ctx(
     )
 }
 
+/// `ledger` is where `net_provider` writes what became of each image.
 fn prepare_email_html_at_with_font_ctx(
-    html: &ScannedHtml<'_>,
+    html: &ScannedHtml,
     net_provider: Option<Arc<dyn NetProvider>>,
+    ledger: Option<&crate::remote::ResourceLedger>,
     size: (u32, u32, u32, u32, u32),
     font_ctx: parley::FontContext,
     appearance: EmailAppearance,
     repeated: &Repeated,
 ) -> Result<PreparedEmail, String> {
     let started = render_timings_enabled().then(Instant::now);
+    let net_provider = net_provider
+        .map(|provider| crate::remote::with_embedded_pictures(provider, ledger, html.pictures()));
     let (html, notice) = html.bounded();
     let html = html_parser_input(&html);
     struct PreparationAbort(Option<blitz_traits::net::AbortController>);
@@ -2878,6 +3102,7 @@ fn prepare_email_html_at_with_font_ctx(
         &html,
         DocumentConfig {
             image_decode_limits: Some(crate::remote::image_decode_limits()),
+            decode_images_as_shown: true,
             viewport: Some(Viewport::new(
                 size.0,
                 size.1,
@@ -2898,10 +3123,16 @@ fn prepare_email_html_at_with_font_ctx(
     quotes::prepare(&mut document, repeated);
     details::prepare(&mut document);
     embedded::prepare(&mut document);
+    if let Some(ledger) = ledger {
+        // Blocked images were refused as the message was read. Failed before
+        // the first layout, they don't take a second one, and that layout
+        // covers every change so far.
+        fail_unavailable_images(&mut document, ledger);
+        document.drain_pending_updates();
+    }
     let mut appearance = AppearanceDocument::new(appearance);
     appearance.resolve(&mut document);
     let links = collect_email_links(&document, f32::from_bits(size.3));
-    let plain_text = collect_plain_text(&document);
 
     if let Some(started) = started {
         eprintln!(
@@ -2917,10 +3148,10 @@ fn prepare_email_html_at_with_font_ctx(
         #[cfg(any(feature = "gpu-renderer", test))]
         node_count,
         links,
-        plain_text,
         notice,
         abort: abort.0.take(),
         resolved_size: size,
+        sections_changed: false,
     })
 }
 
@@ -2940,8 +3171,16 @@ fn count_nodes(document: &BaseDocument) -> Option<usize> {
     Some(count)
 }
 
-fn collect_plain_text(document: &HtmlDocument) -> String {
-    semantics::plain_text(document)
+impl PreparedEmail {
+    /// Its text, made anew.
+    pub fn plain_text(&self) -> String {
+        semantics::plain_text(&self.document)
+    }
+
+    /// Whether it has any, without making it.
+    pub fn has_text(&self) -> bool {
+        semantics::has_text(&self.document)
+    }
 }
 
 /// Mail is `text/html`, which browsers parse as HTML whatever its doctype.
@@ -3262,7 +3501,7 @@ mod tests {
     fn fixture_messages_prepare_as_retained_blitz_documents() {
         for email in fixtures() {
             let prepared = prepare_email_html(&email.html).expect("fixture should parse");
-            assert!(!prepared.plain_text.is_empty());
+            assert!(!prepared.plain_text().is_empty());
         }
 
         let linked = prepare_email_html(&fixtures()[1].html).expect("linked fixture should parse");
@@ -3305,7 +3544,27 @@ mod tests {
         )
         .expect("email should parse");
 
-        assert_eq!(rendered.plain_text, "Hello world");
+        assert_eq!(rendered.plain_text(), "Hello world");
+    }
+
+    #[test]
+    fn a_message_has_text_when_there_is_some_to_copy() {
+        for body in [
+            "<div><p> </p><p>Hello</p></div>",
+            "<ul><li></li></ul>",
+            "<img alt='Logo'>",
+            "<details><summary></summary>Hidden</details>",
+            "",
+            "<p> &nbsp; <br></p>",
+            "<img alt=' '><img>",
+            "<p style='display:none'>Hidden</p>",
+            "<p style='visibility:hidden'>Hidden</p>",
+            "<style>p { color: red }</style>",
+        ] {
+            let prepared = prepare_email_html(&format!("<body>{body}</body>")).unwrap();
+            let text = prepared.plain_text();
+            assert_eq!(prepared.has_text(), !text.is_empty(), "{body}: {text:?}");
+        }
     }
 
     #[test]
@@ -3340,8 +3599,8 @@ mod tests {
             .get_node(content_id)
             .expect("content node should exist");
         assert_eq!(content.absolute_position(0.0, 0.0).y, 0.0);
-        assert!(!prepared.plain_text.contains("Metadata title"));
-        assert!(prepared.plain_text.contains("Visible content"));
+        assert!(!prepared.plain_text().contains("Metadata title"));
+        assert!(prepared.plain_text().contains("Visible content"));
     }
 
     #[test]
@@ -3597,7 +3856,7 @@ mod tests {
             .count();
         assert!(blue_pixels > 5_000, "full table CTA should paint blue");
         assert!(
-            prepared.plain_text.contains("Abrir Instagram"),
+            prepared.plain_text().contains("Abrir Instagram"),
             "CTA label should remain in the document"
         );
     }

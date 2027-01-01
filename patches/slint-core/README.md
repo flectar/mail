@@ -107,7 +107,7 @@ On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus forty-four patches. The
 ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
@@ -150,7 +150,7 @@ enables the input method. Other platforms are unchanged. The Android backend's
 updates, so the two patches go together.
 
 `0007-drawn-images.patch` adds `Image::from_drawn()` behind the `drawn-images`
-feature, which the app turns on with `look-apple` alone. The image holds a
+feature. The app turns it on for its icons too (0051). The image holds a
 natural size and a closure, and a renderer that asks it for pixels at a size
 gets what the closure draws at exactly that size. It rides on the image kind
 Slint already renders on demand, an SVG. With the feature, `graphics/image.rs`
@@ -190,7 +190,7 @@ from the patched compiler needs; see `patches/slint-compiler/README.md`.
 `0012-reuse-dependency-nodes.patch` takes the nodes of the last evaluation
 first and allocates only those that are missing. It is
 [Slint #15230](https://github.com/slint-ui/slint/pull/15230), merged after
-1.19.1, without its integration test.
+1.19.1, without its integration test. `0043` replaces its pool.
 
 `0013-fewer-function-tables.patch` creates the element of an `if`, and lets go
 of a component's items, without passing closures and iterators as trait objects.
@@ -416,11 +416,171 @@ shaped and its lines are broken, and its layouts stay in the cache with what
 they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
 number of lines changed is copied, not one that is drawn again.
 
+`0041-large-thread-local-values-in-a-box.patch` puts the context that lays out
+text and the font collection waiting for its window in a box. The system gives
+every thread room for all thread-local values and clears it, 2.1 KB for these
+two, while only the window's thread uses them.
+
+`0042-supplied-images.patch` adds `Image::from_supplied_rgb8()`. The image holds a
+size and a closure, and a renderer that draws it gets the pixels from the closure
+each time, so the app can keep them packed in between without the image changing.
+It rides on `ImageInner::BackendStorage`, in a type of its own, so no enum and no
+renderer changes. The software and the FemtoVG renderer show such an image. The
+Skia renderer keeps its own type there and shows nothing, so the app makes none on
+Android and iOS.
+
+`0043-dependencies-in-one-block.patch` keeps what a binding depends on in one
+block of memory. Each dependency was an allocation of its own, 24 bytes that
+took 48, and the app has over eleven thousand. A binding with a single one now
+takes 24 bytes for it, and one with more a block of just their number. While a
+binding is evaluated again, its places are used again in order, so a binding
+that reads the same properties as before allocates nothing.
+
+`0045-visit-items-without-cloning.patch` backports the core's parts of Slint's
+`8dae287e0956a4c2eb120967fd04548ce131b4b5` and
+`f4f183a949c9943d5ec586daf449d993ce29b80b`. Every frame visits all items, and
+each visit counted a reference to the item's component up and down again. Now
+it borrows the component. An item without children is told apart before its
+component is looked up, which goes together with
+`0040-visit-items-without-children.patch` of `patches/slint-compiler`.
+
+`0046-join-the-nearest-changed-areas.patch` keeps the areas to draw again small.
+A frame holds up to three of them. A fourth was joined with whichever of the
+three grew least, however far away. When another message opened, the tab's new
+title was joined with a row of the list, and the sidebar between them was drawn
+again. Now the two areas are joined, whether old or new, that add the least
+between them. Slint's main branch still joins the new one only.
+
+`0047-fill-pixel-buffers-at-once.patch` lets a `SharedVector`, which holds the
+pixels of every picture, count its elements once all of them are written. Slint
+raised the count after each one, which kept the compiler from writing several at
+once. A new pixel buffer is now cleared in one go, and one that grows moves its
+pixels instead of copying them one by one. A shared vector can also be resized
+to nothing, which panicked before. `tests/shared_vector.rs` compares it with a
+`Vec`.
+
+`0048-no-layout-for-an-unseen-input.patch` lays out the text of an input that
+shows nothing only while something reads the window's texts, as a screen reader
+does. The app draws a message's text itself and keeps such an input over it for
+the keyboard. Slint shaped the whole text there with every letter, and kept the
+layout: 2.9 MB for 42,000 characters and 71 MB for a very long quote. The input
+now has its cursor at its origin, as high as a line, and the app puts that where
+it draws the cursor. It takes no presses then, as those are the app's. The window
+adapter says whether there is a reader (`has_text_reader`) and when that changes
+(`text_reader_changed`), and the app hears the cursor's place again then. A key
+that moves the cursor by lines, and a focus that brings a short text into view,
+still lay it out, for as long as they take. The tests are in
+`tests/unseen_input.rs`.
+
+`0049-fonts-prepared-on-the-font-thread.patch` adds
+`font_collection::prefetch_with`. Slint collects the system's fonts on a thread,
+which it starts as the backend is chosen, and then waits for it: Fontconfig
+takes 10 to 20 ms for a few hundred fonts, and creating the event loop a tenth
+of that. The application starts the thread at the very beginning instead, and
+lets it look up the fonts that text falls back to as well.
+
+`0050-bindings-through-one-call.patch` installs a component's bindings and
+callback handlers through functions that are not copied into each place. The
+generated code calls them about once per binding. It goes together with
+`patches/slint-compiler/0052-smaller-code-around-components.patch`.
+
+`0051-icons-parsed-as-they-are-drawn.patch` keeps an SVG that is part of the
+program as it is there and parses it each time it is drawn at a new size. Until
+then it reads the size alone, where the root element has it in plain numbers.
+Slint parsed each icon as its component was created and kept the result, also of
+those that never showed. An SVG with a style sheet or text in it, or whose size
+takes more than that, is parsed at once as before. The change is in
+`graphics/image/drawn.rs`, so it needs the `drawn-images` feature. What is wrong
+with an SVG after its root element shows only as it is drawn: it is reported
+then, and nothing is drawn. `tests/embedded_icons.rs` compares all of ours with
+the parsed ones.
+
+`0052-bindings-when-first-read.patch` creates a binding when something first
+reads its property. About half of the app's bindings are never read, because
+they belong to a part of the window that isn't shown. Until then the property
+only holds the number of its binding and its distance from the start of the
+component, in place of an address. On 32-bit processors, where that doesn't fit,
+the bindings are created at once as before. It goes together with
+`patches/slint-compiler/0053-bindings-when-first-read.patch`.
+
+`0053-no-animation-to-the-same-value.patch` is
+[Slint #14823](https://github.com/slint-ui/slint/pull/14823), merged upstream
+after 1.19 was branched off, without its test case. The first time something an
+animated value depends on changed, it was animated even if it stayed the same.
+So a window that opened, or a reply in it, drew the same picture again for as
+long as its longest animation takes.
+
+`0056-look-for-new-parts-after-a-change.patch` looks for rows and conditional
+parts to create or remove only after something changed that they depend on. Slint
+goes through all components for that before each picture, three times for each
+mouse event and twice for each key. Now the window tracks what the search reads,
+and leaves it out while none of that changes. A list tells the window also of
+rows that come or go out of view, as its height changes with them. Slint
+has the list once more in C++, which would need the same change.
+`tests/list_out_of_view.rs` checks the list. Built with
+`--cfg slint_check_skipped_visits`, the window searches all the same, and stops
+with a message if that finds anything.
+
+`0057-pass-over-what-is-unchanged.patch` looks only at the changed parts of the
+window to find what to paint again. Slint visits every element for that before
+each picture, over a thousand in the mail view. Now an element with 16 or more
+below it keeps a tracker for all of them. While nothing marks it, and what is
+around them places and clips them as before, they are passed over. When a
+picture is painted, everything below such an element is left out if none of it is
+in the part that is painted. An element that changed or that is painted for
+the first time is visited once more before the next picture, so that what is
+around it knows its tracker. An element that is only painted along with others
+isn't.
+What is below an opacity of 0 isn't looked at either. It is never painted, so
+once something there had changed, Slint painted its place again in every picture
+that followed.
+`tests/unchanged_parts.rs` and `tests/partial_repaint.rs` compare what is
+painted with whole pictures. Built with `--cfg slint_check_skipped_visits`,
+Slint visits all elements, and stops with a message if one that would have been
+passed over needs to be painted.
+
+`0058-cut-a-line-in-one-walk.patch` is ours. A line that is too long for its
+width was gone through four times, letter by letter, to find where to cut it and
+which run gets the ellipsis, and a fifth time to draw it. Its glyph runs are now
+measured once and used for all of that. The positions are the same.
+
 `0066-a-pasted-password-without-line-breaks.patch` also leaves out the line
 breaks in the middle of what is pasted in a password field, as
 [HTML](https://html.spec.whatwg.org/multipage/input.html#password-state-(type=password))
 does. Each became a space, which the password doesn't have. The hints for the
 input method tell a password that is shown. Other fields still get the space.
+
+`0071-events-only-where-the-pointer-is.patch` is ours. For each event of the
+mouse, Slint asks every element of the window whether the pointer is over it,
+because an element may lie outside of the one it is in. That was over 300 of them
+for a step over the list. The groups of 0057 now also keep the rectangle in which
+the pointer can be over something in them, and an event isn't sent into a group
+that the pointer isn't over. That holds while nothing in the group and nothing of
+its place has changed since the last picture, no button is down and nothing is
+dragged. Only the software renderer knows its groups, so others ask every element
+as before. `tests/pointer_groups.rs` sends the same random events to a window
+with groups and to one without. Built with `--cfg slint_check_skipped_visits`,
+Slint asks all the same, and stops with a message if something in the group takes
+the event.
+
+`0072-keep-the-letters-of-the-same-text.patch` is ours. When a list replaced a
+row, all its texts were shaped anew, though in a click on another message about
+four out of five had the same text and font as before. A text now keeps what its
+letters were made from, compares it when one of its properties was set, and keeps
+its letters and line breaks if nothing differs. The test is in
+`tests/kept_text.rs`.
+
+`0074-the-source-of-an-svg-in-the-program.patch` hands out the source of an SVG
+that is part of the program, so that patch 0061 of `patches/slint-winit` can draw
+the window's icon on another thread. The test is in `tests/embedded_icons.rs`.
+
+`0076-count-clicks-by-when-they-were-made.patch` counts a double click by when the
+two presses were made. Slint went by when it got to them. An application that was
+busy after the first press got to the second one too late and took it for a single
+click, and two presses made a second apart became a double click when it got to
+both at once. The backend passes the system's own time with a press, and only the
+difference between two of them counts. Where a system gives none, it stays as it
+was. The test is in `tests/click_time.rs`.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
@@ -437,11 +597,17 @@ checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.1.
 
 Slint 1.20 has the changes of the eleventh, the twelfth, the sixteenth, the
-eighteenth and the twenty-second patch. The thirteenth, the fourteenth and the
-one for text without spare room only save memory and time, and don't have to
-outlive the others. When a Slint release
-keeps flings with reduced motion, scrolls a `Flickable` for a drag near its
-edge, reports a reliable layer texture limit, places the Android text menu of
+eighteenth and the twenty-second patch, and those of
+`0045-visit-items-without-cloning.patch` and
+`0053-no-animation-to-the-same-value.patch`. The thirteenth, the fourteenth,
+0040, 0041, 0043, 0046, 0047, 0048, 0050, 0051, 0052, 0056, 0057, 0058, 0071
+and 0072 only save memory and time, and don't have to outlive the others. 0049 only saves
+time too, but the application calls its function at its start, and 0042 only
+saves memory, but `src/packed_tiles.rs` calls it. 0074 goes with patch 0061 of
+`patches/slint-winit`. When a Slint release counts clicks by
+when they were made, keeps flings with reduced motion,
+scrolls a `Flickable` for a drag near its edge,
+reports a reliable layer texture limit, places the Android text menu of
 read-only text, shows an image the application draws at the size it takes, lets
 the application choose its own motion preference, stops blinking the text cursor
 after a while, doesn't repaint an input of which nothing shows, gives a list's
@@ -454,13 +620,11 @@ and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
 selection beside its own letter, pastes a line without its line break and a
-password without any, asks the
-font for emoji first for an emoji and glides after a touchpad as other apps do
-(the times of patch 0032 can go before that, once a release has slint#15678 and
-its winit backend passes the time, which master doesn't yet, and GTK's measure
-and glide with slint#15680, though KDE's glide isn't in either),
-remove the vendored crate, this directory, the three manifest patches, the root
-workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
-its paragraph in
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+password without any, asks the font for emoji first for an emoji and glides
+after a touchpad as other apps do (the times of patch 0032 can go before that,
+once a release has slint#15678 and its winit backend passes the time, which
+master doesn't yet, and GTK's measure and glide with slint#15680, though KDE's
+glide isn't in either), remove the vendored crate, this directory, the three
+manifest patches, the root workspace exclusion, the `.gitattributes` entry, the
+verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
+update the three lockfiles and `packaging/flatpak/cargo-sources.json`.

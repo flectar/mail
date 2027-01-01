@@ -28,8 +28,17 @@ export global ReaderUi {
     in property <int> selected_avatar_tone: 0;
     in property <image> selected_favicon;
     in property <bool> selected_has_favicon: false;
-    in property <string> selected_plain_text: "";
-    in property <string> selected_source: "";
+    // The message has text to copy and to read aloud. It can be as long as a
+    // book, so it's made when something asks for it, which nothing does
+    // without a screen reader. `plain-text-version` changes with the text.
+    in property <bool> has-plain-text: false;
+    in property <int> plain-text-version: 0;
+    pure callback plain-text(version: int) -> string;
+    // What the plain text view shows: the text the sender wrote, if there is
+    // one.
+    pure callback text-view(version: int) -> string;
+    // The HTML source, while its view shows. It can be megabytes long.
+    in-out property <string> selected_source: "";
     in property <string> selected_text: "";
     in property <bool> has_selection: false;
     in property <string> clipboard_request: "";
@@ -40,11 +49,15 @@ export global ReaderUi {
     in property <bool> selected_unread: false;
     in property <string> selected_sender_verification: "";
     in property <bool> remote-images-blocked: false;
+    // The message was given its remote images, which another view of it would
+    // ask their servers for again.
+    in property <bool> remote-images-shown: false;
     in-out property <bool> text_mode: false;
     in-out property <bool> source_mode: false;
     in-out property <bool> rendering_info_open: false;
     in-out property <float> email-content-aspect: 900 / 520;
     in-out property <length> email-scroll-y: 0px;
+    in-out property <length> email-scroll-carried: 0px;
     // The email's viewport, which the window showing the reader passes on
     // from the pane it shows.
     in-out property <length> email-viewport-width: 0px;
@@ -59,6 +72,10 @@ export global ReaderUi {
     callback email-scroll(float, float);
     callback email-key-event(string, bool, bool, bool, bool, bool, bool);
     callback select-email-text();
+    // The HTML source of the message shown.
+    // What there is of it at once. The rest goes to selected_source later.
+    callback html-source() -> string;
+    callback copy-html-source();
 }
 
 // Conversations in windows of their own on the desktop (#254).
@@ -93,8 +110,8 @@ export component BoundReadingPane inherits MailReadingPane {
     selected_avatar_tone: ReaderUi.selected_avatar_tone;
     selected_favicon: ReaderUi.selected_favicon;
     selected_has_favicon: ReaderUi.selected_has_favicon;
-    selected_plain_text: ReaderUi.selected_plain_text;
-    selected_source: ReaderUi.selected_source;
+    has-plain-text: ReaderUi.has-plain-text;
+    selected_source <=> ReaderUi.selected_source;
     selected_text: ReaderUi.selected_text;
     has_selection: ReaderUi.has_selection;
     clipboard_request: ReaderUi.clipboard_request;
@@ -111,6 +128,7 @@ export component BoundReadingPane inherits MailReadingPane {
     rendering_info_open <=> ReaderUi.rendering_info_open;
     email-content-aspect <=> ReaderUi.email-content-aspect;
     email-scroll-y <=> ReaderUi.email-scroll-y;
+    email-scroll-carried <=> ReaderUi.email-scroll-carried;
     copy_email_status(status) => { ReaderUi.copy_email_status(status); }
     email-pointer-event(x, y, kind, control, shift, alt, meta) => {
         ReaderUi.email-pointer-event(x, y, kind, control, shift, alt, meta);
@@ -120,4 +138,10 @@ export component BoundReadingPane inherits MailReadingPane {
         ReaderUi.email-key-event(text, pressed, repeat, control, shift, alt, meta);
     }
     select-email-text => { ReaderUi.select-email-text(); }
+    html-source => { return ReaderUi.html-source(); }
+    copy-html-source => { ReaderUi.copy-html-source(); }
+    plain-text => {
+        return ReaderUi.has-plain-text ? ReaderUi.plain-text(ReaderUi.plain-text-version) : "";
+    }
+    text-view => { return ReaderUi.text-view(ReaderUi.plain-text-version); }
 }

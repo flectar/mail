@@ -1,14 +1,18 @@
 //! Mail attachment metadata and an independent dialog session. Files and Mail
 //! share bounded decoders/PDF workers; opening Mail never changes Files state.
-use crate::document_preview::{Preview, PreviewKind, image_thumbnail, preview, preview_kind};
+use crate::document_preview::{
+    Preview, PreviewKind, image_thumbnail, preview, preview_kind, read_at_most,
+};
 use crate::documents::{DocumentFuture, run_request};
 use crate::file_kinds::{file_kind, media_essence, split_extension};
+use crate::pdf_pages::{OpenPage, Redraw, Source};
 use crate::reader_host::{ReaderHost, ReaderKey, ReaderRef};
 use crate::ui_message::{UiMessage, translated};
 use crate::{
     AppWindow, EmailReader, InboxState, ListAttachment, MailAttachment, MailAttachments,
     mail::MailMessage,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::{ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{
     borrow::Cow,
@@ -124,29 +128,6 @@ fn thumbnail_candidate(attachment: &flectar_mail_core::models::AttachmentMeta) -
         && kind_of_preview(attachment) == Some(PreviewKind::Image)
 }
 
-async fn read_preview_bytes(file: tokio::fs::File, max_bytes: usize) -> Result<Vec<u8>, String> {
-    use tokio::io::AsyncReadExt;
-    let mut reader = file.take(max_bytes as u64);
-    let mut bytes = Vec::new();
-    let mut chunk = [0_u8; 8 * 1024];
-    loop {
-        let count = reader
-            .read(&mut chunk)
-            .await
-            .map_err(|error| error.to_string())?;
-        if count == 0 {
-            return Ok(bytes);
-        }
-        let required = bytes.len() + count;
-        if required > bytes.capacity() {
-            let target = required
-                .max(bytes.capacity().saturating_mul(2))
-                .min(max_bytes);
-            bytes.reserve_exact(target - bytes.len());
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-    }
-}
 fn attachment_rows(
     attachments: &[flectar_mail_core::models::AttachmentMeta],
     body_drawn: bool,
@@ -210,12 +191,11 @@ fn kind_of_preview(attachment: &flectar_mail_core::models::AttachmentMeta) -> Op
     )
 }
 
-/// How often an open session is checked against the message and profile shown.
-const WATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
-
+#[derive(Default)]
 struct Session {
     task: Option<tokio::task::AbortHandle>,
-    document: Option<Arc<Vec<u8>>>,
+    /// The page of a PDF that is shown.
+    page: OpenPage,
     selected: Option<flectar_mail_core::models::AttachmentMeta>,
 }
 impl Session {
@@ -223,13 +203,8 @@ impl Session {
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        self.document = None;
+        self.page.close();
         self.selected = None;
-    }
-
-    /// Nothing is shown or on its way, so there is nothing left to end.
-    fn is_over(&self) -> bool {
-        self.task.is_none() && self.document.is_none() && self.selected.is_none()
     }
 }
 impl Drop for Session {
@@ -529,13 +504,23 @@ pub(crate) fn register(
     runtime: &tokio::runtime::Handle,
     documents: Arc<dyn crate::documents::DocumentProvider>,
 ) {
-    let session = Rc::new(RefCell::new(Session {
-        task: None,
-        document: None,
-        selected: None,
-    }));
+    let session = Rc::new(RefCell::new(Session::default()));
     let generation = Arc::new(AtomicU64::new(0));
     let host = reader.host();
+    let (sized, shows) = (host.clone(), host.clone());
+    let redraw = Redraw::new(
+        session.borrow().page.clone(),
+        runtime.clone(),
+        move || Some(sized.upgrade()?.window().scale_factor()),
+        move |image| {
+            if let Some(reader) = shows.upgrade() {
+                reader.global::<MailAttachments>().set_image(image);
+            }
+        },
+    );
+    reader
+        .global::<MailAttachments>()
+        .on_page_viewed(move |view| redraw.viewed(view));
     let key = reader.key();
     #[cfg(mobile)]
     {
@@ -549,50 +534,14 @@ pub(crate) fn register(
     }
     // Profile IDs are not globally unique: compare Core identity as well as
     // message identity before allowing an old session to remain actionable.
+    // Another message or profile in the reader closes its session: `project`
+    // and `clear`, which each of them goes through, send "close".
     let context = Rc::new(RefCell::new(None::<(Arc<flectar_mail_core::Core>, i32)>));
-    // Ends a session once its message or its profile is no longer the one
-    // shown. A session starts the watch, which stops when none is left, so a
-    // reader with nothing open doesn't wake the window ten times a second.
-    let watch = Rc::new(slint::Timer::default());
-    let state = inbox.clone();
-    let observed = context.clone();
-    let window = host.clone();
-    let watched = session.clone();
-    let running = Rc::downgrade(&watch);
-    let check: Rc<dyn Fn()> = Rc::new(move || {
-        let Some(reader) = window.upgrade() else {
-            return;
-        };
-        let current = state.borrow().core.as_ref().map(|core| {
-            (
-                core.file_core(),
-                reader.global::<EmailReader>().get_message_id(),
-            )
-        });
-        let changed = match (&*observed.borrow(), &current) {
-            (Some((a, id)), Some((b, next))) => !Arc::ptr_eq(a, b) || id != next,
-            (None, None) => false,
-            _ => true,
-        };
-        if changed {
-            reader
-                .global::<MailAttachments>()
-                .invoke_command("close".into(), "".into());
-            *observed.borrow_mut() = current;
-        }
-        if watched.borrow().is_over()
-            && let Some(watch) = running.upgrade()
-        {
-            // Nothing is checked from here on, so the profile isn't held.
-            *observed.borrow_mut() = None;
-            watch.stop();
-        }
-    });
     let (sender, mut receiver) = tokio::sync::mpsc::channel::<(
         u64,
         i32,
         Arc<flectar_mail_core::Core>,
-        Result<Option<Preview>, String>,
+        Result<Option<(Preview, Source)>, String>,
     )>(2);
     let (thumbnail_sender, mut thumbnail_receiver) = tokio::sync::mpsc::channel::<(
         i32,
@@ -606,7 +555,7 @@ pub(crate) fn register(
         Arc<flectar_mail_core::Core>,
     )>(8);
     let thumbnail_window = host.clone();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         while let Some((message, attachment, core)) = thumbnail_job_receiver.recv().await {
             let attachment_id = attachment.id;
             let result = async {
@@ -617,7 +566,7 @@ pub(crate) fn register(
                 let file = tokio::fs::File::open(path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let bytes = read_preview_bytes(file, 4 * 1024 * 1024 + 1).await?;
+                let bytes = read_at_most(file, 4 * 1024 * 1024 + 1).await?;
                 image_thumbnail(bytes).await
             }
             .await;
@@ -645,49 +594,48 @@ pub(crate) fn register(
         };
         let session = &session_for_delivery;
         while let Ok((revision, message, core, result)) = receiver.try_recv() {
-            if current.load(Ordering::SeqCst) != revision
-                || reader.global::<EmailReader>().get_message_id() != message
-            {
+            if current.load(Ordering::SeqCst) != revision {
                 continue;
             }
-
-            if !state
-                .borrow()
-                .core
-                .as_ref()
-                .is_some_and(|c| Arc::ptr_eq(&core, &c.file_core()))
-            {
-                continue;
-            }
-
             let ui = reader.global::<MailAttachments>();
+            // The session is still open, but not for what is shown now.
+            if reader.global::<EmailReader>().get_message_id() != message
+                || !state
+                    .borrow()
+                    .core
+                    .as_ref()
+                    .is_some_and(|c| Arc::ptr_eq(&core, &c.file_core()))
+            {
+                close(&ui, &current, session);
+                continue;
+            }
+
             ui.set_busy(false);
             match result {
-                Ok(Some(Preview::Pdf(data, page))) => {
-                    session.borrow_mut().document = Some(data);
+                Ok(Some((Preview::Pdf(page), source))) => {
+                    ui.set_page_width(page.size.width);
+                    ui.set_page_height(page.size.height);
                     ui.set_page(page.index as i32);
                     ui.set_pages(page.count as i32);
-                    ui.set_image(slint::Image::from_rgba8(
-                        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                            &page.pixels,
-                            page.width,
-                            page.height,
-                        ),
-                    ));
+                    ui.set_image(page.image());
+                    session.borrow().page.show(source, &page);
                     ui.set_is_image(true);
                 }
-                Ok(Some(Preview::Image(data, w, h))) => {
+                Ok(Some((Preview::Image(data, w, h), _))) => {
                     ui.set_image(slint::Image::from_rgba8(
                         SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h),
                     ));
                     ui.set_is_image(true);
                 }
-                Ok(Some(Preview::Text(text))) => ui.set_text(text.into()),
-                Ok(Some(Preview::Notice(message))) => {
+                Ok(Some((Preview::Text(text), _))) => ui.set_text(text.into()),
+                Ok(Some((Preview::Notice(message), _))) => {
                     ui.set_text(translated(reader.app(), &message))
                 }
                 Ok(None) => close(&ui, &current, session),
-                Err(error) => ui.set_status(error.into()),
+                Err(error) => {
+                    session.borrow().page.stay();
+                    ui.set_status(error.into());
+                }
             }
         }
         while let Ok((message, attachment_id, core, result)) = thumbnail_receiver.try_recv() {
@@ -740,7 +688,7 @@ pub(crate) fn register(
     });
     let state = inbox.clone();
     let handle = runtime.clone();
-    // The file the dialog is about, and what ends the dialog with its message.
+    // The file the dialog is about.
     let hold = {
         let (session, context) = (session.clone(), context.clone());
         Rc::new(
@@ -749,10 +697,6 @@ pub(crate) fn register(
                   selected: &flectar_mail_core::models::AttachmentMeta| {
                 session.borrow_mut().selected = Some(selected.clone());
                 *context.borrow_mut() = Some((core.clone(), message));
-                if !watch.running() {
-                    let check = check.clone();
-                    watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
-                }
             },
         )
     };
@@ -786,6 +730,8 @@ pub(crate) fn register(
             if action == "close" || action == "suspend" {
                 if action == "close" || downloads.asking.get() == 0 {
                     close(&ui, &generation, &session);
+                    // The profile isn't held with nothing open.
+                    *context.borrow_mut() = None;
                 }
                 return;
             }
@@ -793,7 +739,6 @@ pub(crate) fn register(
                 return;
             };
             let message = reader.global::<EmailReader>().get_message_id();
-            // A profile switch may happen before the watch's next check.
             // Never use a retained attachment ID with a different Core.
             if (action == "page" || action == "download-current")
                 && !context
@@ -890,25 +835,29 @@ pub(crate) fn register(
                 return;
             }
             let revision = generation.fetch_add(1, Ordering::SeqCst) + 1;
-            let data = session.borrow().document.clone();
             hold(&core, message, &selected);
             if action != "page" {
                 core.ask_for_credentials_again();
                 name_file(&ui, &name);
-                session.borrow_mut().document = None;
+                session.borrow().page.close();
             }
+            let source = session.borrow().page.source();
+            let shown = session.borrow().page.next_shown(
+                reader.attachment_page_room().into(),
+                reader.window().scale_factor(),
+            );
+            session.borrow().page.turn();
             ui.set_open(true);
             ui.set_busy(true);
             ui.set_status("".into());
             let window = host.clone();
             let sender = sender.clone();
-            let task = handle.spawn(async move {
-                let result: Result<Option<Preview>, String> = async {
+            let task = handle.spawn_task(async move {
+                let result: Result<Option<(Preview, Source)>, String> = async {
                     if action == "page" {
-                        let data = data.ok_or("PDF preview has been closed")?;
-                        return crate::pdf_preview::render(data.clone(), page, 200)
-                            .await
-                            .map(|page| Some(Preview::Pdf(data, page)));
+                        let source = source.ok_or("PDF preview has been closed")?;
+                        let page = source.draw(page, shown).await?;
+                        return Ok(Some((Preview::Pdf(page), source)));
                     }
                     // A winmail.dat opens as the files inside it, and an
                     // Outlook message file as the message it holds, which
@@ -930,27 +879,27 @@ pub(crate) fn register(
                                 .into(),
                         );
                     }
-                    let path = core
-                        .get_attachment(selected.id)
+                    let id = selected.id;
+                    let path = core.get_attachment(id).await.map_err(|e| e.to_string())?;
+                    let file = tokio::fs::File::open(&path)
                         .await
                         .map_err(|e| e.to_string())?;
-                    let file = tokio::fs::File::open(path)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let bytes = read_preview_bytes(file, 16 * 1024 * 1024 + 1).await?;
-                    if bytes.len() > 16 * 1024 * 1024 {
-                        return Err(
-                            "This attachment is too large to preview. Download it to view locally."
-                                .into(),
-                        );
-                    }
+                    let fetching = core.clone();
+                    let source = Source::new(path.into(), move || {
+                        let core = fetching.clone();
+                        Box::pin(async move {
+                            let path = core.get_attachment(id).await;
+                            path.map(Into::into).map_err(|error| error.to_string())
+                        })
+                    });
                     preview(
-                        bytes,
+                        file,
                         selected.mime_type.as_deref().unwrap_or(""),
                         selected.filename.as_deref().unwrap_or(""),
+                        shown,
                     )
                     .await
-                    .map(Some)
+                    .map(|preview| Some((preview, source)))
                 }
                 .await;
                 if sender.send((revision, message, core, result)).await.is_ok() {
@@ -968,22 +917,6 @@ mod download_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn preview_reads_bound_capacity_and_keep_the_over_limit_sentinel() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("attachment.bin");
-        let source = (0..200_000)
-            .map(|index| (index % 251) as u8)
-            .collect::<Vec<_>>();
-        tokio::fs::write(&path, &source).await.unwrap();
-        for limit in [0, 1, 8191, 8192, 8193, 65_537, 200_001] {
-            let bytes = read_preview_bytes(tokio::fs::File::open(&path).await.unwrap(), limit)
-                .await
-                .unwrap();
-            assert_eq!(bytes, source[..source.len().min(limit)]);
-            assert!(bytes.capacity() <= limit);
-        }
-    }
     #[test]
     fn thumbnail_plan_keeps_visible_order_and_four_item_limit() {
         use flectar_mail_core::models::AttachmentMeta;

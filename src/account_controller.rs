@@ -359,7 +359,7 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
         state.messages.clear();
         state.mailboxes.clear();
         state.unified_mailboxes.clear();
-        state.labels.clear();
+        state.labels = Rc::default();
         state.set_scope(Scope::UNIFIED_INBOX);
         state.query.clear();
         state.selected_id = None;
@@ -845,6 +845,46 @@ pub(super) fn sending_accounts(app: &AppWindow) -> ModelRc<AccountRow> {
     ))
 }
 
+/// Builds the cards of the accounts in Settings again as the answer to what
+/// the user chose there arrives. A control keeps what the user chose, and no
+/// longer follows its account, so one whose choice was refused would go on
+/// showing it.
+pub(super) fn renew_account_rows(app: &AppWindow) {
+    app.set_connected_accounts(ModelRc::new(VecModel::from(connected_account_rows(app))));
+}
+
+/// Changes only the rows that differ while the accounts and their order stay,
+/// so Settings keeps the cards it built, with a name being typed in one.
+fn show_account_rows(app: &AppWindow, shown: &[AccountRow], mut rows: Vec<AccountRow>) {
+    let same_accounts = shown
+        .iter()
+        .map(|account| account.id)
+        .eq(rows.iter().map(|account| account.id));
+    if !same_accounts {
+        app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+        return;
+    }
+    let model = app.get_connected_accounts();
+    for (index, (row, shown)) in rows.iter_mut().zip(shown).enumerate() {
+        // Models are equal only when they are the same one.
+        keep_equal_model(
+            &mut row.certificate_exceptions,
+            &shown.certificate_exceptions,
+        );
+        keep_equal_model(&mut row.dhe_servers, &shown.dhe_servers);
+        keep_equal_model(&mut row.calendar_connections, &shown.calendar_connections);
+        if *row != *shown {
+            model.set_row_data(index, std::mem::take(row));
+        }
+    }
+}
+
+fn keep_equal_model<T: PartialEq + 'static>(model: &mut ModelRc<T>, shown: &ModelRc<T>) {
+    if model.iter().eq(shown.iter()) {
+        *model = shown.clone();
+    }
+}
+
 pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow>) {
     let selected = rows
         .iter()
@@ -861,7 +901,7 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
         set_compose_account(app, selected);
     }
     let before = connected_account_rows(app);
-    app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    show_account_rows(app, &before, rows);
     oauth_browser::accounts_changed(app, &before);
     crate::company_directory::accounts_changed(app);
     show_new_mail_accounts(app);
@@ -1010,8 +1050,15 @@ pub(super) fn apply_account_states(
     caught_up: &HashMap<i64, i64>,
 ) {
     let mut state_guard = inbox_state.borrow_mut();
+    let InboxState {
+        connected_accounts,
+        account_activity,
+        ..
+    } = &mut *state_guard;
     let mut changed = false;
-    for account in &mut state_guard.connected_accounts {
+    // The accounts at rest that were checked, most of which never showed it.
+    let mut checked = Vec::new();
+    for account in connected_accounts {
         if let Some(synced) = states.get(&account.id) {
             if account.sync_state != synced.state {
                 account.sync_state.clone_from(&synced.state);
@@ -1025,17 +1072,27 @@ pub(super) fn apply_account_states(
                 account.sync_retry_at = synced.retry_at;
                 changed = true;
             }
+            if let Some(began) = synced.checking_since {
+                account_activity.checks_since(account.id, began);
+                changed = true;
+            }
         }
-        if let Some(&at) = caught_up.get(&account.id)
-            && account.caught_up_at != Some(at)
-        {
-            account.caught_up_at = Some(at);
-            changed = true;
+        if let Some(&at) = caught_up.get(&account.id) {
+            if account.caught_up_at != Some(at) {
+                account.caught_up_at = Some(at);
+                changed = true;
+            }
+            if account.sync_state == "idle" {
+                checked.push(account.id);
+            }
         }
     }
     drop(state_guard);
     if changed {
         account_status::refresh(app, inbox_state);
+    }
+    for account_id in checked {
+        oauth_browser::account_checked(app, account_id);
     }
 }
 
@@ -1064,17 +1121,31 @@ pub(super) fn reorder_connected_account_rows(
     true
 }
 
-/// Print the message `reader` shows.
+/// Print the message `reader` shows, and tell what came of it.
 pub(super) fn print_shown_message(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    reader: ReaderKey,
+) {
+    if let Err(error) = start_printing(app, state, runtime, reader) {
+        crate::undo::tell(app, error);
+    }
+}
+
+/// An error that is known at once. The page can take a moment to read, and tells
+/// of itself.
+pub(super) fn start_printing(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
     reader: ReaderKey,
 ) -> Result<(), UiMessage> {
     let failed = |error: String| UiMessage::detail("Could not print message: {}", error);
     let message = crate::reader_host::shown_message(state, reader)
         .ok_or_else(|| failed("no message is selected".to_owned()))?;
     // Its first words alone would read as the whole message on paper.
-    if message.html.is_none() && message.body_pending {
+    if !message.has_body() && message.body_pending {
         return Err(if message.body_failure.is_empty() {
             UiMessage::plain("This message is still loading. Print it again in a moment.")
         } else {
@@ -1084,21 +1155,51 @@ pub(super) fn print_shown_message(
     let pictures = crate::reader_host::renderer(state, reader)
         .map(|renderer| renderer.borrow().pictures_from_the_web())
         .unwrap_or_default();
-    let page = crate::print_page::of(app, &message, pictures);
-    open_temporary_html(PRINTED_FILE, &page).map_err(failed)
+    let page = crate::mail_render_projection::html_source(&message);
+    let weak = app.as_weak();
+    crate::reader_host::with_whole_page(state, runtime, page, move |html| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        let opened = html.and_then(|html| {
+            let page = crate::print_page::of(&app, &message, &html, pictures);
+            open_temporary_html(PRINTED_FILE, &page)
+        });
+        match opened {
+            Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
+            Err(error) => crate::undo::tell(&app, failed(error)),
+        }
+    });
+    Ok(())
 }
 
-/// Open the message `reader` shows in the browser.
+/// Open the message `reader` shows in the browser, and tell what came of it.
 pub(super) fn open_shown_message_in_browser(
+    app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
     reader: ReaderKey,
-) -> Result<(), String> {
-    let message = crate::reader_host::shown_message(state, reader)
-        .ok_or_else(|| "selected message is no longer available".to_owned())?;
-    let html = message
-        .html
-        .unwrap_or_else(|| preview_document(&message.preview));
-    open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(&html))
+) {
+    let tell = |app: &AppWindow, opened: Result<(), String>| match opened {
+        Ok(()) => app.set_render_status(UiMessage::plain("Opened the message in your browser.")),
+        Err(error) => {
+            let error = UiMessage::detail("Could not open message in browser: {}", error);
+            crate::undo::tell(app, error);
+        }
+    };
+    let Some(message) = crate::reader_host::shown_message(state, reader) else {
+        return tell(app, Err("selected message is no longer available".into()));
+    };
+    let page = crate::mail_render_projection::html_source(&message);
+    let weak = app.as_weak();
+    crate::reader_host::with_whole_page(state, runtime, page, move |html| {
+        if let Some(app) = weak.upgrade() {
+            let opened = html.and_then(|html| {
+                open_temporary_html(MESSAGE_FILE, &crate::email_document::export_html(&html))
+            });
+            tell(&app, opened);
+        }
+    });
 }
 
 /// How the names of the files start that a browser prints and opens messages from.
@@ -1406,6 +1507,52 @@ mod new_mail_account_tests {
             .collect()
     }
 
+    fn calendar(host: &str) -> ModelRc<crate::CalendarConnectionRow> {
+        ModelRc::new(VecModel::from(vec![crate::CalendarConnectionRow {
+            id: 1,
+            host: host.into(),
+            ..Default::default()
+        }]))
+    }
+
+    // One test, as a platform belongs to one thread.
+    fn accounts_that_stay_keep_their_model(app: &AppWindow) {
+        let rows = |second: &str, host: &str| {
+            let mut rows = vec![row(1, false), row(2, false)];
+            rows[0].calendar_connections = calendar(host);
+            rows[1].name = second.into();
+            rows
+        };
+        apply_connected_account_rows(app, rows("Second", "one.example.test"));
+        let model = app.get_connected_accounts();
+        let connections = model.row_data(0).unwrap().calendar_connections;
+
+        apply_connected_account_rows(app, rows("Renamed", "one.example.test"));
+        assert!(app.get_connected_accounts() == model);
+        assert_eq!(model.row_data(1).unwrap().name, "Renamed");
+        // Equal connections keep their model, which nothing builds again.
+        assert!(model.row_data(0).unwrap().calendar_connections == connections);
+
+        apply_connected_account_rows(app, rows("Renamed", "two.example.test"));
+        assert!(app.get_connected_accounts() == model);
+        let changed = model.row_data(0).unwrap().calendar_connections;
+        assert_eq!(changed.row_data(0).unwrap().host, "two.example.test");
+
+        // Another order, another account and the answer to a choice in
+        // Settings each make a new one.
+        let mut turned = rows("Renamed", "two.example.test");
+        turned.reverse();
+        apply_connected_account_rows(app, turned);
+        let turned = app.get_connected_accounts();
+        assert!(turned != model);
+        apply_connected_account_rows(app, vec![row(2, false)]);
+        let one = app.get_connected_accounts();
+        assert!(one != turned);
+        renew_account_rows(app);
+        assert!(app.get_connected_accounts() != one);
+        assert_eq!(app.get_connected_accounts().row_data(0).unwrap().id, 2);
+    }
+
     #[test]
     fn new_mail_starts_from_the_account_settings_or_the_view_names() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -1425,7 +1572,7 @@ mod new_mail_account_tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         );
         apply_new_mail_account(&app, None);
         apply_connected_account_rows(&app, vec![row(1, false), row(2, false), row(3, true)]);
@@ -1491,5 +1638,7 @@ mod new_mail_account_tests {
         assert_eq!(app.get_new_mail_account_index(), 0);
         remember_compose_account(&app, 4);
         assert_eq!(app.get_compose_account_id(), 4);
+
+        accounts_that_stay_keep_their_model(&app);
     }
 }

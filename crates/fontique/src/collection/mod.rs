@@ -4,6 +4,11 @@
 //! Support for working with font collections.
 
 mod query;
+#[cfg_attr(
+    all(feature = "system", target_vendor = "apple"),
+    path = "system_apple.rs"
+)]
+mod system;
 
 pub use query::{Query, QueryFamily, QueryFont, QueryStatus};
 
@@ -13,7 +18,6 @@ use super::SourceCache;
 
 use super::{
     Blob, FontStyle, FontWeight, FontWidth, GenericFamily, Language, Script,
-    backend::SystemFonts,
     fallback::{FallbackKey, FallbackMap},
     family::{FamilyId, FamilyInfo},
     family_name::{FamilyName, FamilyNameMap},
@@ -27,10 +31,10 @@ use hashbrown::HashMap;
 use read_fonts::types::NameId;
 #[cfg(feature = "std")]
 use std::path::Path;
-#[cfg(feature = "system")]
-use std::sync::PoisonError;
 #[cfg(feature = "std")]
 use std::sync::{Mutex, atomic::Ordering};
+
+use system::System;
 
 type FamilyMap = HashMap<FamilyId, Option<FamilyInfo>>;
 
@@ -306,7 +310,7 @@ impl Inner {
         self.sync_shared();
         FamilyNames {
             ours: self.data.family_names.iter(),
-            system: self.system.as_ref().map(|sys| sys.family_names.iter()),
+            system: self.system.as_ref().map(|sys| sys.family_names().iter()),
         }
         .map(|name| name.name())
     }
@@ -319,7 +323,7 @@ impl Inner {
         self.data.family_names.ids().chain(
             self.system
                 .as_ref()
-                .map(|sys| sys.family_names.ids())
+                .map(|sys| sys.family_names().ids())
                 .into_iter()
                 .flatten(),
         )
@@ -331,24 +335,26 @@ impl Inner {
         self.data
             .family_names
             .get(name)
-            .or_else(|| {
-                self.system
-                    .as_ref()
-                    .and_then(|sys| sys.family_names.get(name))
-            })
             .map(|n| n.id())
+            .or_else(|| self.system.as_ref().and_then(|sys| sys.family_id(name)))
     }
 
     /// Returns the family name for the given family identifier.
     pub fn family_name(&mut self, id: FamilyId) -> Option<&str> {
         self.sync_shared();
+        // The family knows its name before all names are known.
+        #[cfg(all(feature = "system", target_vendor = "apple"))]
+        if self.data.family_names.get_by_id(id).is_none() {
+            self.family(id)?;
+            return self.data.families.get(&id)?.as_ref().map(FamilyInfo::name);
+        }
         self.data
             .family_names
             .get_by_id(id)
             .or_else(|| {
                 self.system
                     .as_ref()
-                    .and_then(|sys| sys.family_names.get_by_id(id))
+                    .and_then(|sys| sys.family_names().get_by_id(id))
             })
             .map(|name| name.name())
     }
@@ -361,12 +367,7 @@ impl Inner {
         } else {
             #[cfg(feature = "system")]
             if let Some(system) = &self.system {
-                // A lookup for another collection that panicked leaves the fonts usable.
-                let family = system
-                    .fonts
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .family(id);
+                let family = system.family(id);
                 self.data.families.insert(id, family.clone());
                 family
             } else {
@@ -397,10 +398,11 @@ impl Inner {
         self.sync_shared();
         GenericFamilies {
             ours: self.data.generic_families.get(family).iter().copied(),
+            // Asked only after ours, as it can take the system a while to answer.
             system: self
                 .system
-                .as_ref()
-                .map(|sys| sys.generic_families.get(family).iter().copied()),
+                .iter()
+                .flat_map(move |sys| sys.generic_family(family).iter().copied()),
         }
     }
 
@@ -467,12 +469,6 @@ impl Inner {
             if let Some(families) = self.data.fallbacks.get(selector) {
                 self.fallback_cache.set(script, lang_key, families);
             } else if let Some(system) = self.system.as_ref() {
-                // Some platforms don't need mut System
-                #[allow(unused_mut)]
-                let mut system = system
-                    .fonts
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
                 if let Some(family) = system.fallback(selector) {
                     self.data.fallbacks.set(selector, core::iter::once(family));
                     self.fallback_cache.set(script, lang_key, &[family]);
@@ -648,14 +644,15 @@ where
 }
 
 #[derive(Clone)]
-struct GenericFamilies<I> {
+struct GenericFamilies<I, S> {
     ours: I,
-    system: Option<I>,
+    system: S,
 }
 
-impl<I> Iterator for GenericFamilies<I>
+impl<I, S> Iterator for GenericFamilies<I, S>
 where
     I: Iterator<Item = FamilyId>,
+    S: Iterator<Item = FamilyId>,
 {
     type Item = FamilyId;
 
@@ -663,7 +660,7 @@ where
         if let Some(ours) = self.ours.next() {
             return Some(ours);
         }
-        self.system.as_mut()?.next()
+        self.system.next()
     }
 }
 
@@ -686,31 +683,6 @@ impl FallbackCache {
         self.language = language;
         self.families.clear();
         self.families.extend_from_slice(families);
-    }
-}
-
-/// Data taken from the system font collection.
-#[derive(Clone)]
-struct System {
-    #[cfg(feature = "system")]
-    fonts: Arc<Mutex<SystemFonts>>,
-    family_names: Arc<FamilyNameMap>,
-    generic_families: Arc<GenericFamilyMap>,
-}
-
-impl System {
-    fn new() -> Self {
-        let fonts = SystemFonts::new();
-        let family_names = fonts.name_map.clone();
-        let generic_families = fonts.generic_families.clone();
-        #[cfg(feature = "system")]
-        let fonts = Arc::new(Mutex::new(fonts));
-        Self {
-            #[cfg(feature = "system")]
-            fonts,
-            family_names,
-            generic_families,
-        }
     }
 }
 

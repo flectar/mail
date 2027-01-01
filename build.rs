@@ -13,6 +13,8 @@ fn main() {
         // portals, X11 or a Secret Service.
         linux_desktop: { all(desktop, target_os = "linux", not(target_env = "ohos")) },
         glibc: { all(target_os = "linux", target_env = "gnu") },
+        // Slint draws the window with Skia, which takes pictures as RGBA.
+        skia_window: { any(target_os = "android", target_os = "ios") },
         // New-mail notifications through Apple's User Notifications.
         user_notifications: { any(target_os = "macos", target_os = "ios") },
         // The system suspends the app in the background and wakes it to
@@ -134,6 +136,28 @@ fn main() {
             .expect("failed to embed the Windows icons and manifest");
         println!("cargo:rerun-if-changed=resources/app-icon/flectar-mail.ico");
         println!("cargo:rerun-if-changed=platform/windows/flectar-mail.manifest.xml");
+        // Windows loads these libraries at the first call into them instead of
+        // before the program starts, in the program and in the look's library.
+        // The window's thread calls none of them on its way to the first
+        // picture, unless the GPU renderer draws it. The thread that collects
+        // the fonts calls dwrite, and the one that makes the software
+        // renderer's device d3d11 and dxgi. Connections need crypt32, dnsapi,
+        // secur32 and winhttp, the app's shortcuts propsys, and the sandbox of
+        // the PDF preview userenv.
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            let mut libraries = vec![
+                "crypt32", "d3d11", "dnsapi", "dwrite", "dxgi", "propsys", "secur32", "userenv",
+                "winhttp",
+            ];
+            if std::env::var_os("CARGO_FEATURE_GPU_RENDERER").is_some() {
+                // OpenGL's library brings another one along.
+                libraries.extend(["opengl32", "setupapi"]);
+            }
+            for library in libraries {
+                println!("cargo:rustc-link-arg=/DELAYLOAD:{library}.dll");
+            }
+            println!("cargo:rustc-link-arg=delayimp.lib");
+        }
     }
 
     // Application controls are painted from primitives in app.slint. Fluent is

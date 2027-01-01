@@ -29,9 +29,7 @@ slint::slint! {
             mail_sidebar_collapsed: true;
             show-avatars: false;
             mail_oldest_first: true;
-            emails: [
-                { id: 300, sender: "Newest sender", subject: "Opened from a notification", selected: true },
-            ];
+            email_count: 1;
             list_entries: root.windowed ? [
                 { is_header: true, group_key: "earlier", group_kind: "earlier" },
                 { email_index: 0, email: { id: 300, sender: "Newest sender", subject: "Opened from a notification", selected: true } },

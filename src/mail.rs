@@ -3,6 +3,7 @@ use crate::list_columns::Columns;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
+use flectar_mail_core::message_page::{MessagePage, PictureFiles};
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
     Core, DraftHold, ReminderChoice,
@@ -91,9 +92,35 @@ pub struct RowDetails {
     pub standard_folder: bool,
 }
 
-/// Owned view data used by the Slint shell.
+/// A message or conversation as the app shows it. Its copies share what they
+/// hold, so the state, the list's model and the readers can each keep one.
+/// Writing to one gives it a copy of its own.
 #[derive(Clone, Debug, Default)]
-pub struct MailMessage {
+pub struct MailMessage(Arc<MailContent>);
+
+impl std::ops::Deref for MailMessage {
+    type Target = MailContent;
+
+    fn deref(&self) -> &MailContent {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for MailMessage {
+    fn deref_mut(&mut self) -> &mut MailContent {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<MailContent> for MailMessage {
+    fn from(content: MailContent) -> Self {
+        Self(Arc::new(content))
+    }
+}
+
+/// What a [`MailMessage`] holds.
+#[derive(Clone, Debug, Default)]
+pub struct MailContent {
     pub id: i32,
     pub thread_id: Option<i64>,
     /// The message this row shows on its own, in mail lists without
@@ -142,7 +169,7 @@ pub struct MailMessage {
     pub reply_to_people: Vec<Address>,
     /// Where Reply sends an answer, when the reader shows it under the
     /// sender (#1111). Loaded with the open message.
-    pub reply_to_line: Option<flectar_mail_core::reply_to_line::ReplyToLine>,
+    pub reply_to_line: Option<Box<flectar_mail_core::reply_to_line::ReplyToLine>>,
     /// How its body ends where it repeats an earlier message of the
     /// conversation, which the reader folds away. Loaded with the open message.
     pub repeated_end: RepeatedEnd,
@@ -156,7 +183,8 @@ pub struct MailMessage {
     pub high_importance: bool,
     pub is_outgoing: bool,
     pub labels: Vec<i64>,
-    pub html: Option<String>,
+    /// None for a message with only text, too, whose page is made when it shows.
+    pub html: Option<MessagePage>,
     pub text: Option<String>,
     /// The message has HTML of its own, beside or instead of its text. Mail
     /// with only text always shows as plain text (#544).
@@ -196,9 +224,9 @@ pub struct MailMessage {
     pub text_repair: flectar_mail_core::models::TextRepair,
     /// The calendar the message carries, as the card above it shows it
     /// (#228). Loaded with the message's body.
-    pub invitation: Option<flectar_mail_core::models::InvitationCard>,
+    pub invitation: Option<Box<flectar_mail_core::models::InvitationCard>>,
     /// The read receipt it asks for, when one may still be sent (RFC 8098).
-    pub receipt: Option<ReceiptAsk>,
+    pub receipt: Option<Box<ReceiptAsk>>,
     /// For a message the user sent, the read receipts that came back.
     pub returned_receipts: Vec<flectar_mail_core::models::ReturnedReceipt>,
     /// For a message the user sent, the recipients that the server refused.
@@ -229,10 +257,22 @@ pub struct MailMessage {
     pub detached: bool,
 }
 
+/// Every loaded row of a list is one of these, so what only an open message
+/// has goes in a `Box` when it is large.
+const _: () = assert!(
+    std::mem::size_of::<MailContent>() <= 1024,
+    "box the large part of MailContent"
+);
+
 impl MailMessage {
+    /// Its body is here, or what there was of it before.
+    pub(crate) fn has_body(&self) -> bool {
+        self.html.is_some() || self.text.is_some()
+    }
+
     #[cfg(test)]
     pub fn from_fixture(email: EmailFixture) -> Self {
-        Self {
+        Self::from(MailContent {
             id: email.id,
             thread_id: None,
             message_id: None,
@@ -272,7 +312,7 @@ impl MailMessage {
             high_importance: email.high_importance,
             is_outgoing: false,
             labels: Vec::new(),
-            html: Some(email.html.to_owned()),
+            html: Some(email.html.as_str().into()),
             text: None,
             html_part: true,
             body_pending: false,
@@ -302,7 +342,7 @@ impl MailMessage {
             attachment_total: 0,
             details: None,
             detached: false,
-        }
+        })
     }
 
     /// Whether Delete is for good, as nothing is left to move to Trash. Of a
@@ -407,7 +447,7 @@ impl MailMessage {
             return;
         }
         if from_drafts {
-            self.label = before.label;
+            self.label.clone_from(&before.label);
         }
         if before.in_scheduled {
             self.list_in_scheduled();
@@ -1890,11 +1930,10 @@ impl CoreMailSource {
                 } else if in_scheduled {
                     message.list_in_scheduled();
                 }
-                MailMessage {
-                    from_trash,
-                    archive_list,
-                    ..shown_times(message, resolved.view, sends)
-                }
+                let mut message = shown_times(message, resolved.view, sends);
+                message.from_trash = from_trash;
+                message.archive_list = archive_list;
+                message
             })
             .collect();
         if in_drafts || in_scheduled {
@@ -2038,11 +2077,10 @@ impl CoreMailSource {
             if in_drafts {
                 message.list_in_drafts();
             }
-            MailMessage {
-                from_trash,
-                archive_list: ArchiveList::of(list.query, list.resolved),
-                ..shown_times(message, list.resolved.view, list.sends)
-            }
+            let mut message = shown_times(message, list.resolved.view, list.sends);
+            message.from_trash = from_trash;
+            message.archive_list = ArchiveList::of(list.query, list.resolved);
+            message
         });
         if in_drafts {
             self.count_unsent(row.as_mut_slice()).await?;
@@ -2390,7 +2428,17 @@ impl CoreMailSource {
         row: &MailMessage,
         wait: Duration,
     ) -> Result<Option<MailConversation>, String> {
-        self.conversation(row, None, true, None, wait).await
+        self.load_stored_message(row, None, wait).await
+    }
+
+    /// The same, opened on message `selected`, as a tab had it open.
+    pub async fn load_stored_message(
+        &self,
+        row: &MailMessage,
+        selected: Option<i64>,
+        wait: Duration,
+    ) -> Result<Option<MailConversation>, String> {
+        self.conversation(row, selected, true, None, wait).await
     }
 
     /// `sends` are the scheduled sends when they were read already.
@@ -2407,19 +2455,20 @@ impl CoreMailSource {
             if !stored_only {
                 self.repeated_ends.open(message_id);
             }
-            let Some(message) = self.reader_body(message_id, stored_only).await? else {
+            let Some((message, files)) = self.reader_body(message_id, stored_only).await? else {
                 return Ok(None);
             };
+            let page = kept_page(&message, files);
             let search = self
                 .repeated_ends
-                .search(&self.core, &message, repeated_end_wait)
+                .search(&self.core, &message, page.as_ref(), repeated_end_wait)
                 .await;
             let reply_list = self.reply_list(&message).await;
             let reply_to_line = self.reply_to_line(&message).await;
             let sends = self.sends_for(slice::from_ref(&message), sends).await?;
-            let mut message = detail_to_conversation_message(row, &message, &sends, true)
+            let mut message = detail_to_conversation_message(row, &message, &sends, true, page)
                 .ok_or_else(|| "message id is out of range".to_owned())?;
-            message.invitation = self.invitation_card(message_id).await;
+            message.invitation = self.invitation_card(message_id).await.map(Box::new);
             message.repeated_end = self
                 .repeated_ends
                 .result(message_id, search, repeated_end_wait, !stored_only)
@@ -2466,12 +2515,14 @@ impl CoreMailSource {
             self.repeated_ends
                 .note_unread(thread_id, unread.map(|message| message.id));
         }
-        let Some(selected) = self.reader_body(selected_message_id, stored_only).await? else {
+        let Some((selected, files)) = self.reader_body(selected_message_id, stored_only).await?
+        else {
             return Ok(None);
         };
+        let mut page = kept_page(&selected, files);
         let search = self
             .repeated_ends
-            .search(&self.core, &selected, repeated_end_wait)
+            .search(&self.core, &selected, page.as_ref(), repeated_end_wait)
             .await;
         let reply_list = self.reply_list(&selected).await;
         let reply_to_line = self.reply_to_line(&selected).await;
@@ -2487,7 +2538,8 @@ impl CoreMailSource {
             .iter()
             .filter_map(|message| {
                 let body_loaded = message.id == selected_message_id;
-                detail_to_conversation_message(row, message, &sends, body_loaded)
+                let page = body_loaded.then(|| page.take()).flatten();
+                detail_to_conversation_message(row, message, &sends, body_loaded, page)
             })
             .collect::<Vec<_>>();
         if messages.is_empty() {
@@ -2514,7 +2566,7 @@ impl CoreMailSource {
             .iter_mut()
             .find(|message| i64::from(message.id) == selected_message_id)
         {
-            message.invitation = card;
+            message.invitation = card.map(Box::new);
             message.reply_to_line = reply_to_line;
             message.repeated_end = repeated_end;
             message.reply_list = reply_list;
@@ -2535,17 +2587,17 @@ impl CoreMailSource {
         &self,
         message_id: i64,
         stored_only: bool,
-    ) -> Result<Option<MessageDetail>, String> {
+    ) -> Result<Option<(MessageDetail, PictureFiles)>, String> {
         let body = if stored_only {
-            self.core.get_stored_body(message_id).await
+            self.core.get_stored_page(message_id).await
         } else {
-            self.core.get_body(message_id).await.map(Some)
+            self.core.get_page(message_id).await.map(Some)
         };
-        let Some(mut message) = body.map_err(|error| error.to_string())? else {
+        let Some((mut message, files)) = body.map_err(|error| error.to_string())? else {
             return Ok(None);
         };
         let _ = self.core.fill_reply_addresses(&mut message).await;
-        Ok(Some(message))
+        Ok(Some((message, files)))
     }
 
     /// Where Reply would send an answer to `message`, when the reader says
@@ -2554,7 +2606,7 @@ impl CoreMailSource {
     async fn reply_to_line(
         &self,
         message: &MessageDetail,
-    ) -> Option<flectar_mail_core::reply_to_line::ReplyToLine> {
+    ) -> Option<Box<flectar_mail_core::reply_to_line::ReplyToLine>> {
         if message.reply_to.is_empty() {
             return None;
         }
@@ -2562,6 +2614,7 @@ impl CoreMailSource {
         flectar_mail_core::reply_to_line::reply_to_line(message, |email| {
             flectar_mail_core::sender_identities::is_own_address(&identities, email)
         })
+        .map(Box::new)
     }
 
     /// The mailing list that Reply to list writes to, when it is offered.
@@ -4498,6 +4551,11 @@ impl CoreMailSource {
             .unsubscribe_message(message_id)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    /// Ask again for pictures of a conversation that couldn't be downloaded.
+    pub fn ask_for_pictures_again(&self, thread_id: i64) {
+        self.core.ask_for_pictures_again(thread_id);
     }
 
     /// Ask again for a body that couldn't be downloaded (#1116).
@@ -6641,7 +6699,7 @@ fn summary_to_message(
     let domain = domain_from_address(&address).unwrap_or_default();
 
     let initials = initials(&sender);
-    Some(MailMessage {
+    Some(MailMessage::from(MailContent {
         id,
         thread_id: Some(thread.id),
         message_id: None,
@@ -6715,7 +6773,7 @@ fn summary_to_message(
         attachment_total: thread.attachment_total,
         details: None,
         detached: false,
-    })
+    }))
 }
 
 /// What a message calls someone: their name where it gives one, else their
@@ -6783,7 +6841,7 @@ fn message_summary_to_message(
         .unwrap_or_else(|| message.account_email.clone().unwrap_or_default());
     let domain = domain_from_address(&address).unwrap_or_default();
     let initials = initials(&sender);
-    Some(MailMessage {
+    Some(MailMessage::from(MailContent {
         id,
         thread_id: Some(message.thread_id),
         message_id: Some(message.id),
@@ -6859,7 +6917,7 @@ fn message_summary_to_message(
         attachment_total: message.attachment_total,
         details: None,
         detached: false,
-    })
+    }))
 }
 
 /// Keep the newest message's display casing and local prefixes while removing
@@ -6953,6 +7011,7 @@ fn detail_to_message(
     message: &MessageDetail,
     sends: &[ScheduledSend],
     body_loaded: bool,
+    html: Option<MessagePage>,
 ) -> MailMessage {
     let sender = message
         .from
@@ -6960,13 +7019,6 @@ fn detail_to_message(
         .clone()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| message.from.email.clone());
-    let html = body_loaded.then(|| {
-        readable_message_html(
-            message.html_body.as_deref(),
-            message.text_body.as_deref(),
-            &message.snippet,
-        )
-    });
     let html_part = body_loaded
         && own_html(message.html_body.as_deref(), message.text_body.as_deref()).is_some();
 
@@ -6974,7 +7026,7 @@ fn detail_to_message(
     let send = sends
         .iter()
         .find(|send| message.is_draft && send.draft_id == message.id);
-    let shown = MailMessage {
+    let shown = MailMessage::from(MailContent {
         id: row.id,
         thread_id: row.thread_id,
         message_id: row.message_id,
@@ -7069,9 +7121,11 @@ fn detail_to_message(
         sender_blocked: message.sender_blocked,
         text_repair: message.text_repair,
         invitation: None,
-        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
-            message_id: message.id,
-            request,
+        receipt: message.receipt_request.clone().map(|request| {
+            Box::new(ReceiptAsk {
+                message_id: message.id,
+                request,
+            })
         }),
         returned_receipts: message.returned_receipts.clone(),
         refused_recipients: message.refused_recipients.clone(),
@@ -7086,7 +7140,7 @@ fn detail_to_message(
         attachment_total: row.attachment_total,
         details: row.details.clone(),
         detached: false,
-    };
+    });
     let mut shown = with_send(shown, send);
     let send_is = |state| message.is_draft && message.send_state.as_deref() == Some(state);
     shown.being_sent = send_is("queued");
@@ -7101,8 +7155,9 @@ fn detail_to_conversation_message(
     message: &MessageDetail,
     sends: &[ScheduledSend],
     body_loaded: bool,
+    html: Option<MessagePage>,
 ) -> Option<MailMessage> {
-    let mut projected = detail_to_message(row, message, sends, body_loaded);
+    let mut projected = detail_to_message(row, message, sends, body_loaded, html);
     projected.id = i32::try_from(message.id).ok()?;
     projected.thread_id = Some(message.thread_id);
     projected.account_id = message.account_id;
@@ -7111,21 +7166,33 @@ fn detail_to_conversation_message(
     Some(projected)
 }
 
-pub(crate) fn readable_message_html(
-    html: Option<&str>,
-    text: Option<&str>,
-    snippet: &str,
-) -> String {
-    own_html(html, text)
-        .map(str::to_owned)
-        .or_else(|| {
-            text.filter(|value| !value.trim().is_empty())
-                .map(text_to_html)
-        })
+/// The [`kept_html`] of a message whose body is here, with short addresses for
+/// the pictures in `files`.
+fn kept_page(message: &MessageDetail, files: PictureFiles) -> Option<MessagePage> {
+    let html = kept_html(
+        message.html_body.as_deref(),
+        message.text_body.as_deref(),
+        &message.snippet,
+    );
+    html.map(|html| MessagePage::new(html, files))
+}
+
+/// The HTML of a message whose body is here. One with only text has none, and
+/// shows as [`text_page`].
+pub(crate) fn kept_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> Option<Arc<str>> {
+    own_html(html, text).map(Arc::from).or_else(|| {
         // A newly opened message can have an allocated, but still empty,
         // body row while its MIME sections are in flight. Its preview shows
         // meanwhile.
-        .unwrap_or_else(|| text_to_html(display_preview(snippet)))
+        text.is_none_or(|text| text.trim().is_empty())
+            .then(|| text_page(display_preview(snippet)))
+    })
+}
+
+/// The page of a message with only text, beside how the reader shows it: to
+/// print, to open in a browser and as its source.
+pub(crate) fn text_page(text: &str) -> Arc<str> {
+    crate::plain_text_view::document(text, Default::default()).into()
 }
 
 pub(crate) fn account_label(account: &Account) -> String {
@@ -7254,10 +7321,6 @@ fn initials(name: &str) -> String {
     letters
 }
 
-fn text_to_html(text: &str) -> String {
-    crate::plain_text_view::document(text, crate::plain_text_view::look())
-}
-
 /// Translated text follows the target language, even when a paragraph
 /// starts with a name in another script (#240).
 pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
@@ -7384,9 +7447,9 @@ pub fn fixtures() -> Vec<EmailFixture> {
 mod tests {
     use super::{
         ComposeMessage, MailTarget, SidebarBadges, compose_args, detail_to_message,
-        display_thread_subject, files_to_carry, mailbox_entries, mailbox_entries_with_counts,
-        message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
-        server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        display_thread_subject, files_to_carry, kept_html, mailbox_entries,
+        mailbox_entries_with_counts, message_summary_to_message, recipients_line, resolve_scope,
+        server_only_folders, shown_times, sidebar_badges, summary_to_message, text_page,
         unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
@@ -7473,8 +7536,9 @@ mod tests {
                 text_repair: Default::default(),
             };
             change(&mut message);
-            detail_to_message(&row, &message, &[], true)
+            detail_to_message(&row, &message, &[], true, None)
                 .remote_image_sender
+                .as_ref()
                 .map(|sender| sender.as_str().to_owned())
         };
         assert_eq!(sender(|_| {}).as_deref(), Some("news@shop.example"));
@@ -7803,6 +7867,14 @@ mod tests {
         }
     }
 
+    fn readable_message_html(
+        html: Option<&str>,
+        text: Option<&str>,
+        snippet: &str,
+    ) -> std::sync::Arc<str> {
+        kept_html(html, text, snippet).unwrap_or_else(|| text_page(text.unwrap()))
+    }
+
     #[test]
     fn empty_in_flight_body_falls_back_to_the_message_snippet() {
         let html = readable_message_html(Some("  \n"), Some(""), "Instagram message preview");
@@ -7819,7 +7891,7 @@ mod tests {
             "preview",
         );
 
-        assert_eq!(html, "<main><strong>Rich message</strong></main>");
+        assert_eq!(&*html, "<main><strong>Rich message</strong></main>");
     }
 
     #[test]
@@ -7837,7 +7909,7 @@ mod tests {
         // A sender's own preformatted HTML is left as it is.
         let authored = "<pre style=\"color:#333\">Hi</pre>";
         assert_eq!(
-            readable_message_html(Some(authored), Some("Hi"), "preview"),
+            &*readable_message_html(Some(authored), Some("Hi"), "preview"),
             authored
         );
     }
@@ -7855,11 +7927,8 @@ mod tests {
             "<div>Hi Tomas,</div><div><br></div><blockquote dir=\"ltr\"><div>Earlier reply</div>\
              <blockquote dir=\"ltr\"><div>Older reply</div></blockquote></blockquote>"
         ));
-        let lines: Vec<&str> = prepared
-            .plain_text
-            .lines()
-            .filter(|line| !line.is_empty())
-            .collect();
+        let shown = prepared.plain_text();
+        let lines: Vec<&str> = shown.lines().filter(|line| !line.is_empty()).collect();
         assert_eq!(lines, ["Hi Tomas,", "Earlier reply", "Older reply"]);
     }
 
@@ -7975,7 +8044,8 @@ mod tests {
         // Not tried yet, or being tried right now: only its time.
         for (state, error) in [("pending", None), ("inflight", Some(refused))] {
             let row = shown(state, error);
-            assert_eq!((row.send_error, row.send_waiting), (None, false), "{state}");
+            assert_eq!(row.send_error, None, "{state}");
+            assert!(!row.send_waiting, "{state}");
         }
         // A send that failed waits for the user instead.
         let failed = shown("failed", Some(refused));
@@ -8872,7 +8942,7 @@ mod search_pagination_adapter_tests {
             .iter_mut()
             .find(|message| message.id == 27)
             .unwrap();
-        open.reply_to_line = Some(line.clone());
+        open.reply_to_line = Some(Box::new(line.clone()));
         open.reply_list = list.clone();
         kept.open.open(28, true);
         let mut second = source.load_conversation(row, Some(28)).await.unwrap();
@@ -8886,7 +8956,7 @@ mod search_pagination_adapter_tests {
             [(27, true, true), (28, true, true)]
         );
         let kept = second.messages.iter().find(|message| message.id == 27);
-        assert_eq!(kept.unwrap().reply_to_line, Some(line));
+        assert_eq!(kept.unwrap().reply_to_line, Some(Box::new(line)));
         assert_eq!(kept.unwrap().reply_list, list);
     }
 
@@ -9159,7 +9229,7 @@ mod search_pagination_adapter_tests {
         let revision = source.account_revision();
         let details = async |scope: Scope, query: &str| {
             let page = source.load_page(scope, query, None, 3, false).await;
-            page.unwrap().messages.remove(0).details
+            page.unwrap().messages.remove(0).details.clone()
         };
 
         // Columns every row has the values of cost a page nothing.
@@ -9316,7 +9386,8 @@ mod search_pagination_adapter_tests {
             let page = source.load_page(scope, query, None, 50, false).await;
             let rows = page.unwrap().messages;
             let row = rows.into_iter().find(|row| row.id == id);
-            let details = row.expect("the row").details.expect("its details");
+            let row = row.expect("the row");
+            let details = row.details.clone().expect("its details");
             (details.folder, details.recipients, details.size)
         };
         let shown = |folder: &str, recipients: &str, size| {
@@ -9632,10 +9703,12 @@ mod account_removal_snapshot_tests {
 
     #[test]
     fn delete_follows_where_the_mail_is() {
-        let row = |in_trash, from_trash| MailMessage {
-            in_trash,
-            from_trash,
-            ..MailMessage::default()
+        let row = |in_trash, from_trash| {
+            MailMessage::from(MailContent {
+                in_trash,
+                from_trash,
+                ..Default::default()
+            })
         };
         // Mail in Trash found from another list is deleted for good, and
         // mail elsewhere goes to Trash.
@@ -9676,10 +9749,12 @@ mod account_removal_snapshot_tests {
             ..resolve_scope(Scope::Snoozed, &[], &[])
         };
         let list = |query, view| ArchiveList::of(query, &resolved(view, None));
-        let row = |archive_list, archivable| MailMessage {
-            archive_list,
-            archivable,
-            ..MailMessage::default()
+        let row = |archive_list, archivable| {
+            MailMessage::from(MailContent {
+                archive_list,
+                archivable,
+                ..Default::default()
+            })
         };
         let archives = |list| [Nothing, Elsewhere, Inbox].map(|has| row(list, has).archives());
         let none = [None; 3];
@@ -9725,38 +9800,40 @@ mod account_removal_snapshot_tests {
         assert_eq!(elsewhere, [None, wherever, wherever]);
 
         // Gmail's mail outside the Inbox is archived already.
-        let label = |archivable| MailMessage {
-            account_uses_labels: true,
-            ..row(folder, archivable)
+        let label = |archivable| {
+            MailMessage::from(MailContent {
+                account_uses_labels: true,
+                ..(*row(folder, archivable)).clone()
+            })
         };
         assert_eq!(label(Nothing).archives(), None);
         assert!(label(Inbox).archives().is_some());
 
         // It also ends a wait, for a reply or for the time a snooze ends.
-        let due = MailMessage {
+        let due = MailMessage::from(MailContent {
             reply_reminder_due: true,
-            ..row(ArchiveList::InboxPart, Nothing)
-        };
+            ..(*row(ArchiveList::InboxPart, Nothing)).clone()
+        });
         assert_eq!(due.archives(), Some(ArchiveFrom::Inbox));
-        let snoozed = MailMessage {
+        let snoozed = MailMessage::from(MailContent {
             snoozed_until: Some(1),
-            ..row(ArchiveList::Wherever, Nothing)
-        };
+            ..(*row(ArchiveList::Wherever, Nothing)).clone()
+        });
         assert_eq!(snoozed.archives(), wherever);
         // But not of a draft in Drafts.
-        let draft = MailMessage {
+        let draft = MailMessage::from(MailContent {
             rights: RowRights::ALL.for_drafts(false),
-            ..snoozed
-        };
+            ..(*snoozed).clone()
+        });
         assert_eq!(draft.archives(), None);
 
         // Mail kept on this device is in no list to archive.
         for list in [folder, list("", View::Starred), list("invoice", View::All)] {
             assert_eq!(row(list, Never).archives(), None);
-            let snoozed = MailMessage {
+            let snoozed = MailMessage::from(MailContent {
                 snoozed_until: Some(1),
-                ..row(list, Never)
-            };
+                ..(*row(list, Never)).clone()
+            });
             assert_eq!(snoozed.archives(), None);
         }
     }

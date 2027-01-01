@@ -7,6 +7,7 @@ use super::*;
 use crate::mail::Acted;
 use crate::mail_work::UndoableBatch;
 use flectar_mail_core::models::{Address, SaveDraftArgs, UnsubscribeOffer, UnsubscribeOutcome};
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::future::Future;
 
 /// The list the dialog is about.
@@ -337,7 +338,7 @@ impl Controller {
         apply: impl FnOnce(ReaderRef, Result<T, String>) + 'static,
     ) {
         let host = host.clone();
-        let task = self.runtime.spawn(work);
+        let task = self.runtime.spawn_task(work);
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));

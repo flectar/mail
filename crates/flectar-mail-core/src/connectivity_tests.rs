@@ -447,6 +447,32 @@ async fn once_the_network_is_back_no_sync_from_before_counts() {
     assert_eq!(moments(), noted);
 }
 
+/// For each account that is through with its check another one goes, before
+/// its time.
+#[tokio::test]
+async fn an_account_that_is_through_after_a_return_lets_another_go() {
+    let (_directory, core, ids, mut heard) = core(&["offline"; 5]).await;
+    tokio::time::pause();
+    let waking = tokio::spawn({
+        let core = core.clone();
+        async move { core.wake_accounts(true, false).await }
+    });
+    let mut woken = Vec::new();
+    for (through, id) in ids.iter().take(3).enumerate() {
+        let started = std::time::Instant::now();
+        while woken.len() < 3 + through && started.elapsed() < Duration::from_secs(60) {
+            settle_with(&core.db).await;
+            tokio::time::advance(Duration::from_millis(2)).await;
+            woken.extend(drained(&mut heard));
+        }
+        settle_with(&core.db).await;
+        woken.extend(drained(&mut heard));
+        assert_eq!(woken.len(), 3 + through, "{woken:?}");
+        core.pace.checked(*id);
+    }
+    waking.await.unwrap();
+}
+
 /// From mobile data every pass must know already that it costs.
 #[tokio::test]
 async fn whether_it_is_metered_holds_before_an_account_wakes() {

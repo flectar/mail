@@ -56,6 +56,7 @@ atom_manager! {
     _NET_WM_STATE_MAXIMIZED_HORZ,
     _NET_WM_STATE_MAXIMIZED_VERT,
     _NET_WM_WINDOW_TYPE,
+    _NET_WORKAREA,
 
     // Activation atoms.
     _NET_STARTUP_INFO_BEGIN,

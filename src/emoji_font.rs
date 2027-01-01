@@ -16,18 +16,17 @@ pub(crate) static NOTO_EMOJI: &[u8] = include_bytes!(concat!(
 /// font of the interface. On Windows and a Mac each font is only opened once a text needs it.
 ///
 /// Returns the bundled font, for [`ask_last`].
-pub(crate) fn use_for_emoji() -> Result<FamilyId, Box<dyn std::error::Error>> {
-    let mut fonts = slint::fontique_012::shared_collection();
+pub(crate) fn use_for_emoji(fonts: &mut Collection) -> Result<FamilyId, std::io::Error> {
     let noto_emoji = fonts
         .register_fonts(Blob::new(Arc::new(NOTO_EMOJI)), None)
         .first()
         .map(|(family, _)| *family)
         .ok_or_else(|| std::io::Error::other("bundled Noto Emoji font is invalid"))?;
     #[cfg(linux_desktop)]
-    go_before_undrawn_emoji(&mut fonts, noto_emoji);
-    let families = system_emoji(&mut fonts).into_iter().chain([noto_emoji]);
+    go_before_undrawn_emoji(fonts, noto_emoji);
+    let families = system_emoji(fonts).into_iter().chain([noto_emoji]);
     fonts.set_generic_families(GenericFamily::Emoji, families);
-    use_for_symbols(&mut fonts);
+    use_for_symbols(fonts);
     Ok(noto_emoji)
 }
 
@@ -62,12 +61,33 @@ enum Colors {
 /// <https://learn.microsoft.com/typography/opentype/spec/colr>
 #[cfg(linux_desktop)]
 fn colors(fonts: &mut Collection, family: FamilyId) -> Option<Colors> {
-    use cosmic_text::skrifa::{FontRef, raw::TableProvider};
+    use slint::fontique_012::fontique::SourceKind;
 
     let family = fonts.family(family)?;
     let font = family.default_font()?;
     let data = font.load(None)?;
-    let font = FontRef::from_index(data.as_ref(), font.index()).ok()?;
+    let file: &[u8] = data.as_ref();
+    let is_mapped = matches!(font.source().kind(), SourceKind::Path(_));
+    let read = |how| {
+        if is_mapped {
+            // SAFETY: this only tells Linux how the file is read.
+            unsafe { libc::madvise(file.as_ptr().cast_mut().cast(), file.len(), how) };
+        }
+    };
+    // One page has the list of its tables, and another the start of `COLR`. Linux would read up to
+    // 4 MiB around each, of a font of 10 MB that few lists of mail show anything of.
+    read(libc::MADV_RANDOM);
+    let colors = colors_in(file, font.index());
+    // The mapping stays for the emoji that are drawn, whose neighbors are worth reading along.
+    read(libc::MADV_NORMAL);
+    colors
+}
+
+#[cfg(linux_desktop)]
+fn colors_in(file: &[u8], index: u32) -> Option<Colors> {
+    use cosmic_text::skrifa::{FontRef, raw::TableProvider};
+
+    let font = FontRef::from_index(file, index).ok()?;
     if font.cbdt().is_ok() || font.sbix().is_ok() {
         return Some(Colors::Drawn);
     }

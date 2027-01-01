@@ -8,6 +8,7 @@ use crate::date_format::{self, DateStyle};
 use crate::ui_message::{AppWindowMessages, UiMessage, translated};
 use crate::{AccountMailPreferences, AppWindow, AutoReplies, InboxState, oauth_browser};
 use chrono::{Local, NaiveDate, TimeZone};
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     Core,
     events::CoreEvent,
@@ -24,6 +25,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 use tokio::{
     runtime::Handle,
@@ -79,13 +81,17 @@ fn concerns_strip(event: &CoreEvent) -> bool {
     )
 }
 
+/// How long the strip goes without a look. The clock can be set back, the time
+/// zone can change, and a read can fail, and nothing tells of those.
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Keeps the strip over the mail list up to date once the core is ready:
 /// when replies change, and when the first day of some comes or their last
 /// one ends.
 pub(crate) fn core_ready(app: &AppWindow, runtime: &Handle, core: Arc<Core>) {
     let weak = app.as_weak();
     let mut events = core.bus.subscribe();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         loop {
             let next = show_strip(&weak, &core).await;
             let its_time = async {
@@ -94,6 +100,10 @@ pub(crate) fn core_ready(app: &AppWindow, runtime: &Handle, core: Arc<Core>) {
                     None => std::future::pending().await,
                 }
             };
+            // Not `wall_clock::until`, which looks at the clock every half
+            // minute on some systems.
+            let looks_again = tokio::time::sleep(LOOKS_AGAIN_AFTER);
+            tokio::pin!(looks_again);
             tokio::pin!(its_time);
             loop {
                 tokio::select! {
@@ -104,6 +114,7 @@ pub(crate) fn core_ready(app: &AppWindow, runtime: &Handle, core: Arc<Core>) {
                     },
                     () = WORDS_CHANGED.notified() => break,
                     () = &mut its_time => break,
+                    () = &mut looks_again => break,
                 }
             }
         }
@@ -265,7 +276,7 @@ pub(crate) fn load_tab(app: &AppWindow, runtime: &Handle, core: Arc<Core>, confi
     show_form(app, &AutoReply::default());
     let account_id = config.id;
     let weak = app.as_weak();
-    let task = runtime.spawn(async move {
+    let task = runtime.spawn_task(async move {
         match core.auto_reply(account_id).await {
             // The app hasn't asked this server yet.
             Ok(None) if kind == Server::Sieve => core.check_auto_reply(account_id).await,
@@ -499,7 +510,7 @@ impl Saver {
         let browser_app = app.as_weak();
         let opener = self.opener.clone();
         let asked_about = reply.clone();
-        let task = self.runtime.spawn(async move {
+        let task = self.runtime.spawn_task(async move {
             core.set_auto_reply(account_id, reply, allowed, move |url| {
                 asked.store(true, Ordering::Relaxed);
                 let _ = browser_app.upgrade_in_event_loop(|app| {
@@ -608,6 +619,7 @@ mod tests {
             sync_state: "idle".into(),
             sync_error: None,
             sync_retry_at: None,
+            checked_for_ms: 0,
         };
         assert!(!concerns_strip(&state));
         let caught_up = CoreEvent::AccountCaughtUp {

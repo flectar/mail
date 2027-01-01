@@ -378,7 +378,7 @@ async fn decode_brand_icons(
     small_pixel_side: u32,
     regular_pixel_side: u32,
 ) -> Result<FaviconImages, String> {
-    tokio::task::spawn_blocking(move || {
+    flectar_mail_core::tasks::spawn_blocking(move || {
         let decoded = decode_bounded(bytes)?.into_rgba8();
         let layout = brand_layout(&decoded);
         let premultiplied = premultiply_alpha(decoded);
@@ -768,7 +768,7 @@ pub(crate) async fn decode_profile_avatars(
     small_pixel_side: u32,
     regular_pixel_side: u32,
 ) -> Result<ProfileAvatarImages, String> {
-    tokio::task::spawn_blocking(move || {
+    flectar_mail_core::tasks::spawn_blocking(move || {
         let decoded = decode_bounded(bytes)?;
         Ok(ProfileAvatarImages {
             small: resize_profile(&decoded, small_pixel_side),
@@ -777,6 +777,16 @@ pub(crate) async fn decode_profile_avatars(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// The picture [`decode_profile_avatars`] makes, at one size.
+pub(crate) async fn decode_profile_avatar(
+    bytes: Vec<u8>,
+    pixel_side: u32,
+) -> Result<FaviconImage, String> {
+    tokio::task::spawn_blocking(move || Ok(resize_profile(&decode_bounded(bytes)?, pixel_side)))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn decode_bounded(bytes: Vec<u8>) -> Result<DynamicImage, String> {

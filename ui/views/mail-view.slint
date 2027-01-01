@@ -1,4 +1,4 @@
-import { EmailLink, EmailRow, EmailTile, EmailReader, MailboxRole, MailDragApi, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
+import { EmailLink, EmailTile, EmailReader, MailboxRole, MailDragApi, MailProfileRow, SidebarRow, MailLabelRow, MailListEntry, MessageDetails, ThreadMessageRow } from "../models.slint";
 import { LayoutMetrics, MotionSettings, TabStripMetrics } from "../design-system.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { MailSidebar } from "../components/sidebar.slint";
@@ -33,7 +33,7 @@ export component MailView inherits FocusScope {
     in property <bool> loading: false;
     // Another list is about to show. The rows of the last one can't be opened.
     in property <bool> replacing: false;
-    in property <[EmailRow]> emails: [];
+    in property <int> email_count;
     in property <[MailListEntry]> list_entries: [];
     in property <bool> group_mail_by_date: true;
     in property <[SidebarRow]> sidebar_rows: [];
@@ -48,7 +48,61 @@ export component MailView inherits FocusScope {
     callback select_mail_profile(string);
     callback create_mail_profile();
     in-out property <string> folder_filter_query: "";
-    private property <length> sidebar-scroll-y: 0px;
+    in-out property <length> sidebar-scroll-y: 0px;
+    // Another mail view would show the same: nothing is typed, marked or
+    // turned on in this one that only it knows.
+    out property <bool> at-rest: reading-pane.at-rest && root.search_query == "" && root.folder_filter_query == ""
+        && root.selection-count == 0 && !list-pane.bars-hidden && root.keys-place != "reply";
+    // Where the keys went last: "list", "message", "search" or "reply", which
+    // is the field under the message and keeps this view. The keys stay there
+    // while the window has no focus. A view that takes the place of this one
+    // goes on from there, also when they went to something else in it since,
+    // such as a button.
+    in-out property <string> keys-place: "list";
+    in-out property <bool> cursor-ring: false;
+    in-out property <int> cursor-id: -1;
+    // How far the reader is scrolled from the message's sender, while its
+    // body is still at the top, and whether its heading has slid away.
+    in-out property <length> past-header: 0px;
+    in-out property <bool> heading-hidden: false;
+    private property <bool> reader-heading-hidden: reading-pane.heading-hidden;
+    changed reader-heading-hidden => { root.heading-hidden = root.reader-heading-hidden; }
+    private property <length> reader-past-header: reading-pane.past-header;
+    changed reader-past-header => { root.past-header = root.reader-past-header; }
+    private property <bool> list-has-keys: list-pane.keyboard-focused;
+    private property <bool> message-has-keys: reading-pane.message-focused;
+    private property <bool> search-has-keys: list-pane.search-focused;
+    private property <bool> reply-has-keys: reading-pane.reply-focused;
+    private property <int> list-cursor: list-pane.keyboard-email-id;
+    changed list-has-keys => { root.note-keys(); }
+    changed message-has-keys => { root.note-keys(); }
+    changed search-has-keys => { root.note-keys(); }
+    changed reply-has-keys => { root.note-keys(); }
+    changed list-focus-visible => { root.note-keys(); }
+    changed list-cursor => { root.cursor-id = root.list-cursor; }
+    function note-keys() {
+        if root.list-has-keys {
+            root.keys-place = "list";
+            root.cursor-ring = root.list-focus-visible;
+        } else if root.message-has-keys {
+            root.keys-place = "message";
+        } else if root.search-has-keys {
+            root.keys-place = "search";
+        } else if root.reply-has-keys {
+            root.keys-place = "reply";
+        }
+    }
+    public function take-place(place: string, id: int, ring: bool, past-header: length, heading-hidden: bool) {
+        reading-pane.return-to(past-header, heading-hidden);
+        list-pane.take-cursor(id, ring);
+        if place == "search" {
+            list-pane.focus-search();
+        } else if place == "message" {
+            // Without its message yet, the reader takes the keys once it shows.
+            if root.has_selected { root.focus-reader(); }
+            else { root.focus-when-shown = true; }
+        }
+    }
     in property <string> active_view: "mail";
     in property <string> selected_scope: "Unified Inbox";
     in property <string> selected_scope_title: "Unified Inbox";
@@ -116,6 +170,8 @@ export component MailView inherits FocusScope {
     // Whether the list's loaded rows end near the ones it shows.
     private property <bool> list-near-end: list-pane.near-end;
     changed list-near-end => { TabsUi.list-near-end = root.list-near-end; }
+    private property <length> list-content-height: list-pane.list-content-height;
+    changed list-content-height => { TabsUi.list-content-height = root.list-content-height; }
     private property <length> list-pane-maximum-width: max(
         LayoutMetrics.list-pane-width,
         root.available-width - root.desktop-sidebar-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width
@@ -329,6 +385,7 @@ export component MailView inherits FocusScope {
         // A new mail view starts at the top; an earlier view's offset is stale.
         TabsUi.list-offset = root.list-scroll-offset;
         TabsUi.list-near-end = root.list-near-end;
+        TabsUi.list-content-height = root.list-content-height;
         root.follow-layout();
         MenuCommands.cursor-row = root.cursor-row;
     }
@@ -495,7 +552,7 @@ export component MailView inherits FocusScope {
                 navigation-cover: root.single-pane ? root.navigation-cover : 0px;
                 show-avatars: root.show-avatars;
                 dense: root.single-pane && !root.compact;
-                emails: root.emails;
+                email_count: root.email_count;
                 list_entries: root.list_entries;
                 group_mail_by_date: root.group_mail_by_date;
                 selected_scope: root.selected_scope;

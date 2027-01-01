@@ -11,9 +11,12 @@
 //! conversation windows everywhere. A window closed in full screen comes back maximized, so the app
 //! never starts covering the whole screen.
 
+use flectar_mail_core::tasks::SpawnTask as _;
 use serde::{Deserialize, Serialize};
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -26,10 +29,6 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 /// minimum sizes still apply to what is inside it.
 const MIN_SIZE: f32 = 200.0;
 const MAX_SIZE: f32 = 100_000.0;
-/// How often, and for how long, a window that comes back maximized waits for
-/// its native window.
-const MAXIMIZE_POLL: Duration = Duration::from_millis(50);
-const MAXIMIZE_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Which window a place is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +92,13 @@ impl WindowState {
         let size = window.size().to_logical(window.scale_factor());
         Self {
             minimized: window.is_minimized(),
-            maximized: window.is_maximized(),
+            // Slint hears that it is maximized with its new size, and that comes
+            // after its new position.
+            maximized: window.is_maximized()
+                || cfg!(any(target_os = "windows", target_os = "macos"))
+                    && window
+                        .with_winit_window(|window| window.is_maximized())
+                        .unwrap_or_default(),
             full_screen: window.is_fullscreen(),
             width: size.width,
             height: size.height,
@@ -130,24 +135,16 @@ impl Saved {
     }
 }
 
-/// What each kind of window needs while the app runs.
-#[derive(Default)]
-struct Windows {
-    /// Reads the window once the event that moved it is handled, as Slint
-    /// updates its maximized state only then.
-    read: Timer,
-    /// The window is maximized once it is shown.
-    maximize_when_shown: Cell<bool>,
-}
-
 struct Places {
     path: PathBuf,
     runtime: tokio::runtime::Handle,
     saved: RefCell<Saved>,
     written: RefCell<Saved>,
-    main: Windows,
-    composer: Windows,
-    reader: Windows,
+    /// These read a window of each kind once the event that moved it is
+    /// handled, as Slint updates its maximized state only then.
+    main: Timer,
+    composer: Timer,
+    reader: Timer,
     save_timer: Timer,
     writes: Cell<u64>,
     newest_write: Arc<Mutex<u64>>,
@@ -170,9 +167,9 @@ pub(crate) fn install(data_dir: &Path, runtime: &tokio::runtime::Handle) {
         runtime: runtime.clone(),
         written: RefCell::new(saved.clone()),
         saved: RefCell::new(saved),
-        main: Windows::default(),
-        composer: Windows::default(),
-        reader: Windows::default(),
+        main: Timer::default(),
+        composer: Timer::default(),
+        reader: Timer::default(),
         save_timer: Timer::default(),
         writes: Cell::new(0),
         newest_write: Arc::default(),
@@ -199,47 +196,12 @@ pub(crate) fn restore<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
     {
         set_position(window, x, y);
     }
-    // A window created maximized comes up wrong: on Windows winit shows it at
-    // once, before its first frame, and keeps the frame it made for the size
-    // as the one it is restored to, which is too tall for a window that draws
-    // its own title bar, and X11 window managers leave a window that isn't
-    // mapped yet as it is. It is maximized once it is shown instead, as a
-    // window back from the tray is.
+    // Slint shows it maximized in one step, so that it is laid out once and no
+    // smaller one shows first. On Wayland it follows right after the first
+    // picture. It keeps the size above as the one to go back to.
     if place.maximized {
-        places.windows(kind).maximize_when_shown.set(true);
+        window.set_maximized(true);
     }
-}
-
-/// A window of `kind` was just shown. One that comes back maximized is
-/// maximized once its native window is there, which Slint creates on the
-/// event loop.
-pub(crate) fn shown<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
-    if places().is_some_and(|places| places.windows(kind).maximize_when_shown.replace(false)) {
-        maximize_once_there(
-            component.as_weak(),
-            std::time::Instant::now() + MAXIMIZE_DEADLINE,
-        );
-    }
-}
-
-/// Maximize the window once it has a native window, holding no strong
-/// reference to it meanwhile, so one that never opens is freed.
-fn maximize_once_there<C: ComponentHandle + 'static>(
-    weak: slint::Weak<C>,
-    deadline: std::time::Instant,
-) {
-    use slint::winit_030::WinitWindowAccessor;
-    Timer::single_shot(MAXIMIZE_POLL, move || {
-        let Some(component) = weak.upgrade() else {
-            return;
-        };
-        let window = component.window();
-        if window.has_winit_window() && window.is_visible() {
-            window.set_maximized(true);
-        } else if std::time::Instant::now() < deadline {
-            maximize_once_there(weak.clone(), deadline);
-        }
-    });
 }
 
 /// A window of `kind` moved or changed its size or state. Call from its winit
@@ -248,15 +210,24 @@ pub(crate) fn changed<C: ComponentHandle + 'static>(kind: Kind, component: &C) {
     let Some(places) = places() else {
         return;
     };
-    let weak = component.as_weak();
-    places
-        .windows(kind)
-        .read
-        .start(TimerMode::SingleShot, Duration::ZERO, move || {
-            if let Some(component) = weak.upgrade() {
-                follow(kind, component.window());
-            }
-        });
+    once_handled(places.read(kind), component.as_weak(), move |weak| {
+        if let Some(component) = weak.upgrade() {
+            follow(kind, component.window());
+        }
+    });
+}
+
+/// Calls `read` once, after the events of this turn, with what the last of
+/// them came with. A timer keeps its closure after it has run, so `about` is
+/// taken out of it: a weak reference to a closed window still keeps the memory
+/// the window was in.
+fn once_handled<T: 'static>(timer: &Timer, about: T, read: impl Fn(T) + 'static) {
+    let about = Cell::new(Some(about));
+    timer.start(TimerMode::SingleShot, Duration::ZERO, move || {
+        if let Some(about) = about.take() {
+            read(about);
+        }
+    });
 }
 
 fn follow(kind: Kind, window: &slint::Window) {
@@ -294,7 +265,7 @@ pub(crate) fn flush() {
 }
 
 impl Places {
-    fn windows(&self, kind: Kind) -> &Windows {
+    fn read(&self, kind: Kind) -> &Timer {
         match kind {
             Kind::Main => &self.main,
             Kind::Composer => &self.composer,
@@ -330,7 +301,7 @@ impl Places {
         if blocking {
             write();
         } else {
-            self.runtime.spawn_blocking(write);
+            self.runtime.spawn_blocking_task(write);
         }
     }
 }
@@ -349,7 +320,7 @@ fn write_file(path: &Path, saved: &Saved) -> Result<(), Box<dyn std::error::Erro
         .ok_or("window places have no parent directory")?;
     std::fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut file, saved)?;
+    file.write_all(&serde_json::to_vec(saved)?)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
@@ -452,6 +423,73 @@ mod tests {
             position,
             ..WindowState::default()
         }
+    }
+
+    struct NoWindow;
+
+    impl slint::platform::Platform for NoWindow {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Err(slint::PlatformError::NoPlatform)
+        }
+    }
+
+    /// Several events in one turn lead to one reading, of the window the last
+    /// one was about, and none is held on to after that.
+    #[test]
+    fn a_window_is_read_once_and_then_let_go() {
+        slint::platform::set_platform(Box::new(NoWindow)).unwrap();
+        let timer = Timer::default();
+        let read = Rc::new(RefCell::new(Vec::new()));
+        let windows = [Rc::new(1), Rc::new(2)];
+        for turn in 1..=2 {
+            for window in [&windows[0], &windows[1], &windows[1]] {
+                let read = Rc::clone(&read);
+                once_handled(&timer, Rc::downgrade(window), move |window| {
+                    read.borrow_mut().push(*window.upgrade().unwrap());
+                });
+            }
+            slint::platform::update_timers_and_animations();
+            assert_eq!(*read.borrow(), vec![2; turn]);
+            assert_eq!(windows.each_ref().map(Rc::weak_count), [0, 0]);
+        }
+    }
+
+    /// A window that was maximized knows so before it shows, and keeps the size
+    /// it is restored to.
+    #[test]
+    fn a_maximized_window_opens_as_one() {
+        let shown = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+            slint::platform::software_renderer::RepaintBufferType::NewBuffer,
+        );
+        slint::platform::set_platform(Box::new(crate::mail_window_tests::Headless(shown))).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place {
+            width: 900.0,
+            height: 700.0,
+            position: None,
+            maximized: true,
+        };
+        let saved = Saved {
+            reader: Some(place),
+            ..Saved::default()
+        };
+        write_file(&dir.path().join(FILE_NAME), &saved).unwrap();
+        install(dir.path(), runtime.handle());
+
+        let reader = crate::ReaderWindow::new().unwrap();
+        restore(Kind::Reader, &reader);
+        let window = reader.window();
+        assert!(window.is_maximized());
+
+        let mut followed = place;
+        followed.follow(&WindowState {
+            maximized: true,
+            ..WindowState::read(Kind::Reader, window)
+        });
+        assert_eq!(followed, place);
     }
 
     /// A maximized or full screen window keeps the size and position it is

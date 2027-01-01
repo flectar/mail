@@ -9,6 +9,7 @@
 
 use super::TitleBarAction;
 use crate::{AppWindow, WindowChrome};
+use flectar_mail_core::tasks::SpawnTask as _;
 use futures_util::StreamExt;
 use slint::ComponentHandle;
 use slint::winit_030::{WinitWindowAccessor, winit};
@@ -108,29 +109,48 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::default();
+    static STATE: RefCell<Box<State>> = RefCell::default();
 }
 
-pub(super) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
-    let weak = app.as_weak();
-    runtime.spawn(async move {
+/// The question about the title bar, which goes out before there is a window.
+pub(crate) struct Asked(tokio::sync::oneshot::Sender<slint::Weak<AppWindow>>);
+
+/// Ask the portal for the title bar's settings, so that they are known when the window is made.
+/// Slint makes no window before the portal has answered its own questions, which go out later.
+pub(crate) fn ask(runtime: &tokio::runtime::Handle) -> Asked {
+    let (asked, window) = tokio::sync::oneshot::channel();
+    runtime.spawn_task(async move {
         let Ok(Ok(settings)) =
             tokio::time::timeout(PORTAL_TIMEOUT, ashpd::desktop::settings::Settings::new()).await
         else {
             return;
         };
-        let mut preferences = Preferences::default();
-        for key in [BUTTON_LAYOUT, DOUBLE_CLICK, MIDDLE_CLICK, RIGHT_CLICK] {
-            if let Ok(Ok(value)) =
-                tokio::time::timeout(PORTAL_TIMEOUT, settings.read::<String>(WM_PREFERENCES, key))
-                    .await
-            {
-                preferences.set(key, value);
-            }
-        }
+        let read = async |key| {
+            tokio::time::timeout(PORTAL_TIMEOUT, settings.read::<String>(WM_PREFERENCES, key))
+                .await
+                .ok()?
+                .ok()
+        };
+        // The window can take a while, so listen for changes from here on.
+        let (changes, button_layout, double_click, middle_click, right_click) = tokio::join!(
+            tokio::time::timeout(PORTAL_TIMEOUT, settings.receive_setting_changed()),
+            read(BUTTON_LAYOUT),
+            read(DOUBLE_CLICK),
+            read(MIDDLE_CLICK),
+            read(RIGHT_CLICK),
+        );
+        let mut preferences = Preferences {
+            button_layout,
+            double_click,
+            middle_click,
+            right_click,
+        };
+        let Ok(weak) = window.await else {
+            return;
+        };
         publish(&weak, preferences.clone());
 
-        let Ok(mut changes) = settings.receive_setting_changed().await else {
+        let Ok(Ok(mut changes)) = changes else {
             return;
         };
         while let Some(setting) = changes.next().await {
@@ -145,6 +165,12 @@ pub(super) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
             }
         }
     });
+    Asked(asked)
+}
+
+/// Give the answers to the app's window.
+pub(super) fn register(app: &AppWindow, asked: Asked) {
+    let _ = asked.0.send(app.as_weak());
 }
 
 fn publish(weak: &slint::Weak<AppWindow>, preferences: Preferences) {
@@ -438,6 +464,13 @@ pub(super) fn show_x11_window_menu(window: &slint::Window) -> bool {
         eprintln!("could not open window menu: {error}");
     }
     true
+}
+
+/// See [`super::draw_at_once`].
+pub(super) fn draw_at_once(window: &slint::Window) {
+    if x11_window(window).is_some() {
+        window.with_winit_window(|window| window.request_redraw());
+    }
 }
 
 /// Wayland has no request to lower a window, so this is X11 only.

@@ -717,15 +717,8 @@ async fn a_folder_deleted_on_the_server_goes_away_and_the_account_stays_online()
     })
     .await;
     // After the first cycle: a retry of that one reads the folder list anyway.
-    wait_for(
-        "the first sync to finish",
-        Duration::from_secs(60),
-        || async {
-            let account = core.list_accounts().await.unwrap().remove(0);
-            (account.sync_state == "idle").then_some(())
-        },
-    )
-    .await;
+    // This check comes after it.
+    core.sync_accounts(Some(&[account.id])).await.unwrap();
 
     let mut s = server().await;
     imap::delete_folder(&mut s, "Doomed")

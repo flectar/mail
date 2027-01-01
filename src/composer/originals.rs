@@ -76,7 +76,7 @@ pub(super) async fn pictures_left_out(
     // A layout block and the quote hold theirs in their HTML.
     let kept_html = || {
         let blocks = document.layouts().map(|block| &*block.html);
-        blocks.chain(quote.map(|quote| quote.html.as_str()))
+        blocks.chain(quote.map(|quote| &*quote.html))
     };
     let drawn_in = |html: &str| take_pictures(html).1.addresses().count();
     let shown = document.images().count() + kept_html().map(drawn_in).sum::<usize>();

@@ -1,0 +1,182 @@
+diff --git a/crates/softbuffer/src/backend_dispatch.rs b/crates/softbuffer/src/backend_dispatch.rs
+index 3c05a104a..8b95d7f31 100644
+--- a/crates/softbuffer/src/backend_dispatch.rs
++++ b/crates/softbuffer/src/backend_dispatch.rs
+@@ -195,6 +195,16 @@ macro_rules! make_dispatch {
+                 }
+             }
+ 
++            #[inline]
++            fn pixels_and_last_frame(&mut self) -> (&mut [u32], Option<&[u32]>) {
++                match self {
++                    $(
++                        $(#[$attr])*
++                        Self::$name(inner) => inner.pixels_and_last_frame(),
++                    )*
++                }
++            }
++
+             fn age(&self) -> u8 {
+                 match self {
+                     $(
+diff --git a/crates/softbuffer/src/backend_interface.rs b/crates/softbuffer/src/backend_interface.rs
+index 14a76b4c7..127d542dc 100644
+--- a/crates/softbuffer/src/backend_interface.rs
++++ b/crates/softbuffer/src/backend_interface.rs
+@@ -43,6 +43,11 @@ pub(crate) trait BufferInterface {
+     fn height(&self) -> NonZeroU32;
+     fn pixels(&self) -> &[u32];
+     fn pixels_mut(&mut self) -> &mut [u32];
++    /// The pixels, and those of the last frame if they are in another buffer and this one holds
++    /// the frame before it.
++    fn pixels_and_last_frame(&mut self) -> (&mut [u32], Option<&[u32]>) {
++        (self.pixels_mut(), None)
++    }
+     fn age(&self) -> u8;
+     fn present_with_damage(self, damage: &[Rect]) -> Result<(), SoftBufferError>;
+     fn present(self) -> Result<(), SoftBufferError>;
+diff --git a/crates/softbuffer/src/backends/wayland/buffer.rs b/crates/softbuffer/src/backends/wayland/buffer.rs
+index 3c8ed765c..4951a60e2 100644
+--- a/crates/softbuffer/src/backends/wayland/buffer.rs
++++ b/crates/softbuffer/src/backends/wayland/buffer.rs
+@@ -188,8 +188,14 @@ impl WaylandBuffer {
+         self.width as usize * self.height as usize
+     }
+ 
+-    pub unsafe fn mapped_mut(&mut self) -> &mut [u32] {
+-        unsafe { slice::from_raw_parts_mut(self.map.as_mut_ptr() as *mut u32, self.len()) }
++    pub fn mapped(&self) -> &[u32] {
++        // SAFETY: the mapping is page aligned and at least as long as the picture.
++        unsafe { slice::from_raw_parts(self.map.as_ptr().cast(), self.len()) }
++    }
++
++    pub fn mapped_mut(&mut self) -> &mut [u32] {
++        // SAFETY: as above.
++        unsafe { slice::from_raw_parts_mut(self.map.as_mut_ptr().cast(), self.len()) }
+     }
+ }
+ 
+diff --git a/crates/softbuffer/src/backends/wayland/mod.rs b/crates/softbuffer/src/backends/wayland/mod.rs
+index c3b58ecf6..40a82675d 100644
+--- a/crates/softbuffer/src/backends/wayland/mod.rs
++++ b/crates/softbuffer/src/backends/wayland/mod.rs
+@@ -98,16 +98,6 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
+         self.surface.as_ref().unwrap()
+     }
+ 
+-    /// The buffer that the next frame is drawn into.
+-    fn next_buffer(&mut self) -> &mut WaylandBuffer {
+-        let (front, back) = self.buffers.as_mut().unwrap();
+-        if self.in_front {
+-            front
+-        } else {
+-            back
+-        }
+-    }
+-
+     fn present_with_damage(&mut self, damage: &[Rect]) -> Result<(), SoftBufferError> {
+         let _ = self
+             .display
+@@ -272,15 +262,10 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
+             ));
+         };
+ 
+-        let buffer = self.next_buffer();
+-        let (width, height, age) = (buffer.width, buffer.height, buffer.age);
++        let in_front = self.in_front;
+         Ok(BufferImpl {
+-            stack: util::BorrowStack::new(self, |surface| {
+-                Ok(unsafe { surface.next_buffer().mapped_mut() })
+-            })?,
+-            width,
+-            height,
+-            age,
++            stack: util::BorrowStack::new(self, |surface| Ok(surface.buffers.as_mut().unwrap()))?,
++            in_front,
+         })
+     }
+ 
+@@ -312,33 +297,55 @@ impl<D: ?Sized, W: ?Sized> Drop for WaylandImpl<D, W> {
+ 
+ #[derive(Debug)]
+ pub struct BufferImpl<'a, D: ?Sized, W> {
+-    stack: util::BorrowStack<'a, WaylandImpl<D, W>, [u32]>,
+-    width: i32,
+-    height: i32,
+-    age: u8,
++    /// The front and the back buffer.
++    stack: util::BorrowStack<'a, WaylandImpl<D, W>, (WaylandBuffer, WaylandBuffer)>,
++    /// Whether the frame is drawn into the front one.
++    in_front: bool,
++}
++
++impl<D: ?Sized, W> BufferImpl<'_, D, W> {
++    /// The buffer that the frame is drawn into.
++    fn buffer(&self) -> &WaylandBuffer {
++        let (front, back) = self.stack.member();
++        if self.in_front {
++            front
++        } else {
++            back
++        }
++    }
+ }
+ 
+ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> BufferInterface for BufferImpl<'_, D, W> {
+     fn width(&self) -> NonZeroU32 {
+-        NonZeroU32::new(self.width as u32).unwrap()
++        NonZeroU32::new(self.buffer().width as u32).unwrap()
+     }
+ 
+     fn height(&self) -> NonZeroU32 {
+-        NonZeroU32::new(self.height as usize as u32).unwrap()
++        NonZeroU32::new(self.buffer().height as u32).unwrap()
+     }
+ 
+     #[inline]
+     fn pixels(&self) -> &[u32] {
+-        self.stack.member()
++        self.buffer().mapped()
+     }
+ 
+     #[inline]
+     fn pixels_mut(&mut self) -> &mut [u32] {
+-        self.stack.member_mut()
++        let (front, back) = self.stack.member_mut();
++        if self.in_front { front } else { back }.mapped_mut()
++    }
++
++    fn pixels_and_last_frame(&mut self) -> (&mut [u32], Option<&[u32]>) {
++        if self.in_front {
++            return (self.pixels_mut(), None);
++        }
++        let (front, back) = self.stack.member_mut();
++        let last = back.age == 2 && front.has_last_frame(back.width, back.height);
++        (back.mapped_mut(), last.then(|| front.mapped()))
+     }
+ 
+     fn age(&self) -> u8 {
+-        self.age
++        self.buffer().age
+     }
+ 
+     fn present_with_damage(self, damage: &[Rect]) -> Result<(), SoftBufferError> {
+diff --git a/crates/softbuffer/src/lib.rs b/crates/softbuffer/src/lib.rs
+index 45f683ba2..974ea529a 100644
+--- a/crates/softbuffer/src/lib.rs
++++ b/crates/softbuffer/src/lib.rs
+@@ -261,6 +261,14 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> Buffer<'_, D, W> {
+         self.buffer_impl.age()
+     }
+ 
++    /// The pixels to draw into, and for reading those of the last frame presented, where another
++    /// buffer has them and this one holds the frame before it, so that its [`Self::age`] is `2`.
++    ///
++    /// Copying from them what the last frame changed is faster than drawing it again.
++    pub fn pixels_and_last_frame(&mut self) -> (&mut [u32], Option<&[u32]>) {
++        self.buffer_impl.pixels_and_last_frame()
++    }
++
+     /// Presents buffer to the window.
+     ///
+     /// # Platform dependent behavior

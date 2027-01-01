@@ -4,7 +4,7 @@
 use crate::error::{CoreError, Result};
 use crate::models::{Address, Importance, SenderVerification};
 use authentication::{AuthenticationResult, AuthenticationResults};
-use mail_parser::MimeHeaders;
+use mail_parser::{Encoding, MimeHeaders, PartType};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
@@ -1117,12 +1117,9 @@ fn lenient_qp_decode(input: &[u8]) -> Vec<u8> {
     };
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0;
-    while i < input.len() {
-        if input[i] != b'=' {
-            out.push(input[i]);
-            i += 1;
-            continue;
-        }
+    while let Some(plain) = memchr::memchr(b'=', &input[i..]) {
+        out.extend_from_slice(&input[i..i + plain]);
+        i += plain;
         // Soft break: '=' then optional spaces/tabs, then CRLF or LF.
         let mut j = i + 1;
         while j < input.len() && (input[j] == b' ' || input[j] == b'\t') {
@@ -1147,6 +1144,7 @@ fn lenient_qp_decode(input: &[u8]) -> Vec<u8> {
         out.push(b'=');
         i += 1;
     }
+    out.extend_from_slice(&input[i..]);
     out
 }
 
@@ -1239,6 +1237,16 @@ fn decode_base64_transfer(input: &[u8]) -> Option<Vec<u8>> {
         .decode(&compact)
         .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&compact))
         .ok()
+}
+
+/// Whether `input` has only what Base64 is written with. HTML has something
+/// else in its first letter.
+fn may_be_base64(input: &[u8]) -> bool {
+    input.iter().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(byte, b'+' | b'/' | b'=')
+            || byte.is_ascii_whitespace()
+    })
 }
 
 fn decoded_looks_like_html(decoded: &[u8]) -> bool {
@@ -1429,7 +1437,9 @@ impl TextSection<'_> {
             } else {
                 // Legacy callers may not yet pass BODYSTRUCTURE metadata. Infer only
                 // strong structured signatures; never guess for arbitrary plain text.
-                decode_base64_transfer(self.encoded_body)
+                (self.kind != TextSectionKind::Plain && may_be_base64(self.encoded_body))
+                    .then(|| decode_base64_transfer(self.encoded_body))
+                    .flatten()
                     .filter(|decoded| decoded_matches_kind(self.kind, decoded))
             };
         let fixed_header = || {
@@ -1479,7 +1489,7 @@ impl TextSection<'_> {
         })
         .ok_or_else(|| CoreError::Mime("unparseable MIME section".into()))?;
         Ok(SectionText {
-            encoding: text_encoding::section_encoding(&raw, &read.value, reading, self.country),
+            encoding: read.section.map(|section| section.of(&read.value)),
             content: read.value,
             repair_differs: read.repair_differs,
         })
@@ -1490,12 +1500,335 @@ impl TextSection<'_> {
 /// complete RFC 5322 message.
 pub fn decode_attachment_section(mime_header: &[u8], encoded_body: &[u8]) -> Result<Vec<u8>> {
     let raw = section_entity(mime_header, encoded_body);
-    let part = ReadPart::Section { country: None };
-    text_encoding::parsed(&raw, Reading::AsNamed, part, |msg| {
+    text_encoding::parsed(&raw, Reading::AsNamed, ReadPart::Whole, |msg| {
         msg.root_part().contents().to_vec()
     })
     .map(|read| read.value)
     .ok_or_else(|| CoreError::Mime("unparseable attachment MIME section".into()))
+}
+
+/// An attachment's MIME section that needs no more than its transfer encoding
+/// undone, so that it can be written out in pieces. The rest goes through
+/// [`decode_attachment_section`], which holds it in memory three times.
+pub(crate) struct PlainSection<'a> {
+    encoded_body: &'a [u8],
+    base64: bool,
+}
+
+impl<'a> PlainSection<'a> {
+    /// How much of the body is decoded at a time.
+    const PIECE: usize = 96 * 1024;
+
+    /// The section, if the parser takes one with this header for a file whose
+    /// bytes it leaves alone. It's asked with a body of four letters. None for
+    /// text, which it converts, for messages and multiparts, which it takes
+    /// apart, and for quoted-printable.
+    pub(crate) fn of(mime_header: &[u8], encoded_body: &'a [u8]) -> Option<Self> {
+        const LETTERS: &[u8] = b"AAAA";
+        if encoded_body.is_empty() {
+            return None;
+        }
+        let raw = section_entity(mime_header, LETTERS);
+        let base64 = text_encoding::parsed(&raw, Reading::AsNamed, ReadPart::Whole, |msg| {
+            let [part] = &msg.parts[..] else {
+                return None;
+            };
+            let (PartType::Binary(content) | PartType::InlineBinary(content)) = &part.body else {
+                return None;
+            };
+            // A header that ends early leaves some of itself to the body.
+            let starts = part.offset_body as usize + LETTERS.len() == msg.raw_message.len();
+            if !starts || part.is_encoding_problem {
+                return None;
+            }
+            match part.encoding {
+                Encoding::Base64 if content[..] == [0, 0, 0] => Some(true),
+                Encoding::None if content[..] == *LETTERS => Some(false),
+                _ => None,
+            }
+        })?
+        .value?;
+        Some(Self {
+            encoded_body,
+            base64,
+        })
+    }
+
+    /// Writes the content to `out`. False when it's broken in a way that only
+    /// [`decode_attachment_section`] handles. What was written is worth
+    /// nothing then.
+    pub(crate) fn write_to(&self, out: &mut impl std::io::Write) -> std::io::Result<bool> {
+        if !self.base64 {
+            out.write_all(self.encoded_body)?;
+            return Ok(true);
+        }
+        let mut left = self.encoded_body;
+        while !left.is_empty() {
+            let (piece, rest) = left.split_at(whole_groups(left, Self::PIECE));
+            // The decoder ends at this byte as if the content did.
+            if piece.contains(&u8::MAX) {
+                return Ok(false);
+            }
+            let Some(decoded) = mail_parser::decoders::base64::base64_decode(piece) else {
+                return Ok(false);
+            };
+            out.write_all(&decoded)?;
+            left = rest;
+        }
+        Ok(true)
+    }
+}
+
+/// Where to cut base64 after `least` bytes or a few more, so that both sides
+/// decode by themselves: behind a whole group of four letters, or behind the
+/// padding that ends one. All of it when no such place follows.
+fn whole_groups(encoded: &[u8], least: usize) -> usize {
+    let mut letters = 0_u8;
+    for (at, byte) in encoded.iter().enumerate() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => letters = (letters + 1) % 4,
+            b'=' => letters = 0,
+            _ => {}
+        }
+        if letters == 0 && at + 1 >= least {
+            return at + 1;
+        }
+    }
+    encoded.len()
+}
+
+#[cfg(test)]
+mod plain_section_tests {
+    use super::*;
+    use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+
+    /// What [`PlainSection`] writes, or None when it leaves the section to
+    /// the parser.
+    fn in_pieces(header: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        PlainSection::of(header, body)?
+            .write_to(&mut out)
+            .unwrap()
+            .then_some(out)
+    }
+
+    fn header(rng: &mut StdRng) -> Vec<u8> {
+        let types: [&[u8]; 14] = [
+            b"application/pdf; name=\"a.pdf\"",
+            b"application/pdf",
+            b"image/jpeg;\r\n\tname=\"a b.jpg\"",
+            b"image/png; name=\"open",
+            b"application/octet-stream; name=\"\xe4\xf6\xfc.bin\"",
+            b"APPLICATION/ZIP",
+            b"application",
+            b"",
+            b"text/plain; charset=iso-8859-1",
+            b"text/html",
+            b"text/csv; name=a.csv",
+            b"message/rfc822",
+            b"multipart/mixed; boundary=AAAA",
+            b"multipart/mixed",
+        ];
+        let encodings: [&[u8]; 10] = [
+            b"base64",
+            b"BASE64",
+            b" base64 ",
+            b"base64 (as it is)",
+            b"7bit",
+            b"8bit",
+            b"binary",
+            b"quoted-printable",
+            b"x-unknown",
+            b"",
+        ];
+        let line: &[u8] = if rng.random_bool(0.8) { b"\r\n" } else { b"\n" };
+        let mut fields = Vec::new();
+        if rng.random_bool(0.95) {
+            // Files more often than the rest.
+            let few = if rng.random_bool(0.7) { 6 } else { types.len() };
+            let value = types[..few].choose(rng).unwrap();
+            fields.push([&b"Content-Type: "[..], *value].concat());
+        }
+        if rng.random_bool(0.95) {
+            let few = if rng.random_bool(0.7) {
+                2
+            } else {
+                encodings.len()
+            };
+            let value = encodings[..few].choose(rng).unwrap();
+            fields.push([&b"Content-Transfer-Encoding: "[..], *value].concat());
+        }
+        let others: [&[u8]; 6] = [
+            b"Content-Disposition: attachment; filename=\"a.pdf\"",
+            b"Content-Disposition: inline",
+            b"Content-ID: <a@b>",
+            b"Content-Description: =?utf-8?B?w6Q=?=",
+            b"a line that is no field",
+            b"",
+        ];
+        for other in others {
+            if rng.random_bool(0.15) {
+                let at = rng.random_range(0..=fields.len());
+                fields.insert(at, other.to_vec());
+            }
+        }
+        let mut header = fields.join(line);
+        for _ in 0..rng.random_range(0..3) {
+            header.extend_from_slice(line);
+        }
+        header
+    }
+
+    /// Letters in lines, and sometimes with what doesn't belong there.
+    fn body(rng: &mut StdRng) -> Vec<u8> {
+        const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        // Long enough for several pieces now and then.
+        let most = *[8, 200, 200, 5_000, 5_000, 5_000, 5_000, 300_000]
+            .choose(rng)
+            .unwrap();
+        let length = rng.random_range(0..most);
+        let width = *[4, 60, 75, 76, 1_000_000].choose(rng).unwrap();
+        let line: &[u8] = if rng.random_bool(0.8) { b"\r\n" } else { b"\n" };
+        // Over and over, as picking each one takes long.
+        let letters: Vec<u8> = (0..997).map(|_| *LETTERS.choose(rng).unwrap()).collect();
+        let mut body = Vec::with_capacity(length + length / 2);
+        for at in 0..length {
+            if at > 0 && at % width == 0 {
+                body.extend_from_slice(line);
+            }
+            body.push(letters[at % letters.len()]);
+        }
+        let odd: &[&[u8]] = &[
+            b"=",
+            b"==",
+            b"===",
+            b" ",
+            b"\t",
+            b"\r",
+            b"\n",
+            b"\r\n\r\n",
+            b"          ",
+        ];
+        let foreign: &[&[u8]] = &[
+            b"-",
+            b"--",
+            b"_",
+            b"*",
+            b"\0",
+            b"\xff",
+            b"\xe4",
+            b"\x0b",
+            b"--AAAA",
+            b"--AAAA--",
+        ];
+        for (chance, what) in [(0.5, odd), (0.25, foreign)] {
+            if rng.random_bool(chance) {
+                for _ in 0..rng.random_range(1..12) {
+                    let at = rng.random_range(0..=body.len());
+                    let inserted = what.choose(rng).unwrap().iter().copied();
+                    drop(body.splice(at..at, inserted));
+                }
+            }
+        }
+        let ends: [&[u8]; 6] = [b"", b"=", b"==", b"\r\n", b"==\r\n", b"=\r\n\r\n"];
+        body.extend_from_slice(ends.choose(rng).unwrap());
+        body
+    }
+
+    /// Whatever comes, a section written in pieces is the parser's, byte for
+    /// byte.
+    #[test]
+    fn pieces_hold_what_the_parser_reads() {
+        let mut rng = StdRng::seed_from_u64(20_261_227);
+        let (mut base64, mut as_it_is, mut left) = (0, 0, 0);
+        for round in 0..3_000 {
+            let (header, body) = (header(&mut rng), body(&mut rng));
+            let Some(pieces) = in_pieces(&header, &body) else {
+                left += 1;
+                continue;
+            };
+            if pieces == body {
+                as_it_is += 1;
+            } else {
+                base64 += 1;
+            }
+            let parsed = decode_attachment_section(&header, &body).unwrap();
+            assert!(
+                pieces == parsed,
+                "round {round}: {} and {} bytes of {} with {:?}",
+                pieces.len(),
+                parsed.len(),
+                body.len(),
+                String::from_utf8_lossy(&header),
+            );
+        }
+        // Each way is taken often enough to say something.
+        assert!(
+            base64 > 500 && as_it_is > 100 && left > 500,
+            "{base64} {as_it_is} {left}"
+        );
+    }
+
+    /// Every place a piece can end at, by moving the cut through a short
+    /// text with everything the decoder skips or ends a group at.
+    #[test]
+    fn a_cut_changes_nothing() {
+        for text in [
+            &b"QUJD\r\nREVG R0hJ\tSktM"[..],
+            b"QQ==QUI=QUJD=Q=QU==\r\nQUJ",
+            b"=QUJDR\r\n\r\nEVG",
+            b"Q U J D R E V G",
+        ] {
+            let whole = mail_parser::decoders::base64::base64_decode(text).unwrap();
+            for least in 1..=text.len() + 1 {
+                let mut pieces = Vec::new();
+                let mut left = text;
+                while !left.is_empty() {
+                    let (piece, rest) = left.split_at(whole_groups(left, least));
+                    pieces.extend(mail_parser::decoders::base64::base64_decode(piece).unwrap());
+                    left = rest;
+                }
+                assert_eq!(
+                    pieces,
+                    whole,
+                    "{least} of {:?}",
+                    String::from_utf8_lossy(text)
+                );
+            }
+        }
+    }
+
+    /// The usual files take the direct way, and what the parser changes or
+    /// repairs doesn't.
+    #[test]
+    fn only_files_that_need_nothing_else_are_written_in_pieces() {
+        let of = |kind: &str, encoding: &str, body: &[u8]| {
+            let header =
+                format!("Content-Type: {kind}\r\nContent-Transfer-Encoding: {encoding}\r\n\r\n");
+            in_pieces(header.as_bytes(), body)
+        };
+        let pdf = "application/pdf";
+        assert_eq!(of(pdf, "base64", b"cGxh\r\nbg==\r\n").unwrap(), b"plan");
+        assert_eq!(of("image/jpeg", "BASE64", b"cGxhbg").unwrap(), b"pla");
+        for encoding in ["7bit", "8bit", "binary"] {
+            assert_eq!(of(pdf, encoding, b"pl\xffn\r\n").unwrap(), b"pl\xffn\r\n");
+        }
+        for (kind, encoding, body) in [
+            (pdf, "quoted-printable", &b"pl=61n"[..]),
+            (pdf, "base64", &b""[..]),
+            (pdf, "base64", &b"cGxh*bg=="[..]),
+            (pdf, "base64", &b"cGxh\xffbg=="[..]),
+            ("text/plain", "base64", &b"cGxhbg=="[..]),
+            ("message/rfc822", "7bit", &b"Subject: plan\r\n\r\nplan"[..]),
+            (
+                "multipart/mixed; boundary=a",
+                "7bit",
+                &b"--a\r\n\r\nplan\r\n--a--"[..],
+            ),
+        ] {
+            assert_eq!(of(kind, encoding, body), None, "{kind} {encoding}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2620,7 +2953,7 @@ fn find_html_tag(html: &str, tag: &str, from: usize, closing: bool) -> Option<us
     let bytes = html.as_bytes();
     let name_offset = if closing { 2 } else { 1 };
     let mut cursor = from;
-    while let Some(relative) = bytes.get(cursor..)?.iter().position(|&byte| byte == b'<') {
+    while let Some(relative) = memchr::memchr(b'<', bytes.get(cursor..)?) {
         let start = cursor + relative;
         let name_start = start + name_offset;
         let name_end = name_start.checked_add(tag.len())?;
@@ -2849,18 +3182,6 @@ pub fn body_text<'a>(
         .or_else(|| html.map(|html| std::borrow::Cow::Owned(html_to_text(html))))
 }
 
-/// A `cid:` reference to an inline image in a body: an image's `src` or a
-/// `background` attribute (the attribute's name in group 1, the Content-ID
-/// in group 2 or 3), or a CSS `url()` (the Content-ID in groups 4 to 7), as
-/// in a style sheet or a `style` attribute, where serialized HTML writes a
-/// double quote as `&quot;`.
-static CID_REFERENCE: Lazy<regex::Regex> = Lazy::new(|| {
-    regex::Regex::new(
-        r#"(?i)(src|background)\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)')|url\(\s*(?:"cid:([^"]+)"|'cid:([^']+)'|&quot;cid:([^&]+)&quot;|cid:([^)\s"']+))"#,
-    )
-    .unwrap()
-});
-
 /// A `cid:` reference in a body: its Content-ID, and the range of the body
 /// that the image's URL replaces, with the text written before and after
 /// the URL. An attribute's whole value is replaced, quotes included.
@@ -2873,29 +3194,91 @@ struct CidReference<'h> {
     source: bool,
 }
 
+/// The `cid:` references to inline images in a body, from first to last: an
+/// image's `src` or a `background` attribute, or a CSS `url()`, as in a style
+/// sheet or a `style` attribute, where serialized HTML writes a double quote as
+/// `&quot;`. Each is found by its `cid:`, with what stands around it.
+///
+/// By hand, as a pattern keeps its tables, and a cache for each thread that used
+/// it, until the app ends.
 fn cid_references(html: &str) -> impl Iterator<Item = CidReference<'_>> {
-    CID_REFERENCE.captures_iter(html).filter_map(|caps| {
-        if let Some(name) = caps.get(1) {
-            let id = caps.get(2).or_else(|| caps.get(3))?;
-            let source = name.as_str().eq_ignore_ascii_case("src");
-            Some(CidReference {
-                id: id.as_str(),
-                range: caps.get(0)?.range(),
-                before: if source { "src=\"" } else { "background=\"" },
-                after: "\"",
-                source,
-            })
-        } else {
-            let id = (4..=7).find_map(|group| caps.get(group))?;
-            Some(CidReference {
-                id: id.as_str(),
-                range: id.start() - "cid:".len()..id.end(),
-                before: "",
-                after: "",
-                source: false,
-            })
+    // From where the next reference may start, and where to look for its `cid:`.
+    let (mut from, mut at) = (0, 0);
+    std::iter::from_fn(move || {
+        while let Some(colon) = html[at..].find(':').map(|colon| at + colon) {
+            at = colon + 1;
+            if !ends_with_word(&html[from..colon], "cid") {
+                continue;
+            }
+            if let Some((reference, end)) = cid_reference(html, from, colon - "cid".len()) {
+                (from, at) = (end, end);
+                return Some(reference);
+            }
         }
+        None
     })
+}
+
+/// The reference with its `cid:` at `cid`, if it starts at `from` or later, and
+/// where it ends.
+fn cid_reference(html: &str, from: usize, cid: usize) -> Option<(CidReference<'_>, usize)> {
+    let start = cid + "cid:".len();
+    let (before, rest) = (&html[from..cid], &html[start..]);
+    let in_url = |before: &str| ends_with_word(before.trim_end(), "url(");
+    let in_css = |length: usize, close: usize| {
+        let reference = CidReference {
+            id: &rest[..length],
+            range: cid..start + length,
+            before: "",
+            after: "",
+            source: false,
+        };
+        (length > 0).then_some((reference, start + length + close))
+    };
+    if let Some(quote) = before
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '"' | '\''))
+    {
+        let length = rest.find(quote)?;
+        let before = &before[..before.len() - 1];
+        let Some(name) = before.trim_end().strip_suffix('=').map(str::trim_end) else {
+            return in_css(length, 1).filter(|_| in_url(before));
+        };
+        let source = ends_with_word(name, "src");
+        if length == 0 || !(source || ends_with_word(name, "background")) {
+            return None;
+        }
+        let word = if source { "src" } else { "background" };
+        let end = start + length + 1;
+        let reference = CidReference {
+            id: &rest[..length],
+            range: from + name.len() - word.len()..end,
+            before: if source { "src=\"" } else { "background=\"" },
+            after: "\"",
+            source,
+        };
+        Some((reference, end))
+    } else if ends_with_word(before, "&quot;") {
+        let length = rest.find('&')?;
+        let closes = rest.as_bytes()[length..]
+            .get(.."&quot;".len())
+            .is_some_and(|close| close.eq_ignore_ascii_case(b"&quot;"));
+        in_css(length, "&quot;".len())
+            .filter(|_| closes && in_url(&before[..before.len() - "&quot;".len()]))
+    } else if in_url(before) {
+        let ends = |c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'');
+        in_css(rest.find(ends).unwrap_or(rest.len()), 0)
+    } else {
+        None
+    }
+}
+
+/// Whether `text` ends with `word`, which is ASCII, in upper or lower case.
+fn ends_with_word(text: &str, word: &str) -> bool {
+    text.len()
+        .checked_sub(word.len())
+        .is_some_and(|start| text.as_bytes()[start..].eq_ignore_ascii_case(word.as_bytes()))
 }
 
 /// The attribute that names the attachment an image shows, which the reader
@@ -3056,6 +3439,27 @@ pub fn name_cid_images_over_limits(
         |rewritten, _| rewritten.push_str("cid:"),
         |attachment| Some(*attachment),
     )
+}
+
+/// Writes for each image of `addresses`, keyed by [`normalize_cid`], its address
+/// into the HTML, as [`rewrite_cid_src_with_images`] writes the image itself.
+pub(crate) fn rewrite_cid_src_with_addresses(
+    html: &str,
+    addresses: &std::collections::HashMap<String, (String, i64)>,
+    mark: bool,
+) -> (String, std::collections::HashSet<i64>) {
+    let mut shown = std::collections::HashSet::new();
+    let html = rewrite_cid_references(
+        html,
+        |id| addresses.get(id),
+        |(address, _)| address.len(),
+        |rewritten, (address, attachment_id)| {
+            shown.insert(*attachment_id);
+            rewritten.push_str(address);
+        },
+        |(_, attachment_id)| mark.then_some(*attachment_id),
+    );
+    (html, shown)
 }
 
 /// Write cached CID image bytes directly into the final HTML. This avoids a
@@ -3382,9 +3786,21 @@ mod cid_tests {
     }
 }
 
-/// `d=` tag of a DKIM-Signature header (the signing domain).
-static DKIM_DOMAIN: Lazy<regex::Regex> =
-    Lazy::new(|| regex::Regex::new(r"(?i)\bd\s*=\s*([A-Za-z0-9._-]+)").unwrap());
+/// The signing domain of a DKIM-Signature header, its `d=` tag. By hand, like
+/// [`cid_references`].
+fn signing_domain(signature: &str) -> Option<&str> {
+    signature.match_indices('=').find_map(|(at, _)| {
+        let before = signature[..at].trim_end().strip_suffix(['d', 'D'])?;
+        // The end of a longer name.
+        if before.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let value = signature[at + 1..].trim_start();
+        let other = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        let domain = &value[..value.find(other).unwrap_or(value.len())];
+        (!domain.is_empty()).then_some(domain)
+    })
+}
 
 /// Domain part of an email, or the input itself when it's already a bare domain.
 fn domain_of(addr_or_domain: &str) -> &str {
@@ -3428,8 +3844,7 @@ fn resolve_via(msg: &mail_parser::Message, from: Option<&Address>) -> Option<Str
     let dkim_domain = msg
         .header("DKIM-Signature")
         .and_then(|h| h.as_text())
-        .and_then(|s| DKIM_DOMAIN.captures(s))
-        .and_then(|captures| captures.get(1).map(|domain| domain.as_str()));
+        .and_then(signing_domain);
 
     [sender_email, return_path, dkim_domain]
         .into_iter()
@@ -3439,6 +3854,97 @@ fn resolve_via(msg: &mail_parser::Message, from: Option<&Address>) -> Option<Str
             None => true,
         })
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod search_by_hand_tests {
+    use super::{cid_references, signing_domain};
+
+    /// Texts put together at random from `pieces`, with a `|` between them, but
+    /// the same in each run.
+    fn texts(pieces: &str) -> impl Iterator<Item = String> {
+        let pieces: Vec<_> = pieces.split('|').collect();
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as usize % below
+        };
+        (0..20_000).map(move |_| {
+            (0..1 + random(24))
+                .map(|_| pieces[random(pieces.len())])
+                .collect()
+        })
+    }
+
+    #[test]
+    fn references_are_those_of_the_pattern() {
+        // Names and `cid:` in ASCII alone, as HTML and CSS have them.
+        let pattern = regex::Regex::new(
+            r#"(?x) ((?i-u:src|background)) \s*=\s* (?: "(?i-u:cid):([^"]+)" | '(?i-u:cid):([^']+)' )
+            | (?i-u:url)\(\s* (?: "(?i-u:cid):([^"]+)" | '(?i-u:cid):([^']+)'
+                | (?i-u:&quot;cid):([^&]+)(?i-u:&quot;) | (?i-u:cid):([^)\s"']+) )"#,
+        )
+        .unwrap();
+        let mut found = 0;
+        for html in texts(concat!(
+            "src|SRC|background|\u{17f}rc|=|=| |\n|\u{a0}|\"|\"|'|'|cid:|cid:|CID:|cid|:|",
+            "a@b|\u{e9}|&quot;|&QUOT;|&|)|url(|Url(|>|src=\"cid:|url(cid:|url( 'cid:|",
+            "url(&quot;cid:|background = 'cid:"
+        )) {
+            let by_hand: Vec<_> = cid_references(&html)
+                .map(|r| (r.id, r.range, r.before, r.after, r.source))
+                .collect();
+            let by_pattern: Vec<_> = pattern
+                .captures_iter(&html)
+                .map(|caps| {
+                    let id = (2..=7).find_map(|group| caps.get(group)).unwrap();
+                    match caps.get(1).map(|name| name.as_str().to_ascii_lowercase()) {
+                        Some(name) if name == "src" => (
+                            id.as_str(),
+                            caps.get(0).unwrap().range(),
+                            "src=\"",
+                            "\"",
+                            true,
+                        ),
+                        Some(_) => (
+                            id.as_str(),
+                            caps.get(0).unwrap().range(),
+                            "background=\"",
+                            "\"",
+                            false,
+                        ),
+                        None => (id.as_str(), id.start() - 4..id.end(), "", "", false),
+                    }
+                })
+                .collect();
+            assert_eq!(by_hand, by_pattern, "{html:?}");
+            found += by_hand.len();
+        }
+        assert!(found > 5_000, "{found}");
+    }
+
+    #[test]
+    fn the_signing_domain_is_that_of_the_pattern() {
+        let pattern = regex::Regex::new(r"\b[dD]\s*=\s*((?-u:[A-Za-z0-9._-])+)").unwrap();
+        let mut found = 0;
+        for signature in texts(concat!(
+            "d|d|D|=|=| |\t|\u{3000}|;|; d=|b|bh=|_|\u{e9}|\u{44f}|7|example.com|-|.|",
+            "\u{17f}|\u{212a}|\"|+/"
+        )) {
+            let by_hand = signing_domain(&signature);
+            let by_pattern = pattern
+                .captures(&signature)
+                .map(|caps| caps.get(1).unwrap().as_str());
+            assert_eq!(by_hand, by_pattern, "{signature:?}");
+            found += usize::from(by_hand.is_some());
+        }
+        assert!(found > 2_000, "{found}");
+        let signature = "v=1; a=rsa-sha256; c=relaxed/relaxed;\r\n\td=news.example.com; s=s1; \
+            h=from:to; bh=q1d=; b=AbCd=";
+        assert_eq!(signing_domain(signature), Some("news.example.com"));
+    }
 }
 
 #[cfg(test)]
@@ -9365,5 +9871,191 @@ mod tests {
         let (rewritten, images) = extract_data_uri_images(html, "example.com");
         assert!(images.is_empty());
         assert_eq!(rewritten, html);
+    }
+
+    /// The decoder as it was, a byte at a time.
+    fn qp_decode_by_bytes(input: &[u8]) -> Vec<u8> {
+        let hex = |b: u8| -> Option<u8> {
+            match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                _ => None,
+            }
+        };
+        let mut out = Vec::with_capacity(input.len());
+        let mut i = 0;
+        while i < input.len() {
+            if input[i] != b'=' {
+                out.push(input[i]);
+                i += 1;
+                continue;
+            }
+            // Soft break: '=' then optional spaces/tabs, then CRLF or LF.
+            let mut j = i + 1;
+            while j < input.len() && (input[j] == b' ' || input[j] == b'\t') {
+                j += 1;
+            }
+            if input.get(j) == Some(&b'\r') && input.get(j + 1) == Some(&b'\n') {
+                i = j + 2;
+                continue;
+            }
+            if input.get(j) == Some(&b'\n') {
+                i = j + 1;
+                continue;
+            }
+            if let (Some(high), Some(low)) = (
+                input.get(i + 1).copied().and_then(hex),
+                input.get(i + 2).copied().and_then(hex),
+            ) {
+                out.push(high * 16 + low);
+                i += 3;
+                continue;
+            }
+            out.push(b'=');
+            i += 1;
+        }
+        out
+    }
+
+    /// The search as it was, a byte at a time.
+    fn find_html_tag_by_bytes(html: &str, tag: &str, from: usize, closing: bool) -> Option<usize> {
+        let bytes = html.as_bytes();
+        let name_offset = if closing { 2 } else { 1 };
+        let mut cursor = from;
+        while let Some(relative) = bytes.get(cursor..)?.iter().position(|&byte| byte == b'<') {
+            let start = cursor + relative;
+            let name_start = start + name_offset;
+            let name_end = name_start.checked_add(tag.len())?;
+            let closing_matches = !closing || bytes.get(start + 1) == Some(&b'/');
+            if closing_matches
+                && bytes
+                    .get(name_start..name_end)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(tag.as_bytes()))
+                && bytes
+                    .get(name_end)
+                    .is_none_or(|byte| *byte == b'>' || *byte == b'/' || byte.is_ascii_whitespace())
+            {
+                return Some(start);
+            }
+            cursor = start + 1;
+        }
+        None
+    }
+
+    /// `count` of `pieces` in an order that is the same in every run.
+    fn made_up(pieces: &[&str], count: usize, state: &mut u64) -> String {
+        (0..count)
+            .map(|_| {
+                *state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                pieces[(*state >> 33) as usize % pieces.len()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn quoted_printable_decodes_as_it_did_byte_by_byte() {
+        let same = |input: &[u8]| {
+            assert_eq!(
+                lenient_qp_decode(input),
+                qp_decode_by_bytes(input),
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+        };
+        let long = "a long line ".repeat(5_000);
+        for input in [
+            "",
+            "=",
+            "==",
+            "a=",
+            "a=4",
+            "a=4g",
+            "=C3=a9",
+            "a= \t\r\nb",
+            "a= \t\nb",
+            "a= \t",
+            "a=\rb",
+            "a=\r",
+            "no escapes at all\r\n",
+            &long,
+            &format!("{long}={long}=\r\n="),
+        ] {
+            same(input.as_bytes());
+        }
+        assert_eq!(lenient_qp_decode(b"a=3Db= \r\nc=zz="), b"a=bc=zz=");
+        let pieces = [
+            "=", "=", "=", " ", "\t", "\r", "\n", "\r\n", "3", "D", "e", "g", "text", "=C3=A9", "é",
+        ];
+        let mut state = 188;
+        for round in 0..5_000 {
+            same(made_up(&pieces, round % 40, &mut state).as_bytes());
+        }
+        for _ in 0..500 {
+            let bytes: Vec<u8> = (0..200)
+                .map(|_| match rand::random::<u8>() {
+                    0..=80 => b'=',
+                    byte => byte,
+                })
+                .collect();
+            same(&bytes);
+        }
+    }
+
+    #[test]
+    fn html_tags_are_found_where_they_were_byte_by_byte() {
+        let same = |html: &str| {
+            for tag in ["html", "body", "div"] {
+                for closing in [false, true] {
+                    for from in [0, 1, html.len() / 2, html.len(), html.len() + 1] {
+                        assert_eq!(
+                            find_html_tag(html, tag, from, closing),
+                            find_html_tag_by_bytes(html, tag, from, closing),
+                            "{tag} {closing} {from} {html:?}"
+                        );
+                    }
+                }
+            }
+        };
+        for html in [
+            "",
+            "<",
+            "</",
+            "<body",
+            "</body",
+            "<body>",
+            "text</body>",
+            "no tags",
+        ] {
+            same(html);
+        }
+        let first = "<body title='<body>'><script>'</body>'</script></body>";
+        assert_eq!(find_html_tag(first, "body", 1, true), Some(30));
+        let pieces = [
+            "<",
+            "</",
+            ">",
+            "/",
+            " ",
+            "body",
+            "BODY",
+            "html",
+            "div",
+            "bodyguard",
+            "<body>",
+            "</body>",
+            "</BoDy >",
+            "<div title='<body>'>",
+            "<!-- </body> -->",
+            "é",
+            "text ",
+            "<script>'</html>'</script>",
+        ];
+        let mut state = 188;
+        for round in 0..3_000 {
+            same(&made_up(&pieces, round % 30, &mut state));
+        }
     }
 }

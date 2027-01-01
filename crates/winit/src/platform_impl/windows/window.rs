@@ -683,6 +683,19 @@ impl Window {
     }
 
     #[inline]
+    pub fn show_maximized(&self) {
+        let window = self.window;
+        let window_state = Arc::clone(&self.window_state);
+
+        self.thread_executor.execute_in_thread(move || {
+            let _ = &window;
+            WindowState::set_window_flags(window_state.lock().unwrap(), window, |f| {
+                f.insert(WindowFlags::VISIBLE | WindowFlags::MAXIMIZED)
+            });
+        });
+    }
+
+    #[inline]
     pub fn is_maximized(&self) -> bool {
         let window_state = self.window_state_lock();
         window_state.window_flags.contains(WindowFlags::MAXIMIZED)

@@ -406,6 +406,19 @@ impl<'a> SceneTexture<'a> {
         }
     }
 
+    /// Whether every pixel it's drawn in takes the color of the texture alone.
+    pub fn is_opaque(&self) -> bool {
+        let opaque_format = match self.format {
+            TexturePixelFormat::Rgb => true,
+            #[cfg(feature = "image-pixel-format-rgb565")]
+            TexturePixelFormat::Rgb565 => true,
+            #[cfg(feature = "image-pixel-format-gray8")]
+            TexturePixelFormat::Gray8 => true,
+            _ => false,
+        };
+        opaque_format && self.extra.alpha == u8::MAX && self.extra.colorize.alpha() == 0
+    }
+
     pub fn from_target_texture(
         texture: &'a super::target_pixel_buffer::DrawTextureArgs,
         clip: &PhysicalRect,
@@ -672,7 +685,7 @@ pub fn compute_range_in_buffer(
 }
 
 /// The outline of a rounded rectangle relative to the rectangle a command draws in.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct RoundedShape {
     pub radius: PhysicalBorderRadius,
     /// The clips is the amount of pixels of the rounded rectangle that is clipped away.
@@ -685,7 +698,7 @@ pub struct RoundedShape {
 }
 
 /// A rounded shape that clips a command.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ShapeClip {
     pub shape: RoundedShape,
     /// The width of an opaque border drawn over the command, or 0.
@@ -730,6 +743,55 @@ pub struct RoundedRectangle {
     pub inner_color: PremultipliedRgbaColor,
 }
 
+/// From where to where on a line a color goes.
+pub type Column = (i16, i16, PremultipliedRgbaColor);
+
+impl RoundedRectangle {
+    /// The lines between the corners of an opaque rectangle drawn in `geometry`, and what each of
+    /// them is made of from left to right: the border, the middle and the border again.
+    /// `None` if it isn't opaque or has no such lines.
+    pub fn opaque_middle(
+        &self,
+        geometry: &PhysicalRect,
+    ) -> Option<(core::ops::Range<i16>, [Column; 3])> {
+        let border = self.width.get() as i32;
+        let is_opaque = self.inner_color.alpha == u8::MAX
+            && (border == 0 || self.border_color.alpha == u8::MAX);
+        if !is_opaque {
+            return None;
+        }
+        // The clips can be as far away as an `i16` reaches.
+        let RoundedShape { radius, left_clip, right_clip, top_clip, bottom_clip } = &self.shape;
+        let shape = euclid::Box2D::<i32, PhysicalPx>::new(
+            euclid::point2(
+                geometry.min_x() as i32 - left_clip.get() as i32,
+                geometry.min_y() as i32 - top_clip.get() as i32,
+            ),
+            euclid::point2(
+                geometry.max_x() as i32 + right_clip.get() as i32,
+                geometry.max_y() as i32 + bottom_clip.get() as i32,
+            ),
+        );
+        let top = shape.min.y + border.max(radius.top_left.max(radius.top_right) as i32);
+        let bottom = shape.max.y - border.max(radius.bottom_left.max(radius.bottom_right) as i32);
+        let within = |value: i32, min: i16, max: i16| value.clamp(min as i32, max as i32) as i16;
+        let line = |y| within(y, geometry.min_y(), geometry.max_y());
+        let column = |x| within(x, geometry.min_x(), geometry.max_x());
+        let (from, to) = (shape.min.x + border, shape.max.x - border);
+        if line(top) >= line(bottom) || from > to {
+            return None;
+        }
+        Some((
+            line(top)..line(bottom),
+            [
+                (column(shape.min.x), column(from), self.border_color),
+                (column(from), column(to), self.inner_color),
+                (column(to), column(shape.max.x), self.border_color),
+            ],
+        ))
+    }
+}
+
 pub enum AnyGradientCommand {
     Linear(LinearGradientCommand),
     Radial(RadialGradientCommand),
@@ -739,7 +801,7 @@ pub enum AnyGradientCommand {
 /// A linear gradient, as the gradient position at each pixel center.
 ///
 /// Positions are along the gradient line: 0 at its start, 1 at its end.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LinearGradientCommand {
     pub stops: i_slint_core::SharedVector<LinearGradientStop>,
     /// The position at the center of the rect's top-left pixel.
@@ -748,6 +810,18 @@ pub struct LinearGradientCommand {
     pub dx: LinearGradientPosition,
     /// The position's change per line down.
     pub dy: LinearGradientPosition,
+}
+
+impl LinearGradientCommand {
+    pub fn is_same(&self, other: &Self) -> bool {
+        // The rest of a stop comes from the stops' colors and positions, and from `dx`.
+        let is_same_stop = |(a, b): (&LinearGradientStop, &LinearGradientStop)| {
+            a.position == b.position && bytemuck::bytes_of(&a.color) == bytemuck::bytes_of(&b.color)
+        };
+        (self.position, self.dx, self.dy) == (other.position, other.dx, other.dy)
+            && self.stops.len() == other.stops.len()
+            && self.stops.iter().zip(other.stops.iter()).all(is_same_stop)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

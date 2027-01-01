@@ -42,6 +42,7 @@ public final class FlectarActivity extends NativeActivity {
 
     private static native void nativeSuspendPdfPreview();
     private static native void nativeTrimMemory(int level, int sdk);
+    private static native void nativeStarted();
     private static native void nativeResumed();
     private static native void nativePaused();
     private static native void nativeNotificationOpened(String request);
@@ -135,6 +136,8 @@ public final class FlectarActivity extends NativeActivity {
 
     @Override
     protected void onStart() {
+        // First, so that the window is whole again before it gets a surface.
+        nativeStarted();
         super.onStart();
         LauncherIconChoice.inFront();
     }

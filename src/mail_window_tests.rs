@@ -139,7 +139,7 @@ fn a_refresh_leaves_the_label_picker_the_labels_it_found() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -217,7 +217,7 @@ fn new_mail_opens_a_long_oldest_first_list_where_it_is() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -309,12 +309,11 @@ fn much_new_mail_keeps_the_open_conversation() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
     state.scope = inbox;
-    app.set_emails(ModelRc::from(state.email_rows.clone()));
     app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
     let state = Rc::new(RefCell::new(state));
     mail_work::register(&app, &state, runtime.handle());
@@ -524,7 +523,7 @@ fn a_conversation_before_a_list_opened_further_down_returns_to_its_place() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -650,12 +649,11 @@ fn new_mail_leaves_a_list_at_its_top_as_long_as_it_was_scrolled() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
     state.scope = inbox;
-    app.set_emails(ModelRc::from(state.email_rows.clone()));
     app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
     let state = Rc::new(RefCell::new(state));
     mail_work::register(&app, &state, runtime.handle());
@@ -791,6 +789,8 @@ struct Mailbox {
     runtime: tokio::runtime::Runtime,
     /// The messages the reader asked the mail store for.
     asked: Rc<RefCell<Vec<i32>>>,
+    /// What came back to the window's thread, until [`Mailbox::events_until`].
+    events: mpsc::Receiver<Event>,
     _dir: tempfile::TempDir,
 }
 
@@ -806,7 +806,7 @@ fn newest_first(rows: std::ops::RangeInclusive<i32>) -> Vec<i32> {
 
 impl Mailbox {
     fn new(runtime: tokio::runtime::Runtime, one_step: Duration) -> Self {
-        struct Timed(Headless, Rc<Cell<Duration>>);
+        struct Timed(WithEvents, Rc<Cell<Duration>>);
         impl Platform for Timed {
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
                 self.0.create_window_adapter()
@@ -814,10 +814,15 @@ impl Mailbox {
             fn duration_since_start(&self) -> Duration {
                 self.1.get()
             }
+            fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+                self.0.new_event_loop_proxy()
+            }
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let clock = Rc::new(Cell::new(Duration::ZERO));
-        let platform = Timed(Headless(window.clone()), Rc::clone(&clock));
+        let (sender, events) = mpsc::channel();
+        let platform = WithEvents(Headless(window.clone()), sender);
+        let platform = Timed(platform, Rc::clone(&clock));
         slint::platform::set_platform(Box::new(platform)).unwrap();
         // As in the app, a selected message waits for the frame its row is
         // highlighted in.
@@ -853,11 +858,10 @@ impl Mailbox {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         );
         state.core = Some(core.clone());
         state.using_core = true;
-        app.set_emails(ModelRc::from(state.email_rows.clone()));
         app.set_mail_list_entries(ModelRc::from(state.mail_list_entries.clone()));
         let state = Rc::new(RefCell::new(state));
         mail_work::register(&app, &state, runtime.handle());
@@ -883,6 +887,7 @@ impl Mailbox {
             core,
             runtime,
             asked,
+            events,
             _dir: dir,
         };
         mailbox.write("UPDATE messages SET folder_id = 2 WHERE id <= 3");
@@ -947,11 +952,24 @@ impl Mailbox {
         self.later(1);
     }
 
+    /// Handles what comes back to the window's thread until `done`.
+    fn events_until(&self, done: impl Fn() -> bool) {
+        while !done() {
+            let event = self.events.recv_timeout(Duration::from_secs(60));
+            event.expect("nothing comes back")();
+        }
+    }
+
     fn shown(&self) -> Shown {
         let reader = self.app.global::<EmailReader>();
         (
             self.app.get_selected_scope().to_string(),
-            self.app.get_emails().iter().map(|row| row.id).collect(),
+            self.app
+                .get_mail_list_entries()
+                .iter()
+                .filter(|entry| !entry.is_header)
+                .map(|entry| entry.email.id)
+                .collect(),
             self.app
                 .get_has_selected()
                 .then(|| (reader.get_message_id(), reader.get_body_pending())),
@@ -1044,6 +1062,77 @@ fn a_chosen_mailbox_shows_in_one_step() {
     app.hide().unwrap();
 }
 
+/// At a start the open message is read beside the first list, and both show in
+/// one step. A tab that had another message of the conversation open doesn't
+/// show this one.
+#[test]
+fn a_start_shows_the_open_message_with_its_list() {
+    use crate::startup::FirstMessage;
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    mail.choose(Scope::UNIFIED_INBOX);
+    let page = mail.core.load_startup_page(Scope::UNIFIED_INBOX, 25);
+    let page = mail.runtime.block_on(page).unwrap().2.unwrap();
+    let read = |row: i32, message: Option<i32>| {
+        let first = FirstMessage {
+            row,
+            message,
+            colors: crate::message_appearance::EmailAppearance::from_app(&mail.app),
+        };
+        let _in = mail.runtime.enter();
+        let read = first.read(&mail.core, &page)?;
+        mail.runtime.block_on(read).unwrap()
+    };
+    let opens = |before: Option<i32>| {
+        let (row, conversation) = read(20, before).unwrap();
+        crate::body_prefetch::put(&row, conversation);
+        {
+            let mut state = mail.state.borrow_mut();
+            state.messages = page.messages.clone();
+            state.new_list = true;
+            state.selected_id = Some(20);
+            state.rendered_id = None;
+            state.preview_closed = false;
+            state.restore_thread_message = before.map(|message| (20, message));
+        }
+        render_current(&mail.app, &mail.state, mail.runtime.handle()).unwrap();
+        mail.shown()
+    };
+    let with = |message| {
+        let inbox = Scope::UNIFIED_INBOX.to_string();
+        (inbox, newest_first(6..=30), message)
+    };
+    assert_eq!(opens(Some(20)), with(Some((20, false))));
+    assert_eq!(opens(None), with(Some((20, false))));
+    assert_eq!(opens(Some(19)).2, Some((20, true)));
+
+    assert!(read(3, None).is_none(), "not in the list");
+    mail.write("UPDATE messages SET body_state = 'none' WHERE id = 20");
+    assert!(read(20, None).is_none(), "not stored yet");
+    mail.app.hide().unwrap();
+}
+
+/// A message that a slow disk still holds back leaves its list alone: that
+/// goes to the window at once and without it.
+#[test]
+fn a_list_goes_ahead_of_a_message_still_being_read() {
+    use crate::startup::FirstMessage;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (disk, waits) = tokio::sync::oneshot::channel::<()>();
+    let reading = runtime.spawn(async move {
+        let _ = waits.await;
+        None
+    });
+    let list = async {
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            FirstMessage::if_read(Some(reading)),
+        )
+        .await
+    };
+    assert!(matches!(runtime.block_on(list), Ok(None)));
+    assert!(!disk.is_closed(), "the message was still being read");
+}
+
 /// A long message takes a while to lay out, which its list doesn't wait for:
 /// that shows with what it says of the message, whose body follows.
 #[test]
@@ -1058,6 +1147,102 @@ fn a_long_message_shows_after_its_list() {
     let snippet = (ARCHIVE.to_string(), newest_first(1..=3), Some((3, true)));
     assert_eq!(mail.shown(), snippet);
     assert_eq!(mail.asked.take(), [3]);
+    mail.app.hide().unwrap();
+}
+
+/// A message is read once when it opens, whether it has HTML or only text.
+#[test]
+fn an_opened_message_is_read_once() {
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    mail.write(
+        "INSERT INTO message_bodies (message_id, text_body, html_body)
+         VALUES (20, 'Only text', NULL), (10, 'Text', '<p>And HTML</p>')",
+    );
+    mail.choose(Scope::UNIFIED_INBOX);
+    mail.settle();
+    mail.asked.take();
+    // Neither is beside the one before, which would have been read ahead.
+    for (id, has_html) in [(20, false), (10, true)] {
+        mail.app.invoke_select_email(id);
+        assert_eq!(*mail.asked.borrow(), [id]);
+        let row = {
+            let state = mail.state.borrow();
+            state.messages.iter().find(|row| row.id == id).cloned()
+        };
+        let row = row.unwrap();
+        // The answer, as the window gets it.
+        let answer = || {
+            let read = mail.core.load_conversation(&row, None);
+            let read = mail.runtime.block_on(read).unwrap();
+            let shown = &read.messages[read.opening_index()];
+            assert_eq!(shown.html.is_some(), has_html);
+            mail_view_model::conversation_loaded(&mut mail.state.borrow_mut(), id, read);
+            render_current(&mail.app, &mail.state, mail.runtime.handle()).unwrap();
+        };
+        answer();
+        mail.settle();
+        assert_eq!(mail.shown().2, Some((id, false)));
+        // One that comes again, as after a change to the message, is the last too.
+        answer();
+        mail.settle();
+        assert_eq!(mail.asked.take(), [id]);
+    }
+    mail.app.hide().unwrap();
+}
+
+/// The reader leaves the pictures of a message in their files. Its source has
+/// them all the same, and names one that is gone as the message does.
+#[test]
+fn the_source_of_a_message_has_the_pictures_that_are_in_files() {
+    use crate::reader_host::{ReaderKey, html_source, with_html_source};
+
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
+    let path = mail._dir.path().join("photo");
+    std::fs::write(&path, [7; 3000]).unwrap();
+    let stored = path.to_str().unwrap().to_owned();
+    let core = mail.core.file_core();
+    mail.runtime
+        .block_on(core.db.write(move |conn| {
+            conn.execute(
+                "INSERT INTO message_bodies (message_id, html_body)
+                 VALUES (3, '<p>Look</p><img src=\"cid:photo@x\">')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO attachments (message_id, part_id, content_id, mime_type, size,
+                                          is_inline, file_path)
+                 VALUES (3, '2', 'photo@x', 'image/jpeg', 3000, 1, ?1)",
+                [stored],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    mail.choose(ARCHIVE);
+    assert_eq!(mail.shown().2, Some((3, false)));
+
+    let key = ReaderKey::Main;
+    let shown = crate::reader_host::shown_message(&mail.state, key).unwrap();
+    let page = shown.html.as_ref().unwrap();
+    assert!(page.short().len() < 200, "{}", page.short());
+    assert_eq!(html_source(&mail.state, key), None);
+
+    let source = || {
+        let found = Rc::new(RefCell::new(None));
+        let tells = Rc::clone(&found);
+        with_html_source(&mail.state, mail.runtime.handle(), key, move |source| {
+            tells.replace(Some(source));
+        });
+        mail.events_until(|| found.borrow().is_some());
+        found.take().unwrap()
+    };
+    let whole = mail.runtime.block_on(core.get_body(3)).unwrap();
+    let whole = whole.html_body.unwrap();
+    assert!(whole.contains("data:image/jpeg;base64,BwcH"), "{whole}");
+    assert_eq!(source(), whole);
+
+    // Nothing leads to its server here.
+    std::fs::remove_file(path).unwrap();
+    assert!(source().contains("src=\"cid:photo@x\""));
     mail.app.hide().unwrap();
 }
 
@@ -1268,7 +1453,8 @@ fn a_reply_quotes_the_chosen_message() {
     };
     mail.choose(Scope::UNIFIED_INBOX);
     let reader = app.global::<ReaderUi>();
-    reader.set_selected_plain_text("What the reader shows".into());
+    reader.on_plain_text(|_| "What the reader shows".into());
+    reader.set_has_plain_text(true);
     let (quote, text) = reply();
     assert_eq!(quote, "reply");
     assert!(text.ends_with("\n> What the reader shows"), "{text}");
@@ -1284,7 +1470,7 @@ fn a_reply_quotes_the_chosen_message() {
 /// one that had the label already.
 #[test]
 fn a_label_key_unchecks_the_row_that_had_the_label() {
-    let mail = Mailbox::new(one_thread(), Duration::from_secs(60));
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
     mail.write("INSERT INTO labels (id, name, keyword) VALUES (90, 'Receipts', 'receipts')");
     mail.write("INSERT INTO message_labels (message_id, label_id) VALUES (29, 90)");
     mail.choose(Scope::UNIFIED_INBOX);
@@ -1304,7 +1490,7 @@ fn a_label_key_unchecks_the_row_that_had_the_label() {
     for (key, had) in [(1, 29), (0, 28)] {
         {
             let mut state = mail.state.borrow_mut();
-            state.labels = vec![label.clone()];
+            state.labels = Rc::new(vec![label.clone()]);
             state.checked_ids = [30, had].into();
             let has = |id| {
                 let row = state.messages.iter().find(|row| row.id == id);
@@ -1324,7 +1510,7 @@ fn a_label_key_unchecks_the_row_that_had_the_label() {
 /// already.
 #[test]
 fn a_move_unchecks_the_row_that_was_there_already() {
-    let mail = Mailbox::new(one_thread(), Duration::from_secs(60));
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
     mail.choose(Scope::UNIFIED_INBOX);
     mail.settle();
     let folder = Scope::Folder(2);
@@ -1364,7 +1550,7 @@ fn a_move_unchecks_the_row_that_was_there_already() {
 /// row goes with a word why.
 #[test]
 fn a_move_out_of_an_old_list_leaves_what_went_elsewhere() {
-    let mail = Mailbox::new(one_thread(), Duration::from_secs(60));
+    let mail = Mailbox::new(two_threads(), Duration::from_secs(60));
     let handle = mail.runtime.handle();
     crate::undo::install(&mail.app, &mail.state, handle, ExternalUrlOpener::default());
     mail.write(
@@ -1421,7 +1607,7 @@ fn a_message_prints_once_its_body_is_here() {
             message.body_failure = failure.into();
         }
         let reader = crate::reader_host::ReaderKey::Main;
-        crate::account_controller::print_shown_message(&mail.app, &mail.state, reader)
+        crate::account_controller::start_printing(&mail.app, &mail.state, mail.runtime.handle(), reader)
     };
     let loading = UiMessage::plain("This message is still loading. Print it again in a moment.");
     assert_eq!(print_after(""), Err(loading));
@@ -1464,7 +1650,7 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -1529,7 +1715,7 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
         list_visibility: Default::default(),
     };
     crate::label_keys::register(&app, &state);
-    state.borrow_mut().labels = vec![label.clone()];
+    state.borrow_mut().labels = Rc::new(vec![label.clone()]);
     let label_keys = app.global::<LabelKeys>();
     label_keys.invoke_press(1, -1);
     assert!(ui.get_asking());
@@ -1594,7 +1780,7 @@ fn select_all_takes_in_the_rows_the_list_has_not_loaded() {
     let press = |set_keywords| {
         {
             let mut state = state.borrow_mut();
-            state.labels = vec![label.clone()];
+            state.labels = Rc::new(vec![label.clone()]);
             state.messages[0].rights.set_keywords = set_keywords;
         }
         label_keys.invoke_press(1, row);
@@ -1670,7 +1856,7 @@ fn a_blocked_address_shows_as_in_the_open_message() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -1804,7 +1990,7 @@ fn a_suggested_address_shows_as_in_the_open_message() {
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     let accounts = runtime.block_on(core.file_core().list_accounts());
     state.connected_accounts = accounts.unwrap();
@@ -1859,4 +2045,122 @@ fn a_suggested_address_shows_as_in_the_open_message() {
     assert_eq!(suggested(&|| form.get_attendee_suggestions()), shown);
     form.invoke_select_attendee(0);
     assert_eq!(form.get_attendees(), chosen);
+}
+
+/// The list hears of every row after a change, and draws those that look
+/// different: with labels, files and senders' pictures, whose models and
+/// images are compared by identity.
+#[test]
+fn a_refresh_draws_only_the_rows_that_changed() {
+    let mailbox = Mailbox::new(one_thread(), Duration::ZERO);
+    mailbox.choose(Scope::UNIFIED_INBOX);
+    mailbox.settle();
+    let label = |id, name: &str| Label {
+        id,
+        name: name.into(),
+        color: "#6b7280".into(),
+        keyword: name.into(),
+        position: id,
+        owner_account_id: Some(1),
+        is_auto: false,
+        list_visibility: Default::default(),
+    };
+    let picture = |side: u32| crate::favicon::FaviconImage {
+        width: side,
+        height: side,
+        pixels: vec![255; (side * side * 4) as usize].into(),
+    };
+    {
+        let mut state = mailbox.state.borrow_mut();
+        state.labels = Rc::new(vec![label(1, "Work"), label(2, "Trip")]);
+        let icons = FaviconImages {
+            small: picture(16),
+            regular: picture(32),
+        };
+        Rc::make_mut(&mut state.favicon_icons).insert("example.test".into(), icons);
+        for row in &mut state.messages {
+            row.domain = "example.test".into();
+            row.labels = vec![1, 2];
+            row.first_attachment = Some(flectar_mail_core::models::AttachmentMeta {
+                id: 1,
+                filename: Some("plan.pdf".into()),
+                mime_type: Some("application/pdf".into()),
+                size: Some(1),
+                is_inline: false,
+                in_body: false,
+                holds_files: false,
+                inside_message: false,
+            });
+            row.attachment_total = 1;
+        }
+        // The row is found by this below, and the others all have one subject.
+        state.messages[2].subject = "Third message".into();
+    }
+    // Draws what is due, and says between which heights, in pixels.
+    let drawn = || {
+        slint::platform::update_timers_and_animations();
+        let mut heights = None;
+        mailbox.window.draw_if_needed(|renderer| {
+            renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+            let mut pixels = vec![slint::Rgb8Pixel::default(); 1320 * 800];
+            let region = renderer.render(&mut pixels, 1320);
+            let (top, size) = (region.bounding_box_origin(), region.bounding_box_size());
+            if size.width > 0 && size.height > 0 {
+                heights = Some(top.y..top.y + size.height as i32);
+            }
+        });
+        heights
+    };
+    let refresh = || {
+        mail_view_model::refresh_rows_only(&mailbox.app, &mailbox.state, mailbox.runtime.handle());
+    };
+    refresh();
+    // The first frame goes by the buffer's kind before, and the second draws
+    // everything.
+    for _ in 0..3 {
+        mailbox.app.window().request_redraw();
+        drawn();
+    }
+    let rows = mailbox.app.get_mail_list_entries();
+    let third = rows.iter().filter(|row| !row.is_header).nth(2).unwrap();
+    assert_eq!(third.email.labels.row_count(), 2);
+    assert_eq!(third.email.subject, "Third message");
+    assert!(third.email.has_favicon && !third.email.selected);
+
+    refresh();
+    assert_eq!(drawn(), None);
+
+    use i_slint_core::{
+        accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
+    };
+    use std::ops::ControlFlow;
+    let subject = third.email.subject.to_string();
+    let root = ItemRc::new_root(WindowInner::from_pub(mailbox.app.window()).component());
+    let row = root
+        .visit_descendants(|item| {
+            let said = item.accessible_string_property(AccessibleStringProperty::Label);
+            if said.is_some_and(|said| said.contains(&subject)) {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("the third row is on the screen");
+    let shape = row.geometry();
+    let top = row.map_to_window(shape.origin).y;
+    for message in &mut mailbox.state.borrow_mut().messages {
+        if message.id == third.email.id {
+            message.unread = !message.unread;
+        }
+    }
+    refresh();
+    let heights = drawn().expect("the row changed");
+    // A line, or the row's surface, may reach a little over its text.
+    let near = 4.0;
+    assert!(
+        heights.start as f32 >= top - near && heights.end as f32 <= top + shape.height() + near,
+        "{heights:?} is not in the row at {top}, {} high",
+        shape.height()
+    );
+    assert_eq!(drawn(), None);
 }

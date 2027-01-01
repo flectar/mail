@@ -67,12 +67,27 @@ pub fn inherit<F: Future>(work: F) -> impl Future<Output = F::Output> {
 
 /// Spawn `work` for the account the current task works for. A plain
 /// `tokio::spawn` would start it with the standard timeout.
+#[track_caller]
 pub fn spawn<F>(work: F) -> tokio::task::JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    tokio::spawn(inherit(work))
+    // In a box for the same reason as in `tasks`.
+    let work: crate::tasks::Work<F::Output> = Box::pin(work);
+    crate::tasks::spawn(inherit(work))
+}
+
+/// [`spawn`] for a function that starts several large tasks, see
+/// [`crate::tasks::spawn_with`].
+#[inline(never)]
+#[track_caller]
+pub fn spawn_with<F>(make: impl FnOnce() -> F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    spawn(make())
 }
 
 #[cfg(test)]
@@ -108,12 +123,15 @@ mod tests {
         let (inside, spawned) = scope(Duration::from_secs(300), async {
             (
                 scaled(wait),
-                spawn(async move { scaled(wait) }).await.unwrap(),
+                [
+                    spawn(async move { scaled(wait) }).await.unwrap(),
+                    spawn_with(|| async move { scaled(wait) }).await.unwrap(),
+                ],
             )
         })
         .await;
         assert_eq!(inside, Duration::from_secs(300));
-        assert_eq!(spawned, Duration::from_secs(300));
+        assert_eq!(spawned, [Duration::from_secs(300); 2]);
         let on_a_set = sync_scope(Duration::from_secs(60), || {
             let mut set = tokio::task::JoinSet::new();
             set.spawn(inherit(async move { scaled(wait) }));

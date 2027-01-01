@@ -1,6 +1,6 @@
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::error::{CoreError, LimitKind, Result};
-use crate::models::{AccountConfig, clean_account_name};
+use crate::models::{AccountConfig, clean_account_name, now_ms};
 use crate::net::{self, proxy::Owner};
 use jmap_client::URI;
 use jmap_client::blob::upload::UploadResponse;
@@ -16,6 +16,7 @@ use jmap_client::core::session::{Capabilities, Session, URLPart};
 use jmap_client::core::set::{SetErrorType, SetObject};
 use jmap_client::email::Email;
 use jmap_client::mailbox::{Mailbox, Role};
+use rusqlite::{OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
@@ -35,6 +36,90 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 enum AuthenticationScheme {
     Bearer,
     Basic,
+}
+
+impl AuthenticationScheme {
+    const ALL: [Self; 2] = [Self::Bearer, Self::Basic];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Bearer => "bearer",
+            Self::Basic => "basic",
+        }
+    }
+
+    fn credentials(self, username: &str, secret: &str) -> Credentials {
+        match self {
+            Self::Bearer => Credentials::bearer(secret),
+            Self::Basic => Credentials::basic(username, secret),
+        }
+    }
+}
+
+/// How long a connection asks where the Session was before it looks for it
+/// anew. A server that moved may go on answering at its old address.
+const SESSION_KNOWN_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Where an account's Session was, and the kind of sign-in it took there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Known {
+    base: Url,
+    session_url: Url,
+    scheme: AuthenticationScheme,
+}
+
+impl Known {
+    /// What was found for account `id` with the server and login `of`, unless
+    /// that is long ago.
+    fn read(conn: &rusqlite::Connection, id: i64, of: &str, now: i64) -> Result<Option<Self>> {
+        let kept: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT session_base, session_url, session_scheme FROM jmap_sync_state
+                 WHERE account_id = ?1 AND session_of = ?2
+                   AND session_found_at BETWEEN ?3 AND ?4",
+                params![id, of, now - SESSION_KNOWN_FOR.as_millis() as i64, now],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        Ok(kept.and_then(|(base, session_url, scheme)| {
+            Some(Self {
+                base: Url::parse(&base).ok()?,
+                session_url: Url::parse(&session_url).ok()?,
+                scheme: AuthenticationScheme::ALL
+                    .into_iter()
+                    .find(|known| known.as_str() == scheme)?,
+            })
+        }))
+    }
+
+    /// Keeps `known` for account `id`, or forgets where its Session was.
+    fn store(
+        conn: &rusqlite::Connection,
+        id: i64,
+        of: &str,
+        known: Option<&Self>,
+        now: i64,
+    ) -> Result<()> {
+        conn.execute(
+            "INSERT INTO jmap_sync_state
+               (account_id, session_of, session_base, session_url, session_scheme,
+                session_found_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_id) DO UPDATE SET
+               session_of = excluded.session_of, session_base = excluded.session_base,
+               session_url = excluded.session_url, session_scheme = excluded.session_scheme,
+               session_found_at = excluded.session_found_at",
+            params![
+                id,
+                known.map(|_| of),
+                known.map(|known| known.base.as_str()),
+                known.map(|known| known.session_url.as_str()),
+                known.map(|known| known.scheme.as_str()),
+                known.map(|_| now),
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 static AUTHENTICATION_SCHEMES: OnceLock<Mutex<HashMap<String, AuthenticationScheme>>> =
@@ -71,6 +156,12 @@ pub struct ConnectedClient {
     /// Whether the user can send from the account.
     pub supports_submission: bool,
     pub may_create_top_level_mailbox: bool,
+    /// The server didn't answer for its mailboxes and new mail in one request
+    /// (see `sync::ask_for_news`).
+    pub(super) asks_apart: AtomicBool,
+    /// The longest the server holds the account's submissions, in seconds,
+    /// when the Session told.
+    submission_delay: Option<u64>,
 }
 
 /// Which mail account of its Session a connection opens.
@@ -121,6 +212,14 @@ impl Answer {
     }
 }
 
+/// The response in the answer to one call, or the error it met.
+pub(super) fn read_answer<T: DeserializeOwned>(answer: &RawValue) -> jmap_client::Result<T> {
+    match serde_json::from_str::<SingleMethodResponse<T>>(answer.get())? {
+        SingleMethodResponse::Ok((_, response, _)) => Ok(response),
+        SingleMethodResponse::Error((_, error, _)) => Err(error.into()),
+    }
+}
+
 /// Start a request that declares only capabilities the session advertises.
 ///
 /// jmap-client puts every capability it knows into `using`. RFC 8620 §3.6.1
@@ -148,6 +247,9 @@ impl ConnectedClient {
     /// `submissionExtensions` as a list, while RFC 8621 makes it an object,
     /// so the capability it parses loses `maxDelayedSend`. 0 when unknown.
     pub async fn max_delayed_send(&self) -> u64 {
+        if let Some(delay) = self.submission_delay {
+            return delay;
+        }
         let session = async {
             self.http
                 .get(self.client.session_url())
@@ -273,7 +375,13 @@ impl ConnectedClient {
         &self,
         request: Request<'_>,
     ) -> jmap_client::Result<T> {
-        Ok(self.send_with_more(request).await?.0)
+        self.send_and_read(request, |answers| {
+            let answer = answers
+                .first()
+                .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?;
+            read_answer(answer)
+        })
+        .await
     }
 
     /// [`Self::send_single`] for a request whose first call matters more than
@@ -283,6 +391,23 @@ impl ConnectedClient {
         &self,
         request: Request<'_>,
     ) -> jmap_client::Result<(T, Vec<Box<RawValue>>)> {
+        self.send_and_read(request, |answers| {
+            let (answer, more) = answers
+                .split_first()
+                .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?;
+            let more = more.iter().map(|answer| (*answer).to_owned()).collect();
+            Ok((read_answer(answer)?, more))
+        })
+        .await
+    }
+
+    /// Sends a request of several calls and gives `read` their answers, each
+    /// for [`read_answer`].
+    pub(super) async fn send_and_read<T>(
+        &self,
+        request: Request<'_>,
+        read: impl FnOnce(&[&RawValue]) -> jmap_client::Result<T>,
+    ) -> jmap_client::Result<T> {
         let api_url = self.client.session().api_url().to_owned();
         let response = self
             .http
@@ -300,16 +425,7 @@ impl ConnectedClient {
         if response.session_state() != self.client.session().state() {
             self.session_changed.store(true, Ordering::Relaxed);
         }
-        let mut answers = response.unwrap_method_responses().into_iter();
-        let answer = answers
-            .next()
-            .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?;
-        match serde_json::from_str::<SingleMethodResponse<T>>(answer.get())? {
-            SingleMethodResponse::Ok((_, response, _)) => {
-                Ok((response, answers.map(ToOwned::to_owned).collect()))
-            }
-            SingleMethodResponse::Error((_, error, _)) => Err(error.into()),
-        }
+        read(&response.unwrap_method_responses())
     }
 
     /// Sends method calls, by name with their arguments, in one request that
@@ -684,7 +800,11 @@ pub fn normalize_base_url(value: &str, email: &str) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedClient> {
+async fn connect(
+    config: &AccountConfig,
+    secret: &str,
+    known: &mut Option<Known>,
+) -> Result<ConnectedClient> {
     let account = match config.jmap_account_id.as_deref() {
         Some(id) if config.is_shared_mailbox() => SessionAccount::Shared(id),
         opened_before => SessionAccount::Own(opened_before),
@@ -700,6 +820,7 @@ pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedCl
             secret,
             &config.jmap_url,
             account,
+            known,
         ),
     )
     .await?;
@@ -719,7 +840,25 @@ pub(crate) async fn connect_signed_in(
     config: &AccountConfig,
 ) -> Result<ConnectedClient> {
     let (signs_in, secret) = sign_in(db, credentials, config).await?;
-    connect(&signs_in, &secret).await
+    let id = config.id;
+    let of = format!("{}\n{}", signs_in.jmap_url, signs_in.username);
+    let before = {
+        let of = of.clone();
+        db.read(move |conn| Known::read(conn, id, &of, now_ms()))
+            .await?
+    };
+    let mut known = before.clone();
+    let connected = connect(&signs_in, &secret, &mut known).await;
+    if known != before {
+        let stored = db
+            .write(move |conn| Known::store(conn, id, &of, known.as_ref(), now_ms()))
+            .await;
+        // Without it, the next connection looks for the Session.
+        if let Err(error) = stored {
+            tracing::warn!(account_id = id, %error, "JMAP: where the Session is couldn't be kept");
+        }
+    }
+    connected
 }
 
 /// How `config` signs in to its JMAP server: the account with the login and
@@ -959,10 +1098,13 @@ pub async fn connect_with(
         secret,
         server,
         SessionAccount::Own(preferred_account_id),
+        &mut None,
     )
     .await
 }
 
+/// `known` is where the Session was before, if that is known, and takes where
+/// it is now. It is looked for when it isn't there any more.
 pub(crate) async fn connect_as(
     owner: Owner,
     email: &str,
@@ -970,23 +1112,39 @@ pub(crate) async fn connect_as(
     secret: &str,
     server: &str,
     account: SessionAccount<'_>,
+    known: &mut Option<Known>,
 ) -> Result<ConnectedClient> {
     let base_url = normalize_base_url(server, email)?;
-    let url = Url::parse(&base_url)
-        .map_err(|error| CoreError::Auth(format!("invalid JMAP server address: {error}")))?;
-    let (connect_base, session_url) = discover_connection_base(&url, owner).await?;
-    let host = connect_base.host_str().unwrap_or_default().to_owned();
     let username = if username.trim().is_empty() {
         email.trim()
     } else {
         username.trim()
     };
+    if let Some(before) = known.as_ref() {
+        match open_known(owner, &base_url, username, secret, account, before).await {
+            Ok(connected) => return Ok(connected),
+            // Asking elsewhere at once would be too early for a server that
+            // asked to wait.
+            Err(Missed::Limited(error)) => return Err(error),
+            // Looking for it now could take as long again. The next try does.
+            Err(Missed::TimedOut(error)) => {
+                *known = None;
+                return Err(error);
+            }
+            Err(Missed::Gone(error)) => {
+                tracing::debug!(%error, "JMAP: the Session isn't where it was; looking for it");
+            }
+        }
+    }
+    let url = Url::parse(&base_url)
+        .map_err(|error| CoreError::Auth(format!("invalid JMAP server address: {error}")))?;
+    let (connect_base, session_url) = discover_connection_base(&url, owner).await?;
+    let host = connect_base.host_str().unwrap_or_default().to_owned();
     // JMAP deliberately uses standard HTTP authentication without mandating a
     // scheme, and RFC 8620 discourages Basic. Prefer a usable Bearer header,
     // fall back once on 401, then remember only the scheme for this login.
     let cache_key = format!("{connect_base}\n{username}");
-    let bearer_supported = secret.is_ascii()
-        && reqwest::header::HeaderValue::from_bytes(format!("Bearer {secret}").as_bytes()).is_ok();
+    let bearer_supported = can_be_bearer(secret);
     let cached_scheme = authentication_schemes()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1003,7 +1161,7 @@ pub(crate) async fn connect_as(
         (AuthenticationScheme::Basic, true) => Some(AuthenticationScheme::Bearer),
         (AuthenticationScheme::Basic, false) => None,
     };
-    let mut client = match connect_authenticated(
+    let (client, scheme) = match connect_authenticated(
         owner,
         connect_base.as_str(),
         &host,
@@ -1013,10 +1171,7 @@ pub(crate) async fn connect_as(
     )
     .await
     {
-        Ok(client) => {
-            remember_authentication_scheme(&cache_key, first_scheme);
-            client
-        }
+        Ok(client) => (client, first_scheme),
         Err(error) if is_unauthorized(&error) => {
             let Some(second_scheme) = second_scheme else {
                 return Err(map_error(error));
@@ -1031,23 +1186,144 @@ pub(crate) async fn connect_as(
             )
             .await
             {
-                Ok(client) => {
-                    remember_authentication_scheme(&cache_key, second_scheme);
-                    client
-                }
+                Ok(client) => (client, second_scheme),
                 Err(error) => return Err(map_error(error)),
             }
         }
         Err(error) => return Err(map_error(error)),
     };
+    remember_authentication_scheme(&cache_key, scheme);
+    let http = session_http(owner, &host, client.headers().clone())?;
+    let connected = open_account(client, http, &session_url, base_url, account)?;
+    *known = Some(Known {
+        base: connect_base,
+        session_url,
+        scheme,
+    });
+    Ok(connected)
+}
 
+/// Why a Session that was known isn't open.
+enum Missed {
+    Limited(CoreError),
+    TimedOut(CoreError),
+    Gone(CoreError),
+}
+
+impl From<CoreError> for Missed {
+    fn from(error: CoreError) -> Self {
+        Self::Gone(error)
+    }
+}
+
+/// Opens the Session where it was before, with one request, over the
+/// connection that the ones after it use too.
+async fn open_known(
+    owner: Owner,
+    base_url: &str,
+    username: &str,
+    secret: &str,
+    account: SessionAccount<'_>,
+    known: &Known,
+) -> std::result::Result<ConnectedClient, Missed> {
+    if known.scheme == AuthenticationScheme::Bearer && !can_be_bearer(secret) {
+        return Err(CoreError::Auth("the password can't be a token any more".into()).into());
+    }
+    let host = known.base.host_str().unwrap_or_default();
+    let builder = Client::new()
+        .proxy(net::proxy::reqwest_proxy(owner))
+        .tls_config(net::tls::http_config())
+        .credentials(known.scheme.credentials(username, secret))
+        .timeout(net::timeouts::scaled(REQUEST_TIMEOUT))
+        .follow_redirects([host]);
+    let http = session_http(owner, host, builder.headers())?;
+    let read = async {
+        let response = http
+            .get(known.session_url.clone())
+            .timeout(net::timeouts::scaled(REQUEST_TIMEOUT))
+            .send()
+            .await?;
+        let body = Client::handle_error(asked_to_wait(response)?)
+            .await?
+            .bytes()
+            .await?;
+        let session: Session = serde_json::from_slice(&body)?;
+        Ok::<_, jmap_client::Error>((session, body))
+    };
+    let (session, body) = read.await.map_err(|error| match (limit(&error), error) {
+        (Some(limited), _) => Missed::Limited(limited),
+        (None, jmap_client::Error::Transport(error)) if error.is_timeout() => {
+            let reason = transport_failure(error);
+            Missed::TimedOut(CoreError::Network(discovery_failure(host, &reason)))
+        }
+        (None, error) => Missed::Gone(map_error(error)),
+    })?;
+    let client = builder
+        .open(known.session_url.to_string(), session)
+        .map_err(map_error)?;
+    let mut connected = open_account(
+        client,
+        http,
+        &known.session_url,
+        base_url.to_owned(),
+        account,
+    )?;
+    // jmap-client can't read it, see `max_delayed_send`.
+    connected.submission_delay = serde_json::from_slice(&body)
+        .ok()
+        .map(|session| submission_delay(&session, &connected.account_id));
+    let cache_key = format!("{}\n{username}", known.base);
+    remember_authentication_scheme(&cache_key, known.scheme);
+    Ok(connected)
+}
+
+/// Whether `secret` can go out as a Bearer header.
+fn can_be_bearer(secret: &str) -> bool {
+    secret.is_ascii()
+        && reqwest::header::HeaderValue::from_bytes(format!("Bearer {secret}").as_bytes()).is_ok()
+}
+
+/// The HTTP client for a session at `host`, whose requests carry `headers`.
+fn session_http(
+    owner: Owner,
+    host: &str,
+    mut headers: reqwest::header::HeaderMap,
+) -> Result<reqwest::Client> {
+    // Each request names its own content type.
+    headers.remove(reqwest::header::CONTENT_TYPE);
+    // Like jmap-client, follow a few redirects, and only on the session host.
+    let redirect_host = host.to_owned();
+    net::proxy::http_builder(owner)
+        .connect_timeout(net::timeouts::scaled(Duration::from_secs(10)))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() > 5 {
+                attempt.error("too many redirects")
+            } else if attempt.url().host_str() == Some(redirect_host.as_str()) {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .default_headers(headers)
+        .build()
+        .map_err(|error| CoreError::Network(format!("JMAP client failed: {error}")))
+}
+
+/// Opens `account` of the Session that `client` read at `session_url`.
+fn open_account(
+    mut client: Client,
+    http: reqwest::Client,
+    session_url: &Url,
+    base_url: String,
+    account: SessionAccount<'_>,
+) -> Result<ConnectedClient> {
     let session = client.session();
     if !session.has_capability(CORE_CAPABILITY) || !session.has_capability(MAIL_CAPABILITY) {
         return Err(CoreError::Jmap(
             "server session does not advertise JMAP Core and Mail capabilities".into(),
         ));
     }
-    validate_session_endpoints(&session, &session_url)?;
+    validate_session_endpoints(&session, session_url)?;
     let account_id = match account {
         SessionAccount::Shared(id) => {
             if !lists_mail(&session, id) {
@@ -1113,25 +1389,6 @@ pub(crate) async fn connect_as(
         .unwrap_or(false);
     drop(session);
     client.set_default_account_id(account_id.clone());
-    let mut headers = client.headers().clone();
-    // Each request names its own content type.
-    headers.remove(reqwest::header::CONTENT_TYPE);
-    // Like jmap-client, follow a few redirects, and only on the session host.
-    let redirect_host = host.clone();
-    let http = net::proxy::http_builder(owner)
-        .connect_timeout(net::timeouts::scaled(Duration::from_secs(10)))
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() > 5 {
-                attempt.error("too many redirects")
-            } else if attempt.url().host_str() == Some(redirect_host.as_str()) {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }))
-        .default_headers(headers)
-        .build()
-        .map_err(|error| CoreError::Network(format!("JMAP client failed: {error}")))?;
 
     Ok(ConnectedClient {
         client,
@@ -1146,6 +1403,8 @@ pub(crate) async fn connect_as(
         base_url,
         supports_submission,
         may_create_top_level_mailbox,
+        asks_apart: AtomicBool::new(false),
+        submission_delay: None,
     })
 }
 
@@ -1290,14 +1549,10 @@ async fn connect_authenticated(
     secret: &str,
     scheme: AuthenticationScheme,
 ) -> std::result::Result<Client, jmap_client::Error> {
-    let credentials = match scheme {
-        AuthenticationScheme::Bearer => Credentials::bearer(secret),
-        AuthenticationScheme::Basic => Credentials::basic(username, secret),
-    };
     Client::new()
         .proxy(net::proxy::reqwest_proxy(owner))
         .tls_config(net::tls::http_config())
-        .credentials(credentials)
+        .credentials(scheme.credentials(username, secret))
         .timeout(net::timeouts::scaled(REQUEST_TIMEOUT))
         // Public cross-host redirects are resolved before authentication.
         // The library may follow same-host redirects from this well-known URL.
@@ -1588,6 +1843,10 @@ pub fn supports_mail(client: &Client) -> bool {
 }
 
 #[cfg(test)]
+#[path = "session_tests.rs"]
+mod session_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1696,7 +1955,7 @@ pub(crate) mod tests {
         String::from_utf8(request).unwrap()
     }
 
-    fn session_body(origin: &str, with_submission: bool) -> String {
+    pub(super) fn session_body(origin: &str, with_submission: bool) -> String {
         let core = serde_json::json!({
             "maxSizeUpload": 50_000_000,
             "maxConcurrentUpload": 4,

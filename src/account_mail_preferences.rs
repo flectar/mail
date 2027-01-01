@@ -1,5 +1,6 @@
 //! Native account signature and OpenPGP controls.
 use super::*;
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     Core,
     mail_security::{MailSecurity, OpenedMessage},
@@ -15,7 +16,7 @@ use std::{cell::Cell, future::Future};
 thread_local! {
     /// The account's sender addresses as Settings last listed them, which a
     /// search lists again from (#252).
-    static IDENTITIES: RefCell<Option<Listed>> = const { RefCell::new(None) };
+    static IDENTITIES: RefCell<Option<Box<Listed>>> = const { RefCell::new(None) };
     /// The message each reader's OpenPGP view is of.
     static READ: PerReader<i64> = const { PerReader::new() };
 }
@@ -57,7 +58,7 @@ impl UiWork {
         let weak = app.as_weak();
         let generation = self.generation.clone();
         let expected = generation.get();
-        let task = self.runtime.spawn(work);
+        let task = self.runtime.spawn_task(work);
         let abort = task.abort_handle();
         if let Err(error) = slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
@@ -270,7 +271,7 @@ fn list_identities(ui: &AccountMailPreferences<'_>) {
             settings,
             identities,
             ..
-        }) = listed
+        }) = listed.as_deref()
         else {
             return;
         };
@@ -359,12 +360,12 @@ fn project_identities(
             .collect::<Vec<_>>(),
     )));
     ui.set_sender_identities(ModelRc::new(VecModel::from(choices)));
-    IDENTITIES.set(Some(Listed {
+    IDENTITIES.set(Some(Box::new(Listed {
         settings: config.settings.clone(),
         identities: identities.to_vec(),
         sign_in_named: sender_name_choosable(config),
         provider_name: provider_name.map(str::to_owned),
-    }));
+    })));
     list_identities(&ui);
     ui.set_sender_identity_policy(policy_name(config).into());
     ui.set_gmail_sender_identities(config.mail_protocol == MailProtocol::Gmail);
@@ -1554,7 +1555,7 @@ pub(super) fn attach_reader(
             READ.with(|read| read.remove(reader.key()));
             generation.set(generation.get().wrapping_add(1));
             let expected = generation.get();
-            let task = runtime.spawn(async move { read_openpgp(&core, target).await });
+            let task = runtime.spawn_task(async move { read_openpgp(&core, target).await });
             let (host, memory, generation) = (host.clone(), memory.clone(), generation.clone());
             let state = state.clone();
             let _ = slint::spawn_local(async move {
@@ -1597,7 +1598,7 @@ pub(super) fn attach_reader(
         let expected = generation.get();
         let generation = generation.clone();
         let host = host.clone();
-        let task = runtime.spawn(export_message(data));
+        let task = runtime.spawn_task(export_message(data));
         let _ = slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
             if let (Err(e), Some(reader)) = (result, host.upgrade())
@@ -1946,7 +1947,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         );
         register(&app, &Rc::new(RefCell::new(state)), runtime.handle());
         app.set_settings_tab("Accounts".into());
@@ -2086,7 +2087,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         );
         state.core = Some(source.clone());
         state.using_core = true;

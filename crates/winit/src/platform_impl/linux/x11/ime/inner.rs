@@ -18,18 +18,25 @@ pub(crate) unsafe fn destroy_ic(xconn: &Arc<XConnection>, ic: ffi::XIC) -> Resul
     xconn.check_errors()
 }
 
+/// What a window asked for, which holds while no input method is there too.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ImeWish {
+    pub allowed: bool,
+    pub spot: Option<ffi::XPoint>,
+}
+
 pub(crate) struct ImeInner {
     pub xconn: Arc<XConnection>,
     pub im: Option<InputMethod>,
     pub potential_input_methods: PotentialInputMethods,
     pub contexts: HashMap<ffi::Window, Option<ImeContext>>,
+    pub wishes: HashMap<ffi::Window, ImeWish>,
     // WARNING: this is initially zeroed!
     pub destroy_callback: ffi::XIMCallback,
     pub event_sender: ImeEventSender,
     // Indicates whether or not the input method was destroyed on the server end
-    // (i.e. if ibus/fcitx/etc. was terminated/restarted)
+    // (i.e. if ibus/fcitx/etc. was terminated/restarted), or wasn't there yet
     pub is_destroyed: bool,
-    pub is_fallback: bool,
 }
 
 impl ImeInner {
@@ -43,10 +50,10 @@ impl ImeInner {
             im: None,
             potential_input_methods,
             contexts: HashMap::new(),
+            wishes: HashMap::new(),
             destroy_callback: unsafe { mem::zeroed() },
             event_sender,
-            is_destroyed: false,
-            is_fallback: false,
+            is_destroyed: true,
         }
     }
 

@@ -3,13 +3,16 @@
 //! every enabled connection of the account side by side, each with its own
 //! sign-in and error state, so one failing server never holds back another.
 //! Wakes on the selected sync cadence or when nudged (local mutation queued,
-//! "sync now", due-check).
+//! "sync now", due-check). JMAP and Exchange calendars wake right after a
+//! check of the account's mail when their time is about up, and use its
+//! connection.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures::StreamExt;
-use tokio::sync::{RwLock, mpsc, watch};
+use tokio::sync::{Notify, RwLock, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
@@ -274,12 +277,48 @@ pub(crate) fn keep_waiting_occurrences(
     Ok(changed)
 }
 
+/// How the account's mail just signed in, for its calendars on that server.
+#[derive(Clone)]
+pub(crate) enum MailSession {
+    Jmap(Arc<ConnectedClient>),
+    Exchange(Arc<crate::exchange::Client>),
+}
+
+/// What a check of the account's mail leaves for its calendars, so that both
+/// come together over one connection.
+#[derive(Clone, Default)]
+struct Offer {
+    session: Arc<Mutex<Option<MailSession>>>,
+    made: Arc<Notify>,
+}
+
+impl Offer {
+    fn make(&self, session: MailSession) {
+        *self.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session);
+        self.made.notify_one();
+    }
+
+    fn take(&self) -> Option<MailSession> {
+        self.session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// How much sooner or later than its own time a check goes with the mail's.
+/// Those vary by half of it, and take a while themselves.
+fn leeway(interval: Duration) -> Duration {
+    interval / 10
+}
+
 #[derive(Clone)]
 pub struct CalTaskHandle {
     pub account_id: i64,
     tx: mpsc::Sender<()>,
     reasons: Reasons,
     cycles: watch::Receiver<Cycles>,
+    offer: Offer,
 }
 
 /// How many cycles a calendar task has started, and how many it finished.
@@ -443,6 +482,14 @@ impl CalTasks {
         }
     }
 
+    /// The account's mail was checked and signed in as `session`. Its
+    /// calendars are checked now too if their time is about up.
+    pub(crate) async fn mail_checked(&self, account_id: i64, session: MailSession) {
+        if let Some(handle) = self.handles.read().await.get(&account_id) {
+            handle.offer.make(session);
+        }
+    }
+
     /// As [`Self::nudge`], as the network came back or changed.
     pub async fn network_back(&self, account_id: i64) {
         if let Some(handle) = self.handles.read().await.get(&account_id) {
@@ -482,9 +529,38 @@ impl CalTasks {
                 tx,
                 reasons: Reasons::default(),
                 cycles,
+                offer: Offer::default(),
             },
         );
         nudges
+    }
+
+    /// Returns once a check of the account's mail has left its sign-in for
+    /// the calendars, whose task is the stand-in of [`Self::watch`].
+    pub(crate) async fn offered(&self, account_id: i64) {
+        let offer = self.handle(account_id).await.unwrap().offer;
+        tokio::time::timeout(Duration::from_secs(20), offer.made.notified())
+            .await
+            .expect("the mail's sign-in");
+        assert!(offer.take().is_some());
+    }
+}
+
+#[cfg(test)]
+impl CalTaskHandle {
+    /// The cycles finished so far.
+    pub(crate) fn finished(&self) -> u64 {
+        self.cycles.borrow().finished
+    }
+
+    /// Returns once `cycles` cycles have finished.
+    pub(crate) async fn finishes(&self, cycles: u64) {
+        let mut seen = self.cycles.clone();
+        let done = seen.wait_for(|seen| seen.finished >= cycles);
+        tokio::time::timeout(Duration::from_secs(20), done)
+            .await
+            .expect("a cycle")
+            .unwrap();
     }
 }
 
@@ -500,36 +576,60 @@ pub fn spawn(
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let (cycles, seen) = watch::channel(Cycles::default());
     let reasons = Reasons::default();
+    let offer = Offer::default();
     let handle = CalTaskHandle {
         account_id,
         tx,
         reasons: reasons.clone(),
         cycles: seen,
+        offer: offer.clone(),
     };
-    tokio::spawn(async move {
+    crate::tasks::spawn(async move {
         let mut lists: HashMap<i64, Lists> = HashMap::new();
         let mut last = Instant::now();
         // The cycle to run now, without a nudge.
         let mut at_once = None;
         let mut front = crate::foreground::watch();
+        // The mail's checks come too, so this waits a little longer for them.
+        let mut with_mail = false;
         loop {
             let interval = crate::sync::engine::configured_sync_interval(&mail_db).await;
+            let leeway = leeway(interval);
             let waits = lists.values().filter_map(|list| list.wait.again_at());
             let in_front = *front.borrow_and_update();
-            let (mut at, mut check) = next_check(last, interval, waits, in_front);
+            let own = if with_mail {
+                interval + leeway
+            } else {
+                interval
+            };
+            let (mut at, mut check) = next_check(last, own, waits, in_front);
             // What is due anyway sends more of what is left as well.
             if let Some(now) = at_once
                 && (now != Check::More || at > Instant::now())
             {
                 (at, check) = (Instant::now(), now);
             }
+            let mut mail = None;
             let mut check = tokio::select! {
                 biased;
                 nudged = rx.recv() => match nudged {
                     Some(()) => reasons.take(Check::Woken),
                     None => break, // handle dropped: account removed / calendars paused
                 },
-                _ = tokio::time::sleep_until(at) => check,
+                _ = tokio::time::sleep_until(at) => {
+                    if at_once.is_none() && check == Check::Due {
+                        with_mail = false;
+                    }
+                    check
+                }
+                () = offer.made.notified() => {
+                    with_mail = true;
+                    mail = offer.take();
+                    if Instant::now() + leeway < last + interval {
+                        continue;
+                    }
+                    Check::Due
+                }
                 Ok(()) = front.changed() => continue,
             };
             at_once = None;
@@ -558,6 +658,7 @@ pub fn spawn(
                 account_id,
                 metered: metered.is_metered(),
                 in_front,
+                mail,
             };
             match large_step(cycle.run(&mut lists, check)).await {
                 Ok(true) => at_once = Some(Check::Due),
@@ -590,13 +691,12 @@ enum Session {
     },
     /// Microsoft Graph.
     Graph { token: String },
-    /// A JMAP session of the account's server, as its mail signs in. Boxed,
-    /// as it is many times the size of the others.
-    Jmap { client: Box<ConnectedClient> },
-    /// The Exchange Web Services of the account's mailbox, signed in as its
-    /// mail is. Boxed, as the JMAP session is.
+    /// A JMAP session of the account's server: the mail's, or one that signed
+    /// in as its mail does.
+    Jmap { client: Arc<ConnectedClient> },
+    /// The Exchange Web Services of the account's mailbox, as with JMAP.
     Exchange {
-        client: Box<crate::exchange::Client>,
+        client: Arc<crate::exchange::Client>,
     },
 }
 
@@ -606,7 +706,21 @@ async fn sign_in(
     tokens: &TokenProvider,
     credentials: &CredentialStoreHandle,
     cfg: &ConnectionConfig,
+    mail: Option<&MailSession>,
 ) -> Result<Session> {
+    match (cfg.kind, mail) {
+        (CalendarConnectionKind::Jmap, Some(MailSession::Jmap(client))) => {
+            return Ok(Session::Jmap {
+                client: client.clone(),
+            });
+        }
+        (CalendarConnectionKind::Exchange, Some(MailSession::Exchange(client))) => {
+            return Ok(Session::Exchange {
+                client: client.clone(),
+            });
+        }
+        _ => {}
+    }
     match cfg.kind {
         CalendarConnectionKind::Google => {
             let token = tokens.access_token(cfg.account_id, Provider::Gmail).await?;
@@ -649,7 +763,7 @@ async fn sign_in(
                 .await
                 .map_err(jmap_sign_in_failure)?;
             Ok(Session::Jmap {
-                client: Box::new(client),
+                client: Arc::new(client),
             })
         }
         CalendarConnectionKind::Exchange => {
@@ -668,7 +782,7 @@ async fn sign_in(
                     error => error,
                 })?;
             Ok(Session::Exchange {
-                client: Box::new(client),
+                client: Arc::new(client),
             })
         }
         CalendarConnectionKind::Subscription => Err(CoreError::Other(
@@ -688,7 +802,7 @@ pub(crate) async fn recolor(
     url: &str,
     color: &str,
 ) -> Result<bool> {
-    match sign_in(db, mail_db, tokens, credentials, cfg).await? {
+    match sign_in(db, mail_db, tokens, credentials, cfg, None).await? {
         Session::Dav {
             google_token: Some(token),
             ..
@@ -827,6 +941,8 @@ struct Cycle<'a> {
     account_id: i64,
     metered: bool,
     in_front: bool,
+    /// The sign-in of the check of mail that this one goes with.
+    mail: Option<MailSession>,
 }
 
 /// What the task remembers of a connection between cycles.
@@ -975,7 +1091,16 @@ impl Cycle<'_> {
         let mut states_changed = false;
         let mut sessions = Vec::new();
         for cfg in connections {
-            match sign_in(self.db, self.mail_db, self.tokens, self.credentials, &cfg).await {
+            let mail = self.mail.as_ref();
+            let signed_in = sign_in(
+                self.db,
+                self.mail_db,
+                self.tokens,
+                self.credentials,
+                &cfg,
+                mail,
+            );
+            match signed_in.await {
                 Ok(session) => sessions.push((cfg, session)),
                 Err(error) => {
                     tracing::warn!(
@@ -2220,6 +2345,7 @@ mod tests {
             tx,
             reasons: Reasons::default(),
             cycles: seen,
+            offer: Offer::default(),
         };
         (handle, rx, cycles)
     }
@@ -2532,6 +2658,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         let action = db
             .write(|conn| {
@@ -2590,6 +2717,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         let mut lists = HashMap::new();
         cycle.run(&mut lists, Check::Asked).await.unwrap();
@@ -2662,6 +2790,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         let add = |name: &'static str, count: i64, href: bool| {
             db.write(move |conn| {
@@ -2832,6 +2961,7 @@ mod tests {
                 account_id: 1,
                 metered: false,
                 in_front: true,
+                mail: None,
             };
             let mut lists = HashMap::new();
             cycle.run(&mut lists, Check::Asked).await.unwrap();
@@ -2903,6 +3033,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         let said = || async {
             db.read(|conn| Ok(repo::caldav::get_connection(conn, 1)?.unwrap().last_error))
@@ -3025,6 +3156,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         let mut lists = HashMap::new();
         cycle.run(&mut lists, Check::Asked).await.unwrap();
@@ -3174,6 +3306,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         let mut lists = HashMap::new();
         cycle.run(&mut lists, Check::Asked).await.unwrap();
@@ -3321,6 +3454,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         let mut mock = MockGraph::start(vec![
             Response::json(json!({"value":[]})),
@@ -3425,6 +3559,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         // That its server has no password is told once, so an answer that waits
         // for one tells nothing new. One to an event that is gone is through.
@@ -3477,6 +3612,7 @@ mod tests {
                 account_id: 1,
                 metered: false,
                 in_front: true,
+                mail: None,
             };
             let mut mock = MockGraph::start(vec![Response {
                 status,
@@ -3596,6 +3732,7 @@ mod tests {
                 account_id: 1,
                 metered: false,
                 in_front: true,
+                mail: None,
             };
             let body = if status == 404 {
                 json!({"error":{"code":"ErrorItemNotFound", "message":"instance not visible yet"}})
@@ -3865,6 +4002,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         let missing = || Response {
             status: 404,
@@ -4148,6 +4286,7 @@ mod tests {
             account_id: 1,
             metered: false,
             in_front: true,
+            mail: None,
         };
         let mut mock = MockGraph::start(vec![
             Response { status: 204, body: serde_json::Value::Null },

@@ -5,6 +5,7 @@
 
 use super::*;
 use flectar_mail_core::link_safety::shown_email;
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::future::Future;
 
 struct Controller {
@@ -78,7 +79,7 @@ impl Controller {
 
     fn raw_address(&self, reader: &ReaderRef) -> String {
         crate::reader_host::shown_message(&self.state, reader.key())
-            .map(|message| message.address)
+            .map(|message| message.address.clone())
             .unwrap_or_else(|| reader.ui().get_selected_address().to_string())
     }
 
@@ -299,7 +300,7 @@ impl Controller {
         apply: impl FnOnce(ReaderRef, Result<T, String>) + 'static,
     ) {
         let host = host.clone();
-        let task = self.runtime.spawn(work);
+        let task = self.runtime.spawn_task(work);
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
@@ -320,7 +321,7 @@ impl Controller {
         apply: impl FnOnce(AppWindow, Result<T, String>) + 'static,
     ) {
         let weak = self.app.clone();
-        let task = self.runtime.spawn(work);
+        let task = self.runtime.spawn_task(work);
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));

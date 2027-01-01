@@ -1,6 +1,7 @@
 //! Whether an account's archived mail goes to folders by its date, chosen
 //! with its folders in the settings (ui/archive-by-date.slint).
 
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::{cell::RefCell, rc::Rc};
 
 use flectar_mail_core::archive_by_date::ArchiveBy;
@@ -53,7 +54,7 @@ fn read(
         return;
     };
     let app = app.as_weak();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let account = i64::from(account_id);
         let saved = match change {
             Some(change) => core.set_archive_by(account, change).await,

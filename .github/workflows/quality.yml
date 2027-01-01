@@ -129,8 +129,12 @@ jobs:
         run: python3 scripts/verify-vello.py
       - name: Verify the winit patches
         run: python3 scripts/verify-winit.py
+      - name: Verify the softbuffer patches
+        run: python3 scripts/verify-softbuffer.py
       - name: Verify the jmap-client patches
         run: python3 scripts/verify-jmap-client.py
+      - name: Verify the rustls-platform-verifier patch
+        run: python3 scripts/verify-rustls-platform-verifier.py
       - name: Verify and test the smithay-clipboard file drop patch
         run: |
           python3 scripts/verify-smithay-clipboard.py
@@ -154,6 +158,7 @@ jobs:
           python3 scripts/test-wait-for-first-macs.py
           python3 scripts/test-pdf-packaging.py
           python3 scripts/test-android-jni.py
+          python3 scripts/test-thread-keys.py
           python3 scripts/test-android-oauth.py
           python3 scripts/test-android-signing.py
           python3 scripts/test-macos-signing-setup.py
@@ -414,6 +419,11 @@ jobs:
         if: matrix.name == 'Windows' && (success() || failure())
         shell: bash
         run: cargo clippy -p flectar-mail --features look-windows --locked -- -D warnings
+      # The patch changes the crate on Windows alone, so its tests run there.
+      - name: Test the certificate checks on Windows
+        if: matrix.name == 'Windows' && (success() || failure())
+        shell: bash
+        run: cargo test --manifest-path crates/rustls-platform-verifier/Cargo.toml --lib --locked --target-dir target/rustls-platform-verifier-tests
       # The colors from the wallpaper are the only Rust code this look has for
       # one system alone (src/look/material.rs, platform/android/src/wallpaper.rs).
       - name: Lint the Material-style look on Android

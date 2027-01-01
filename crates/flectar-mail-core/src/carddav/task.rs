@@ -134,7 +134,7 @@ pub fn spawn(
     let (cycles, seen) = watch::channel(Cycles::default());
     let reasons = Reasons::default();
     let handed = reasons.clone();
-    let task = tokio::spawn(async move {
+    let task = crate::tasks::spawn(async move {
         // The first cycle refreshes them: the app may not run for as long as
         // a refresh takes to come due.
         let mut looks = Looks::default();

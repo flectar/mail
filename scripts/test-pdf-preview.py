@@ -4,6 +4,8 @@
 Usage: python3 scripts/test-pdf-preview.py target/debug/flectar-mail [output.png]
 Creates an original two-page vector/text fixture and checks page selection,
 colors, dimensions, malformed inputs and protocol limits. Requires staged PDFium.
+The worker gets the opened file as its standard input, and the page and
+how it is shown as arguments.
 On Linux it repeats the checks as on a kernel without Landlock, where the
 worker's sandbox blocks all file access instead.
 """
@@ -13,6 +15,7 @@ import platform
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -36,8 +39,8 @@ def fixture():
 def png(path, width, height, pixels):
     def chunk(kind, value):
         return struct.pack(">I", len(value)) + kind + value + struct.pack(">I", zlib.crc32(kind + value))
-    raw = b"".join(b"\0" + pixels[y * width * 4:(y + 1) * width * 4] for y in range(height))
-    pathlib.Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+    raw = b"".join(b"\0" + pixels[y * width * 3:(y + 1) * width * 3] for y in range(height))
+    pathlib.Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
 # seccomp_data.arch for the architectures whose landlock_create_ruleset is 444.
@@ -81,24 +84,46 @@ def check(binary, output=None):
 def check_mode(binary, output, preexec):
     mode = " without Landlock" if preexec else ""
     data = fixture()
-    for index, zoom in [(0, 100), (1, 100), (0, 200)]:
+
+    def run(document, *arguments):
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "document"
+            path.write_bytes(document)
+            with path.open("rb") as file:
+                return subprocess.run([binary, "--render-pdf-page", *arguments], stdin=file, capture_output=True, timeout=22, preexec_fn=preexec)
+
+    for index, shown, side in [(0, "zoom,1,1", 1440), (1, "zoom,1,0.5", 720), (0, "fit,900,300,16,1.5", 1326), (0, "zoom,3,2", 2880)]:
         start = time.monotonic()
-        result = subprocess.run([binary, "--render-pdf-page"], input=struct.pack("<III", index, zoom, len(data)) + data, capture_output=True, timeout=22, preexec_fn=preexec)
+        result = run(data, str(index), shown)
         assert result.returncode == 0, (result.returncode, result.stderr.decode(errors="replace"))
-        magic, count, width, height = struct.unpack("<4sIII", result.stdout[:16])
-        pixels = result.stdout[16:]
-        assert magic == b"FPD1" and count == 2
-        assert 0 < width <= 2880 and 0 < height <= 2880
-        assert len(pixels) == width * height * 4
-        center = pixels[(height // 2 * width + width // 2) * 4:][:4]
-        expected = (26, 102, 204, 255) if index == 0 else (204, 51, 26, 255)
+        magic, count, width, height, page_width, page_height = struct.unpack("<4sIIIff", result.stdout[:24])
+        pixels = result.stdout[24:]
+        assert magic == b"FPD2" and count == 2
+        assert (width, height) == (side, side) and (page_width, page_height) == (1440, 1440)
+        assert len(pixels) == width * height * 3
+        center = pixels[(height // 2 * width + width // 2) * 3:][:3]
+        expected = (26, 102, 204) if index == 0 else (204, 51, 26)
         assert all(abs(a - b) <= 1 for a, b in zip(center, expected)), center
-        print(f"Page {index + 1} at {zoom}%{mode}: {width}x{height}, {time.monotonic() - start:.3f}s")
-        if output and index == 0 and zoom == 100: png(output, width, height, pixels)
-    for payload in [struct.pack("<III", 9, 100, len(data)) + data, struct.pack("<III", 0, 100, 4) + b"oops", struct.pack("<III", 0, 100, 16 * 1024 * 1024 + 1), struct.pack("<III", 0, 999, 0), b"short"]:
-        result = subprocess.run([binary, "--render-pdf-page"], input=payload, capture_output=True, timeout=22, preexec_fn=preexec)
-        assert result.returncode != 0 and not result.stdout
-    print(f"PASS{mode}: pages, zoom, bitmap bounds, colors, malformed input and oversized requests")
+        print(f"Page {index + 1} at {shown}{mode}: {width}x{height}, {time.monotonic() - start:.3f}s")
+        if output and side == 1440: png(output, width, height, pixels)
+    limit = 16 * 1024 * 1024
+    for document, *arguments in [
+        (data, "9", "zoom,1,1"),
+        (data, "-1", "zoom,1,1"),
+        (data, "0", "zoom,1,0"),
+        (data, "0", "zoom,inf,1"),
+        (data, "0", "fit,900,300"),
+        (data, "0"),
+        (data,),
+        (b"oops", "0", "zoom,1,1"),
+        (b"%PDF-1.4 and nothing else", "0", "zoom,1,1"),
+        (b"\n" + data, "0", "zoom,1,1"),
+        (data + bytes(limit + 1 - len(data)), "0", "zoom,1,1"),
+        (b"", "0", "zoom,1,1"),
+    ]:
+        result = run(document, *arguments)
+        assert result.returncode != 0 and not result.stdout, arguments
+    print(f"PASS{mode}: pages, sizes, bitmap bounds, colors, malformed input and oversized requests")
 
 
 if __name__ == "__main__":

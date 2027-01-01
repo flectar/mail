@@ -6,7 +6,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 use core::ops::{Deref, DerefMut};
-use fontdb::{FaceInfo, Query, Style};
+use fontdb::{FaceInfo, Family, Query, Style};
 use skrifa::raw::{ReadError, TableProvider as _};
 use skrifa::MetadataProvider;
 
@@ -26,22 +26,13 @@ pub struct FontMatchKey {
     pub(crate) font_weight: u16,
     pub(crate) font_stretch: u16,
     pub(crate) id: fontdb::ID,
-    pub(crate) variable_weight_match: bool,
 }
 
 impl FontMatchKey {
-    fn new(attrs: &Attrs, face: &FaceInfo, db: &fontdb::Database) -> FontMatchKey {
+    fn new(attrs: &Attrs, face: &FaceInfo) -> FontMatchKey {
         // TODO: smarter way of detecting emoji
         let not_emoji = !face.post_script_name.contains("Emoji");
         let font_weight_diff = attrs.weight.0.abs_diff(face.weight.0);
-
-        let variable_weight_match = font_weight_diff != 0
-            && db.with_face_data(face.id, |font_data, face_index| {
-                let font_ref = skrifa::FontRef::from_index(font_data, face_index).ok()?;
-                let axis = font_ref.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
-                let w = attrs.weight.0 as f32;
-                Some(w >= axis.min_value() && w <= axis.max_value())
-            }) == Some(Some(true));
         let font_weight = face.weight.0;
         let font_stretch_diff = attrs.stretch.to_number().abs_diff(face.stretch.to_number());
         let font_stretch = face.stretch.to_number();
@@ -64,8 +55,32 @@ impl FontMatchKey {
             font_weight,
             font_stretch,
             id,
-            variable_weight_match,
         }
+    }
+}
+
+/// The weights each variable font has, read from its file the first time its family is asked
+/// for in another weight than the file's own.
+#[derive(Default)]
+struct WeightRanges(HashMap<fontdb::ID, Option<(f32, f32)>>);
+
+impl WeightRanges {
+    /// Whether the face of `key`, from a list for text of `weight`, has that weight.
+    fn cover(&mut self, db: &fontdb::Database, key: &FontMatchKey, weight: fontdb::Weight) -> bool {
+        let weight = f32::from(weight.0);
+        key.font_weight_diff == 0
+            || self
+                .0
+                .entry(key.id)
+                .or_insert_with(|| {
+                    db.with_face_data(key.id, |font_data, face_index| {
+                        let font_ref = skrifa::FontRef::from_index(font_data, face_index).ok()?;
+                        let axis = font_ref.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
+                        Some((axis.min_value(), axis.max_value()))
+                    })
+                    .flatten()
+                })
+                .is_some_and(|(min, max)| weight >= min && weight <= max)
     }
 }
 
@@ -152,6 +167,9 @@ pub struct FontSystem {
 
     /// Cache for font matches.
     font_matches_cache: HashMap<FontMatchAttrs, Arc<Vec<FontMatchKey>>>,
+
+    /// Cache for the weights of variable fonts.
+    weight_ranges: WeightRanges,
 
     /// Scratch buffer for shaping and laying out.
     pub(crate) shape_buffer: ShapeBuffer,
@@ -262,6 +280,7 @@ impl FontSystem {
             per_script_monospace_font_ids,
             font_cache: HashMap::default(),
             font_matches_cache: HashMap::default(),
+            weight_ranges: WeightRanges::default(),
             font_codepoint_support_info_cache: HashMap::default(),
             monospace_fallbacks_buffer: BTreeSet::default(),
             #[cfg(feature = "shape-run-cache")]
@@ -290,6 +309,7 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.weight_ranges.0.clear();
         &mut self.db
     }
 
@@ -373,7 +393,7 @@ impl FontSystem {
                 let mut font_match_keys = self
                     .db
                     .faces()
-                    .map(|face| FontMatchKey::new(attrs, face, &self.db))
+                    .map(|face| FontMatchKey::new(attrs, face))
                     .collect::<Vec<_>>();
 
                 // Sort so we get the keys with weight_offset=0 first
@@ -399,7 +419,7 @@ impl FontSystem {
                         font_match_keys.insert(0, match_key);
                     } else if let Some(face) = self.db.face(id) {
                         // else insert in front
-                        let match_key = FontMatchKey::new(attrs, face, &self.db);
+                        let match_key = FontMatchKey::new(attrs, face);
                         font_match_keys.insert(0, match_key);
                     } else {
                         log::error!("Could not get face from db, that should've been there.");
@@ -415,6 +435,25 @@ impl FontSystem {
                 Arc::new(font_match_keys)
             })
             .clone()
+    }
+
+    /// Where the first face of `family` with `weight` is in `keys`, a list for text of that
+    /// weight. Only the files of faces of the family are read for their weights.
+    pub(crate) fn position_in_family(
+        &mut self,
+        keys: &[FontMatchKey],
+        family: &Family<'_>,
+        weight: fontdb::Weight,
+    ) -> Option<usize> {
+        let Self {
+            db, weight_ranges, ..
+        } = self;
+        let name = db.family_name(family);
+        keys.iter().position(|key| {
+            db.face(key.id)
+                .is_some_and(|face| face.families.iter().any(|(family, _)| family == name))
+                && weight_ranges.cover(db, key, weight)
+        })
     }
 
     #[cfg(feature = "std")]

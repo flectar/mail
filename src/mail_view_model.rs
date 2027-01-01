@@ -9,6 +9,7 @@ use crate::mail_scope::{category_role, label_category, label_role};
 use chrono::{Datelike, Timelike};
 use flectar_mail_core::autolabel::Category;
 use std::collections::BTreeSet;
+use flectar_mail_core::tasks::SpawnTask as _;
 
 pub(super) fn refresh_from_source(
     app: &AppWindow,
@@ -209,7 +210,7 @@ pub(super) fn apply_background_mail_page(
     let end_out_of_sight = end_out_of_sight(app);
     let selection_removed = {
         let mut state = state.borrow_mut();
-        state.labels = labels;
+        state.labels = Rc::new(labels);
         let mut old_messages = std::mem::take(&mut state.messages);
         let old_order = filtered_messages(
             &old_messages,
@@ -312,9 +313,14 @@ pub(super) fn apply_background_mail_page(
         // not `selected_id`: callers are free to clear or redirect the latter
         // before refreshing, and doing so must not be able to make this look
         // like "nothing needs repainting" when the previously-rendered
-        // message is in fact gone.
-        let removed = state
-            .rendered_id
+        // message is in fact gone. A hidden window without its mail view has
+        // yet to show the message that took the place of one that is gone.
+        let shown = if app.get_view_released() {
+            kept_conversation(&state)
+        } else {
+            state.rendered_id
+        };
+        let removed = shown
             .filter(|rendered_id| !state.messages.iter().any(|row| row.id == *rendered_id));
         if let Some(removed_id) = removed {
             // Archiving or trashing the open message should advance to the
@@ -415,7 +421,7 @@ fn left_out_unasked(state: &InboxState, page: &mail::MailPage, acted_on_ids: &[i
 }
 
 /// Offer the rows before a list opened further down.
-fn add_earlier_row(entries: &mut Vec<MailListEntry>, window_start: Option<MailCursor>) {
+fn add_earlier_row(entries: &mut Vec<ListRow>, window_start: Option<MailCursor>) {
     if window_start.is_some() {
         entries.insert(0, earlier_entry());
     }
@@ -423,7 +429,7 @@ fn add_earlier_row(entries: &mut Vec<MailListEntry>, window_start: Option<MailCu
 
 /// Say how much older unread mail only the server has, at the list's old
 /// end.
-fn add_server_only_note(entries: &mut Vec<MailListEntry>, count: u32, order: ListOrder) {
+fn add_server_only_note(entries: &mut Vec<ListRow>, count: u32, order: ListOrder) {
     if count == 0 {
         return;
     }
@@ -493,7 +499,7 @@ pub(super) fn prepend_mail_page(
             .and(state.messages.first())
             .map(|first| mail::cursor_before_row(first, state.list_order));
         state.window_start = window_start;
-        state.labels = page.labels;
+        state.labels = Rc::new(page.labels);
     }
     // As with pagination, only the list changes.
     refresh_rows_only(app, state, runtime);
@@ -539,7 +545,7 @@ pub(super) fn append_mail_page(
             .filter(|message| known_ids.insert(message.id)),
     );
     state_mut.messages.extend(apart);
-    state_mut.labels = page.labels;
+    state_mut.labels = Rc::new(page.labels);
     state_mut.next_cursor = page.next_cursor;
     drop(state_mut);
 
@@ -590,12 +596,15 @@ pub(super) fn select_message(
 }
 
 /// Reads ahead the stored conversations of the rows above and below the
-/// selected one, for `select_message` to open at once.
+/// selected one, for `select_message` to open at once, while mail shows.
 pub(super) fn prefetch_neighbours(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) {
+    if !mail_shows(app) {
+        return;
+    }
     let ids = [app.get_next_email_id(), app.get_previous_email_id()];
     let Ok(state) = state.try_borrow() else {
         return;
@@ -651,6 +660,12 @@ fn adjacent_message_ids<M: std::borrow::Borrow<MailMessage>>(
     (previous_id, next_id)
 }
 
+/// Whether there is a mail view: another view can show, and a hidden window
+/// lets go of its own.
+pub(crate) fn mail_shows(app: &AppWindow) -> bool {
+    app.get_active_view() == "mail" && !app.get_view_released()
+}
+
 /// Mail gives way to another view. Its reader lets go of the message, thus
 /// the next one shows together with the list.
 pub(super) fn leave_mail(app: &AppWindow, state: &mut InboxState) {
@@ -660,7 +675,7 @@ pub(super) fn leave_mail(app: &AppWindow, state: &mut InboxState) {
     clear_reader_projection(&ReaderRef::main(app));
     let reader = app.global::<ReaderUi>();
     reader.set_selected_source("".into());
-    reader.set_selected_plain_text("".into());
+    reader.set_has_plain_text(false);
     // The next reader starts at the top, and tabs scroll it back.
     reader.set_email_scroll_y(0.0);
 }
@@ -670,7 +685,7 @@ pub(super) fn render_current(
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
 ) -> Result<(), String> {
-    if app.get_active_view() != "mail" {
+    if !mail_shows(app) {
         crate::body_prefetch::clear();
         next_reader_generation();
         OPENING.set(None);
@@ -678,6 +693,34 @@ pub(super) fn render_current(
         mail_work::stop_keeping(&state);
         state.email_renderer.borrow_mut().clear();
         release_unselected_bodies(&mut state.messages, None);
+        // The window comes back to the message of the conversation it left.
+        if app.get_view_released()
+            && let Some(owner) = state.conversation_owner_id
+            && let Some(message) = state
+                .conversation_messages
+                .get(state.conversation_selected_index)
+        {
+            let shown = message.id;
+            state.restore_thread_message =
+                message_to_reopen(&state, owner).map(|message| (owner, message));
+            let mut renderer = state.email_renderer.borrow_mut();
+            // Mail that comes meanwhile gets here again, with nothing to take.
+            if let Some(end) = renderer.repeated_end.take() {
+                renderer.left_end = Some((shown, end));
+            }
+        }
+        // The message shown last is gone, and the one after it opens when the
+        // window shows.
+        if app.get_view_released() && state.rendered_id != state.selected_id {
+            state.rendered_id = None;
+            // What to reopen in it went with it.
+            if state
+                .restore_thread_message
+                .is_some_and(|(conversation, _)| Some(conversation) != state.selected_id)
+            {
+                state.restore_thread_message = None;
+            }
+        }
         state.conversation_owner_id = None;
         state.conversation_messages.clear();
         state.conversation_selected_index = 0;
@@ -758,7 +801,7 @@ pub(super) fn render_current(
             state.favicon_icons.clone(),
             state.search_filter.clone(),
             state.inbox_count,
-            state.labels.clone(),
+            Rc::clone(&state.labels),
             state.account_presentation.clone(),
         )
     };
@@ -796,15 +839,19 @@ pub(super) fn render_current(
             let colors = crate::message_appearance::EmailAppearance::from_app(app);
             core.repeated_ends
                 .show(thread_id, row.message_id, &windows, colors);
+            core.ask_for_pictures_again(thread_id);
         }
         // A conversation read ahead opens with its body now
         // instead of a frame after the snippet. It is loaded again when it
         // shows, as an uncached row would be, in case it changed. A new list
         // doesn't wait for a long one, which takes a while to lay out.
         if let Some(id) = selected_id
-            && state.restore_thread_message.is_none()
             && let Some(row) = state.messages.iter().find(|row| row.id == id).cloned()
             && let Some(mut conversation) = crate::body_prefetch::take(&row)
+            // A restored tab reopens the message it had open.
+            && state
+                .restore_thread_message
+                .is_none_or(|(_, message)| i64::from(message) == conversation.opens_on)
             && !conversation.messages.is_empty()
             && !(new_list && mail_work::opens_long(&conversation))
         {
@@ -837,12 +884,10 @@ pub(super) fn render_current(
 
     let (
         selected_email,
-        projected_rows,
         list_projection,
         previous_email_id,
         next_email_id,
-        visible_domains,
-        email_rows,
+        listed,
         mail_list_entries,
     ) = {
         let state = state.borrow();
@@ -857,17 +902,8 @@ pub(super) fn render_current(
         let selected_email = selected_id
             .and_then(|id| visible.iter().find(|email| email.id == id))
             .map(|email| (**email).clone());
-        let projected_rows = make_rows(
-            visible,
-            selected_id,
-            &checked_ids,
-            &favicon_icons,
-            &labels,
-            &account_presentation,
-        );
         let mut list_projection = project_mail_list(
             visible,
-            &projected_rows,
             &state.mail_groups,
             query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
@@ -884,29 +920,23 @@ pub(super) fn render_current(
         let (previous_email_id, next_email_id) = adjacent_message_ids(visible, selected_id);
         (
             selected_email,
-            projected_rows,
             list_projection,
             previous_email_id,
             next_email_id,
-            visible
-                .iter()
-                .map(|message| message.domain.clone())
-                .collect::<Vec<_>>(),
-            Rc::clone(&state.email_rows),
+            visible.iter().copied().cloned().collect::<Vec<_>>(),
             Rc::clone(&state.mail_list_entries),
         )
     };
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
-    reconcile_model_rows_by(
-        &mail_list_entries,
+    app.set_email_count(i32::try_from(listed.len()).unwrap_or(i32::MAX));
+    mail_list_entries.show(
         list_projection,
-        mail_list_entry_key,
-        same_mail_list_entry,
+        RowLook {
+            selected_id,
+            checked_ids,
+            favicon_icons: Rc::clone(&favicon_icons),
+            labels,
+            account_presentation,
+        },
     );
     server_search::show(app, &state.borrow());
     crate::whole_list::show(app, state, visible_ids.len());
@@ -939,8 +969,8 @@ pub(super) fn render_current(
     }
     app.set_previous_email_id(previous_email_id);
     app.set_next_email_id(next_email_id);
-    state.borrow().queue_warm_start_update();
-    schedule_favicon_fetches(app, state, runtime, &visible_domains);
+    crate::startup::warm_start_changed(state);
+    schedule_favicon_fetches(app, state, runtime, &listed);
     // Conversation windows show the labels the list's rows have now.
     #[cfg(desktop)]
     crate::reader_window::list_changed();
@@ -953,7 +983,7 @@ pub(super) fn render_current(
         // message, header and body, until then, and both change in the same
         // frame. A newer render drops the wait, so messages passed on the way
         // are never shown. A new list has no highlight to show before, and
-        // shows together with its message.
+        // shows together with its message, or at a start right before it.
         let generation = next_reader_generation();
         let waiting = OPENING.take();
         let opening = if selection_changed {
@@ -991,25 +1021,41 @@ pub(super) fn render_current(
                     &email_renderer,
                     use_wgpu,
                     using_core,
-                )
+                )?;
+                // The highlight was drawn a moment ago.
+                crate::window_chrome::draw_at_once(app.window());
+                Ok(())
             }
         };
+        let body_read = !using_core || conversation_read(&state.borrow(), email_id);
+        // At a start the list shows before its message is read. The reader is
+        // still empty then, so nothing old stays beside the list meanwhile.
+        let waits_for_body =
+            new_list && AFTER_SAVED_LIST.take() && !body_read && !app.get_has_selected();
         if let Some(opening) = opening
             && !opening.highlighted
-            && !new_list
+            && (!new_list || waits_for_body)
             && crate::next_frame::is_reported()
             && shows_message_beside_list(app)
         {
-            let body_read = !using_core || conversation_read(&state.borrow(), email_id);
             if !body_read {
                 app.global::<EmailReader>().invoke_ensure_body(email_id);
             }
-            OPENING.set(Some(opening));
             let show = move || {
                 if let Err(error) = show() {
                     tracing::warn!(%error, "a message could not be shown");
                 }
             };
+            if waits_for_body {
+                OPENING.set(Some(Opening {
+                    highlighted: true,
+                    ..opening
+                }));
+                Timer::single_shot(BODY_WAIT, show);
+                return Ok(());
+            }
+            OPENING.set(Some(opening));
+            crate::window_chrome::draw_press_at_once(app.window());
             let app = app.as_weak();
             crate::next_frame::after_next_frame(move || {
                 if READER_GENERATION.get() != generation {
@@ -1081,9 +1127,8 @@ pub(super) fn render_current(
         crate::ai_features::clear(&ReaderRef::main(app));
         crate::quick_reply::clear(&ReaderRef::main(app));
         app.global::<EmailReader>().set_message_id(-1);
-        app.global::<EmailReader>().set_authored_text("".into());
         app.global::<EmailReader>().set_notice("".into());
-        app.global::<ReaderUi>().set_selected_plain_text("".into());
+        app.global::<ReaderUi>().set_has_plain_text(false);
         app.global::<ReaderUi>().set_selected_source("".into());
         app.global::<ReaderUi>().set_selected_text("".into());
         app.global::<ReaderUi>().set_has_selection(false);
@@ -1104,6 +1149,14 @@ thread_local! {
     static READER_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The newly selected message the reader doesn't show yet, if any.
     static OPENING: std::cell::Cell<Option<Opening>> = const { std::cell::Cell::new(None) };
+    /// Whether the window still shows the list the last run saved.
+    static AFTER_SAVED_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called at a start once the list the last run saved is in the window: the
+/// next list takes its place, and shows right before its message is read.
+pub(super) fn saved_list_shows() {
+    AFTER_SAVED_LIST.set(true);
 }
 
 /// How long a newly selected message waits for its body once its row is
@@ -1284,7 +1337,7 @@ fn show_selected(
         });
     if reload
         || (using_core || display_email.body_pending)
-            && (!conversation_ready || display_email.html.is_none())
+            && (!conversation_ready || !display_email.has_body())
     {
         app.global::<EmailReader>()
             .invoke_ensure_body(if conversation_ready {
@@ -1512,6 +1565,10 @@ pub(super) fn select_thread_message(
             return Ok(());
         }
         state.conversation_selected_index = index;
+        let thread_id = selected_row(&state).and_then(|row| row.thread_id);
+        if let (Some(core), Some(thread_id)) = (&state.core, thread_id) {
+            core.ask_for_pictures_again(thread_id);
+        }
     }
     app.global::<ReaderUi>().set_text_mode(false);
     app.global::<ReaderUi>().set_source_mode(false);
@@ -1798,7 +1855,8 @@ fn label_color(value: &str) -> slint::Color {
 
 pub(super) fn release_unselected_bodies(messages: &mut [MailMessage], selected: Option<i32>) {
     for message in messages {
-        if Some(message.id) != selected {
+        // A message written to is no longer shared with the list.
+        if Some(message.id) != selected && (message.has_body() || !message.body_pending) {
             message.html = None;
             message.text = None;
             message.body_pending = true;
@@ -1846,6 +1904,23 @@ pub(super) fn filtered_messages<'a>(
             .any(|field| field.to_lowercase().contains(&query))
         })
         .collect()
+}
+
+/// The messages the list has, also those in a closed date section.
+pub(super) fn listed_ids(state: &InboxState) -> Vec<i32> {
+    let messages = filtered_messages(
+        &state.messages,
+        state.scope,
+        if state.using_core { "" } else { &state.query },
+        &state.search_filter,
+        open_conversation(state),
+    );
+    let count = if state.using_core {
+        messages.len()
+    } else {
+        paged_visible_count(state.page, messages.len())
+    };
+    messages[..count].iter().map(|message| message.id).collect()
 }
 
 /// The open conversation's thread when mail in it changed while another view
@@ -1920,51 +1995,6 @@ pub(super) fn scope_matches(email: &MailMessage, scope: Scope) -> bool {
             true
         }
     }
-}
-
-// Compare visible contents: empty Slint images are not reflexively equal,
-// and freshly projected label models have different identities.
-pub(super) fn same_email_row(a: &EmailRow, b: &EmailRow) -> bool {
-    a.id == b.id
-        && a.avatar_tone == b.avatar_tone
-        && a.account_id == b.account_id
-        && a.account == b.account
-        && a.account_color == b.account_color
-        && a.account_profile == b.account_profile
-        && a.show_account_marker == b.show_account_marker
-        && a.folder == b.folder
-        && a.sender == b.sender
-        && a.address == b.address
-        && a.initials == b.initials
-        && a.has_favicon == b.has_favicon
-        && a.subject == b.subject
-        && a.preview == b.preview
-        && a.time == b.time
-        && a.to_others == b.to_others
-        && a.recipient == b.recipient
-        && a.size == b.size
-        && a.mailbox == b.mailbox
-        && a.mailbox_role == b.mailbox_role
-        && a.unread == b.unread
-        && a.starred == b.starred
-        && a.has_attachments == b.has_attachments
-        && a.has_replied == b.has_replied
-        && a.reply_due == b.reply_due
-        && a.ignored == b.ignored
-        && a.high_importance == b.high_importance
-        && a.message_count == b.message_count
-        && a.counts_unsent == b.counts_unsent
-        && a.label_summary == b.label_summary
-        && a.label_categories.iter().eq(b.label_categories.iter())
-        && a.account_uses_labels == b.account_uses_labels
-        && a.verification_code == b.verification_code
-        && a.attachment == b.attachment
-        && a.attachment_total == b.attachment_total
-        && a.limits == b.limits
-        && a.selected == b.selected
-        && a.checked == b.checked
-        && (!a.has_favicon || (a.favicon == b.favicon && a.favicon_small == b.favicon_small))
-        && a.labels.iter().eq(b.labels.iter())
 }
 
 pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
@@ -2273,14 +2303,13 @@ pub(super) fn refresh_rows_only(
         selected_id,
         checked_ids,
         selected_email,
-        projected_rows,
         list_projection,
         neighbors,
-        visible_domains,
-        email_rows,
+        listed,
         mail_list_entries,
         labels,
         favicon_icons,
+        account_presentation,
     ) = {
         let state = state.borrow();
         let messages = filtered_messages(
@@ -2309,17 +2338,8 @@ pub(super) fn refresh_rows_only(
         let selected_email = selected_id
             .and_then(|id| visible.iter().find(|email| email.id == id))
             .map(|email| (**email).clone());
-        let projected_rows = make_rows(
-            visible,
-            selected_id,
-            &checked_ids,
-            &state.favicon_icons,
-            &state.labels,
-            &state.account_presentation,
-        );
         let mut list_projection = project_mail_list(
             visible,
-            &projected_rows,
             &state.mail_groups,
             state.query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
@@ -2337,17 +2357,13 @@ pub(super) fn refresh_rows_only(
             selected_id,
             checked_ids,
             selected_email,
-            projected_rows,
             list_projection,
             adjacent_message_ids(visible, selected_id),
-            visible
-                .iter()
-                .map(|message| message.domain.clone())
-                .collect::<Vec<_>>(),
-            Rc::clone(&state.email_rows),
+            visible.iter().copied().cloned().collect::<Vec<_>>(),
             Rc::clone(&state.mail_list_entries),
-            state.labels.clone(),
+            Rc::clone(&state.labels),
             state.favicon_icons.clone(),
+            state.account_presentation.clone(),
         )
     };
     {
@@ -2355,18 +2371,17 @@ pub(super) fn refresh_rows_only(
         state.selected_id = selected_id;
         state.checked_ids.clone_from(&checked_ids);
     }
-    let shown = projected_rows.len();
-    reconcile_model_rows_by(
-        &email_rows,
-        projected_rows,
-        |row| row.id,
-        same_email_row,
-    );
-    reconcile_model_rows_by(
-        &mail_list_entries,
+    let shown = listed.len();
+    app.set_email_count(i32::try_from(shown).unwrap_or(i32::MAX));
+    mail_list_entries.show(
         list_projection,
-        mail_list_entry_key,
-        same_mail_list_entry,
+        RowLook {
+            selected_id,
+            checked_ids,
+            favicon_icons: Rc::clone(&favicon_icons),
+            labels: Rc::clone(&labels),
+            account_presentation,
+        },
     );
     server_search::show(app, &state.borrow());
     crate::whole_list::show(app, state, shown);
@@ -2422,7 +2437,7 @@ pub(super) fn refresh_rows_only(
             reconcile_model_rows_by(&rows, thread_rows, |row| row.index, PartialEq::eq);
         }
     }
-    schedule_favicon_fetches(app, state, runtime, &visible_domains);
+    schedule_favicon_fetches(app, state, runtime, &listed);
     // Conversation windows show the labels the list's rows have now.
     #[cfg(desktop)]
     crate::reader_window::list_changed();
@@ -2505,7 +2520,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     app.set_unified_count(sidebar_badge_text(inbox_count).into());
     app.set_search_filter(search_filter.into());
     app.set_can_load_more(can_load_more);
-    state.borrow().queue_warm_start_update();
+    crate::startup::warm_start_changed(state);
 }
 
 pub(super) fn sidebar_badge_text(count: usize) -> String {
@@ -2520,7 +2535,7 @@ pub(super) fn schedule_favicon_fetches(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
-    visible_domains: &[String],
+    listed: &[MailMessage],
 ) {
     let pixel_sides = (
         physical_pixel_side(SENDER_AVATAR_SMALL_SIDE, app.window().scale_factor()),
@@ -2536,7 +2551,7 @@ pub(super) fn schedule_favicon_fetches(
         if state.favicon_pixel_sides != pixel_sides {
             state.favicon_pixel_sides = pixel_sides;
             state.favicon_generation = state.favicon_generation.wrapping_add(1);
-            state.favicon_icons.clear();
+            state.favicon_icons = Rc::default();
             state.favicon_pending.clear();
             state.favicon_missing.clear();
         }
@@ -2565,13 +2580,13 @@ pub(super) fn schedule_favicon_fetches(
     {
         let mut state = state.borrow_mut();
         let mut domains = HashSet::new();
-        for domain in visible_domains
+        for domain in listed
             .iter()
-            .map(String::as_str)
+            .map(|message| message.domain.as_str())
             .chain(conversation_domains.iter().map(String::as_str))
             .filter(|domain| !domain.is_empty())
         {
-            if to_fetch.len() >= slots || !domains.insert(domain.to_owned()) {
+            if to_fetch.len() >= slots || !domains.insert(domain) {
                 continue;
             }
             if state.favicon_icons.contains_key(domain)
@@ -2593,7 +2608,7 @@ pub(super) fn schedule_favicon_fetches(
     for domain in to_fetch {
         let loader = loader.clone();
         let tx = tx.clone();
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let result = loader.load(&domain, pixel_sides.0, pixel_sides.1).await;
             let _ = tx
                 .send(FaviconUpdate {
@@ -2658,7 +2673,7 @@ pub(super) fn schedule_profile_avatar_fetches(
     for (account_id, source_url) in to_fetch {
         let loader = loader.clone();
         let tx = tx.clone();
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let images = loader.load(&source_url, pixel_sides.0, pixel_sides.1).await;
             let _ = tx
                 .send(ProfileAvatarUpdate {
@@ -2969,24 +2984,28 @@ mod tests {
     use super::*;
     use crate::mail_scope::LabelKind;
 
+    fn shown(rows: &[ListRow]) -> Vec<MailListEntry> {
+        let model = MailListModel::default();
+        model.show(rows.to_vec(), RowLook::default());
+        model.iter().collect()
+    }
+
     #[test]
     fn the_note_on_mail_only_on_the_server_is_at_the_lists_old_end() {
-        let row = |id| MailListEntry {
-            email: EmailRow {
-                id,
-                ..Default::default()
-            },
-            ..Default::default()
+        let row = |id| ListRow::Message {
+            message: message(id),
+            group_key: Default::default(),
+            index: 0,
         };
         let mut newest_first = vec![row(2), row(1)];
         add_server_only_note(&mut newest_first, 4, ListOrder::NewestFirst);
-        assert_eq!(newest_first[2].group_kind, "server-only");
-        assert_eq!(newest_first[2].group_count, 4);
+        assert_eq!(shown(&newest_first)[2].group_kind, "server-only");
+        assert_eq!(shown(&newest_first)[2].group_count, 4);
 
         let mut oldest_first = vec![row(1), row(2)];
         add_server_only_note(&mut oldest_first, 4, ListOrder::OldestFirst);
-        assert_eq!(oldest_first[0].group_kind, "server-only");
-        assert_eq!(oldest_first[1].email.id, 1);
+        assert_eq!(shown(&oldest_first)[0].group_kind, "server-only");
+        assert_eq!(shown(&oldest_first)[1].email.id, 1);
 
         let mut none = vec![row(1)];
         add_server_only_note(&mut none, 0, ListOrder::OldestFirst);
@@ -2995,12 +3014,10 @@ mod tests {
 
     #[test]
     fn a_list_opened_further_down_starts_with_its_earlier_mail() {
-        let row = |id| MailListEntry {
-            email: EmailRow {
-                id,
-                ..Default::default()
-            },
-            ..Default::default()
+        let row = |id| ListRow::Message {
+            message: message(id),
+            group_key: Default::default(),
+            index: 0,
         };
         let mut window = vec![row(300)];
         let start = MailCursor::Thread(flectar_mail_core::models::ThreadCursor {
@@ -3008,8 +3025,8 @@ mod tests {
             thread_id: 299,
         });
         add_earlier_row(&mut window, Some(start));
-        assert_eq!(window[0].group_kind, "earlier");
-        assert_eq!(window[1].email.id, 300);
+        assert_eq!(shown(&window)[0].group_kind, "earlier");
+        assert_eq!(shown(&window)[1].email.id, 300);
         let mut whole = vec![row(1)];
         add_earlier_row(&mut whole, None);
         assert_eq!(whole.len(), 1);
@@ -3076,55 +3093,6 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_mail_rows_do_not_emit_updates() {
-        use slint::private_unstable_api::re_exports::{
-            ModelChangeListener, ModelChangeListenerContainer,
-        };
-        use std::pin::Pin;
-        #[derive(Default)]
-        struct Listener(Rc<RefCell<Vec<usize>>>);
-        impl ModelChangeListener for Listener {
-            fn row_changed(self: Pin<&Self>, row: usize) {
-                self.0.borrow_mut().push(row);
-            }
-            fn row_added(self: Pin<&Self>, _: usize, _: usize) {
-                panic!("unexpected insertion");
-            }
-            fn row_removed(self: Pin<&Self>, _: usize, _: usize) {
-                panic!("unexpected removal");
-            }
-            fn reset(self: Pin<&Self>) {
-                panic!("unexpected reset");
-            }
-        }
-        let messages = vec![message(1), message(2), message(3)];
-        let presentation = AccountPresentationSettings::default();
-        let project = |selected| {
-            make_rows(
-                &messages,
-                Some(selected),
-                &HashSet::new(),
-                &HashMap::new(),
-                &[],
-                &presentation,
-            )
-        };
-        let model = VecModel::from(project(1));
-        let changes = Rc::new(RefCell::new(Vec::new()));
-        let listener = Box::pin(ModelChangeListenerContainer::new(Listener(changes.clone())));
-        model
-            .model_tracker()
-            .attach_peer(listener.as_ref().model_peer());
-        reconcile_model_rows_by(&model, project(1), |row| row.id, same_email_row);
-        assert!(changes.borrow().is_empty());
-        reconcile_model_rows_by(&model, project(2), |row| row.id, same_email_row);
-        assert_eq!(*changes.borrow(), vec![0, 1]);
-        let mut updated = project(2);
-        updated[2].unread = !updated[2].unread;
-        assert!(!same_email_row(&model.row_data(2).unwrap(), &updated[2]));
-    }
-
-    #[test]
     fn unchanged_images_keep_their_identity() {
         let icon = FaviconImage {
             width: 1,
@@ -3139,7 +3107,7 @@ mod tests {
     fn browsing_keeps_only_the_selected_body_in_memory() {
         let mut rows: Vec<_> = (0..100).map(message).collect();
         for id in 0..100 {
-            rows[id].html = Some("<p>Large cached body</p>".repeat(10_000));
+            rows[id].html = Some("<p>Large cached body</p>".repeat(10_000).into());
             rows[id].text = Some("Large cached body".repeat(10_000));
             rows[id].body_pending = false;
             release_unselected_bodies(&mut rows, Some(id as i32));
@@ -3245,7 +3213,7 @@ mod tests {
     }
 
     pub(super) fn message(id: i32) -> MailMessage {
-        MailMessage {
+        MailMessage::from(MailContent {
             id,
             thread_id: Some(i64::from(id)),
             message_id: None,
@@ -3314,7 +3282,7 @@ mod tests {
             from_trash: false,
             archivable: Default::default(),
             archive_list: Default::default(),
-        }
+        })
     }
 
     #[test]
@@ -3461,10 +3429,10 @@ mod tests {
         assert_eq!(details.reply_to_addresses, "");
         assert_eq!(details.reply_to.row_count(), 2);
 
-        email.reply_to_line = Some(ReplyToLine {
+        email.reply_to_line = Some(Box::new(ReplyToLine {
             addresses: people,
             warning: true,
-        });
+        }));
         let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(
             details.reply_to.row_data(0).unwrap(),
@@ -3490,10 +3458,10 @@ mod tests {
             email: "pay@xn--pypal-4ve.com".into(),
         };
         email.reply_to_people = vec![reply.clone()];
-        email.reply_to_line = Some(ReplyToLine {
+        email.reply_to_line = Some(Box::new(ReplyToLine {
             addresses: vec![reply],
             warning: false,
-        });
+        }));
         let details = super::super::mail_render_projection::message_details(&email, false, &[]);
         assert_eq!(details.from.text, "Support <help@xn--80ak6aa92e.com>");
         assert_eq!(details.reply_to.row_data(0).unwrap(), "Billing <pay@xn--pypal-4ve.com>");
@@ -3523,14 +3491,14 @@ mod tests {
         };
         let mut open = message(1);
         open.body_pending = false;
-        open.reply_to_line = Some(line.clone());
+        open.reply_to_line = Some(Box::new(line.clone()));
         open.reply_to_people = line.addresses.clone();
         open.reply_list = Some("users@lists.example".into());
         let mut old = vec![open];
         let mut refreshed = vec![message(1)];
         carry_selected_detail(&mut old, &mut refreshed, Some(1));
         assert_eq!(refreshed[0].reply_to_people, line.addresses);
-        assert_eq!(refreshed[0].reply_to_line, Some(line));
+        assert_eq!(refreshed[0].reply_to_line, Some(Box::new(line)));
         assert_eq!(
             refreshed[0].reply_list.as_deref(),
             Some("users@lists.example")
@@ -3574,8 +3542,8 @@ mod tests {
     #[test]
     fn head_refresh_merges_into_the_retained_tail() {
         let mut current = (1..=50).map(message).collect::<Vec<_>>();
-        current[49].html = Some("retained body".repeat(1_000));
-        let retained_body_ptr = current[49].html.as_ref().unwrap().as_ptr();
+        current[49].html = Some("retained body".repeat(1_000).into());
+        let retained_body_ptr = current[49].html.as_ref().unwrap().short().as_ptr();
         let refreshed = [101, 102]
             .into_iter()
             .chain(1..=23)
@@ -3606,7 +3574,7 @@ mod tests {
         assert_eq!(merged[25].id, 24);
         assert_eq!(merged.last().map(|row| row.id), Some(50));
         assert_eq!(
-            merged.last().unwrap().html.as_ref().unwrap().as_ptr(),
+            merged.last().unwrap().html.as_ref().unwrap().short().as_ptr(),
             retained_body_ptr,
             "retained tail should move its body buffer without a deep copy"
         );
@@ -3617,18 +3585,18 @@ mod tests {
         let mut messages = vec![message(1), message(2)];
         messages[0].folder = "Inbox".into();
         messages[1].folder = "Archive".into();
-        messages[0].html = Some("large selected body".repeat(1_000));
+        messages[0].html = Some("large selected body".repeat(1_000).into());
         let filtered = filtered_messages(&messages, Scope::UNIFIED_INBOX, "", "All mail", None);
         assert_eq!(filtered.len(), 1);
         assert!(std::ptr::eq(filtered[0], &messages[0]));
-        assert_eq!(filtered[0].html.as_ref().unwrap().as_ptr(), messages[0].html.as_ref().unwrap().as_ptr());
+        assert_eq!(filtered[0].html.as_ref().unwrap().short().as_ptr(), messages[0].html.as_ref().unwrap().short().as_ptr());
     }
 
     #[test]
     fn selected_detail_moves_into_refreshed_head() {
         let mut old = vec![message(1), message(2)];
         old[0].body_pending = false;
-        old[0].html = Some("selected HTML".repeat(1_000));
+        old[0].html = Some("selected HTML".repeat(1_000).into());
         old[0].text = Some("selected text".repeat(1_000));
         old[0].to = "recipient@example.org".into();
         old[0].attachments = vec![flectar_mail_core::models::AttachmentMeta {
@@ -3641,7 +3609,7 @@ mod tests {
             holds_files: false,
             inside_message: false,
         }];
-        let html_ptr = old[0].html.as_ref().unwrap().as_ptr();
+        let html_ptr = old[0].html.as_ref().unwrap().short().as_ptr();
         let text_ptr = old[0].text.as_ref().unwrap().as_ptr();
         let to_ptr = old[0].to.as_ptr();
         let attachments_ptr = old[0].attachments.as_ptr();
@@ -3649,7 +3617,7 @@ mod tests {
 
         carry_selected_detail(&mut old, &mut fresh, Some(1));
 
-        assert_eq!(fresh[0].html.as_ref().unwrap().as_ptr(), html_ptr);
+        assert_eq!(fresh[0].html.as_ref().unwrap().short().as_ptr(), html_ptr);
         assert_eq!(fresh[0].text.as_ref().unwrap().as_ptr(), text_ptr);
         assert_eq!(fresh[0].to, "recipient@example.org");
         assert_eq!(fresh[0].to.as_ptr(), to_ptr);
@@ -3821,8 +3789,9 @@ mod tests {
         assert_eq!(successor_selection(&order, 99, &visible(&[10])), None);
     }
 
+    /// The row of a message without labels, as the list's model makes it.
     fn project_row(email: &MailMessage) -> EmailRow {
-        make_rows(
+        let mut row = make_rows(
             std::slice::from_ref(email),
             None,
             &HashSet::new(),
@@ -3830,31 +3799,15 @@ mod tests {
             &[],
             &AccountPresentationSettings::default(),
         )
-        .remove(0)
-    }
-
-    /// Whether a row that `mark` marks is another one than before.
-    fn marking_shows(mark: impl Fn(&mut EmailRow)) -> bool {
-        let row = project_row(&message(1));
-        let mut marked = row.clone();
-        mark(&mut marked);
-        assert!(same_email_row(&row, &row.clone()));
-        !same_email_row(&row, &marked)
+        .remove(0);
+        row.labels = ModelRc::default();
+        row.label_categories = ModelRc::default();
+        row
     }
 
     #[test]
-    fn a_row_changes_once_its_conversation_is_ignored() {
-        assert!(marking_shows(|row| row.ignored = true));
-    }
-
-    #[test]
-    fn a_row_changes_once_a_reply_is_due() {
-        assert!(marking_shows(|row| row.reply_due = true));
-    }
-
-    #[test]
-    fn a_row_changes_with_its_importance() {
-        assert!(marking_shows(|row| row.high_importance = true));
+    fn a_row_is_the_same_while_its_message_is() {
+        assert!(project_row(&message(1)) == project_row(&message(1)));
     }
 
     #[test]
@@ -3864,7 +3817,7 @@ mod tests {
         let row = project_row(&email);
         assert!(row.account_uses_labels);
         email.account_uses_labels = false;
-        assert!(!same_email_row(&row, &project_row(&email)));
+        assert!(row != project_row(&email));
     }
 
     #[test]
@@ -3877,7 +3830,7 @@ mod tests {
 
         // A newer code refreshes the row in place.
         email.verification_code = Some("551203".into());
-        assert!(!same_email_row(&row, &project_row(&email)));
+        assert!(row != project_row(&email));
         email.verification_code = None;
         let cleared = project_row(&email);
         assert_eq!(cleared.verification_code, "");
@@ -3908,7 +3861,7 @@ mod tests {
 
         // Another file refreshes the row in place.
         email.attachment_total = 4;
-        assert!(!same_email_row(&row, &project_row(&email)));
+        assert!(row != project_row(&email));
     }
 
     #[test]

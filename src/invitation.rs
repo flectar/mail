@@ -10,6 +10,7 @@ use crate::calendar::LocalCalendarState;
 use crate::date_format::DateFormats;
 use chrono::{Datelike, NaiveDateTime, Timelike, Utc};
 use flectar_mail_core::models::{InvitationCard, InvitationKind};
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::future::Future;
 
 /// How many guests the card names before "and N more".
@@ -86,7 +87,7 @@ pub(super) fn project(reader: &ReaderRef, email: &MailMessage) {
     let message_id = i64::from(email.id);
     match &email.invitation {
         Some(card) => {
-            SHOWN.with(|shown| shown.set(reader.key(), (message_id, card.clone())));
+            SHOWN.with(|shown| shown.set(reader.key(), (message_id, (**card).clone())));
             apply(reader, card);
         }
         None => clear(reader),
@@ -284,7 +285,7 @@ impl Controller {
                         .iter_mut()
                         .find(|message| i64::from(message.id) == message_id)
                     {
-                        message.invitation = card.clone();
+                        message.invitation = card.clone().map(Box::new);
                     }
                 });
                 // The reader may show another message by now.
@@ -311,7 +312,7 @@ impl Controller {
         apply: impl FnOnce(ReaderRef, Result<T, String>) + 'static,
     ) {
         let host = host.clone();
-        let task = self.runtime.spawn(work);
+        let task = self.runtime.spawn_task(work);
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let result = task.await.unwrap_or_else(|error| Err(error.to_string()));

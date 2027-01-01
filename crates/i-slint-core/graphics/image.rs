@@ -141,12 +141,9 @@ impl<Pixel: Clone + Default> SharedPixelBuffer<Pixel> {
     /// Creates a new SharedPixelBuffer with the given width and height. Each pixel will be initialized with the value
     /// that [`Default::default()`] returns for the Pixel type.
     pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            width,
-            height,
-            data: core::iter::repeat_n(Pixel::default(), width as usize * height as usize)
-                .collect(),
-        }
+        let mut data = SharedVector::default();
+        data.resize(width as usize * height as usize, Pixel::default());
+        Self { width, height, data }
     }
 }
 
@@ -690,6 +687,9 @@ impl ImageInner {
             }
             ImageInner::NineSlice(nine) => nine.0.render_to_buffer(None),
             ImageInner::AnimatedImage(animated) => Some(animated.first_frame_buffer().clone()),
+            ImageInner::BackendStorage(storage) => vtable::VRc::borrow(storage)
+                .downcast::<supplied::SuppliedImage>()
+                .map(|supplied| SharedImageBuffer::RGB8(supplied.pixels())),
             _ => None,
         }
     }
@@ -771,6 +771,12 @@ impl ImageInner {
                 || format.as_slice() == b"svgz"
                 || (format.is_empty() && (data.starts_with(b"<?xml") || data.starts_with(b"<svg")))
             {
+                #[cfg(feature = "drawn-images")]
+                if let ImageData::Static(data) = data
+                    && let Some(svg) = svg::load_embedded(data, &cache_key)
+                {
+                    return Some(ImageInner::Svg(vtable::VRc::new(svg)));
+                }
                 return Some(ImageInner::Svg(vtable::VRc::new(
                     svg::load_from_data(&data, cache_key).map_or_else(
                         |svg_err| {
@@ -1351,6 +1357,16 @@ pub fn image_to_rgba8_with_target_size(
     target_size: IntSize,
 ) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     image.render_to_rgba8(Some(target_size.cast_unit()))
+}
+
+/// The source of an SVG that is part of the program. Another thread can load the same image from
+/// it with [`load_image_from_embedded_data()`], and draw it there.
+pub fn embedded_svg_data(image: &Image) -> Option<&'static [u8]> {
+    match &image.0 {
+        #[cfg(feature = "drawn-images")]
+        ImageInner::Svg(svg) => svg.embedded_data(),
+        _ => None,
+    }
 }
 
 #[cfg(any(
@@ -2358,3 +2374,10 @@ mod tests {
 #[cfg(feature = "drawn-images")]
 #[path = "image/drawn.rs"]
 mod svg;
+
+mod supplied;
+
+OpaqueImageVTable_static! {
+    /// VTable for RC wrapped images whose pixels the application supplies.
+    static SUPPLIED_IMAGE_VT for supplied::SuppliedImage
+}

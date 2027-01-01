@@ -146,7 +146,7 @@ struct RepeaterInner {
 }
 
 /// Persistent layout state for a ListView repeater.
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq)]
 #[repr(C)]
 pub struct RepeaterLayoutState {
     /// The model row index of the first instance in the collection.
@@ -300,6 +300,8 @@ fn update_visible_instances(
     if row_count == 0 {
         *scroll_to_row = None;
         ops.splice(0, ops.len(), 0);
+        // Whoever scrolls the list while it is empty has it laid out again, back at the top.
+        props.content_y_get();
         props.content_height_set(zero);
         props.content_y_set(zero);
         props.content_width_set(listview_width);
@@ -757,9 +759,10 @@ pub struct RepeaterTracker<T: RepeatedItemTree> {
     /// Marked dirty whenever `instances` changes, including when `ensure_updated` creates one.
     /// A row's data change alone doesn't mark it.
     instance_generation: Property<()>,
-    /// Only used for the list view to track if the scrollbar has changed and item needs to be laid out again.
+    /// Only used for the list view. [`Repeater::ensure_updated_listview`] registers it, and it is
+    /// marked dirty when the rows have to be laid out again although no property changed.
     #[pin]
-    listview_geometry_tracker: crate::properties::PropertyTracker,
+    listview_outdated: crate::properties::PropertyTracker<true>,
 }
 
 impl<T: RepeatedItemTree> RepeaterTracker<T> {
@@ -783,16 +786,21 @@ impl<T: RepeatedItemTree> ModelChangeListener for RepeaterTracker<T> {
             c.0 = RepeatedInstanceState::Clean;
         }
     }
-    /// Notify the peers that rows were added
+    /// Notify the peers that rows were added. Of a list view that has none of them in view, only
+    /// the height changes.
     fn row_added(self: Pin<&Self>, index: usize, count: usize) {
         if self.inner.borrow_mut().row_added(index, count) {
             self.instances_changed();
+        } else {
+            self.listview_outdated.set_dirty();
         }
     }
     /// Notify the peers that rows were removed
     fn row_removed(self: Pin<&Self>, index: usize, count: usize) {
         if self.inner.borrow_mut().row_removed(index, count) {
             self.instances_changed();
+        } else {
+            self.listview_outdated.set_dirty();
         }
     }
 
@@ -812,7 +820,7 @@ impl<C: RepeatedItemTree> Default for RepeaterTracker<C> {
                 (),
                 "i_slint_core::Repeater::instance_generation",
             ),
-            listview_geometry_tracker: Default::default(),
+            listview_outdated: Default::default(),
         }
     }
 }
@@ -1062,6 +1070,8 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
         listview_height: LogicalLength,
     ) -> bool {
         self.data().project_ref().is_dirty.set(false);
+        self.data().project_ref().is_dirty.register_as_dependency();
+        self.data().project_ref().listview_outdated.register_as_dependency_to_current_binding();
 
         let model = self.model();
         let row_count = model.row_count();
@@ -1083,11 +1093,17 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
             listview_width,
             listview_height,
         );
-        {
+        let settled = {
             let mut inner = data.inner.borrow_mut();
+            let settled = inner.layout_state == layout_state;
             inner.layout_state = layout_state;
             // A request made while the layout ran, from a row's init code, wins.
             inner.scroll_to_row = inner.scroll_to_row.take().or(scroll_to_row);
+            settled && inner.scroll_to_row.is_none()
+        };
+        if !settled {
+            // The next layout starts from another state, which can give another result.
+            data.listview_outdated.set_dirty();
         }
 
         if changed {
@@ -1368,7 +1384,7 @@ impl<C: RepeatedItemTree + 'static> Conditional<C> {
         ) {
             let instance = init();
             inner.set_instance(vtable::VRc::into_dyn(instance.clone()));
-            instance.init();
+            crate::properties::evaluate_no_tracking(|| instance.init());
         }
 
         let inner = self.inner();

@@ -45,6 +45,9 @@ const MIME_LIMIT: usize = MAX_MESSAGE_BYTES / 3 * 4 + 1024 * 1024;
 /// 2.611). Requests name it by its decimal tag, as Microsoft's example does;
 /// answers give it in hexadecimal.
 const HIDDEN_TAG: u32 = 0x10F4;
+/// PidTagLocalCommitTimeMax and PidTagDeletedCountTotal of a folder.
+const CHANGED_TAG: u32 = 0x670A;
+const DELETED_TAG: u32 = 0x670B;
 
 /// PidTagTransportMessageHeaders, the header block a message was delivered
 /// with ([MS-OXPROPS] 2.1062). Mail that never went through transport, as
@@ -83,6 +86,21 @@ pub(crate) enum FolderChange {
     Deleted {
         id: String,
     },
+}
+
+/// What tells whether something changed in a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FolderValues {
+    total: i64,
+    unread: i64,
+    /// "The most recent time that a top level object within a folder was
+    /// changed" ([MS-OXCFOLD] 2.2.2.2.1.14), as the server writes it.
+    changed: String,
+    /// "The total number of messages that have been deleted from a folder"
+    /// ([MS-OXCFOLD] 2.2.2.2.1.15). A server can leave it out, as Stalwart
+    /// does: a deletion lowers `total` too, unless something came in, which
+    /// moves `changed`.
+    deleted: Option<i64>,
 }
 
 /// A folder's place and kind.
@@ -472,6 +490,41 @@ impl Client {
             .collect())
     }
 
+    /// What tells whether something changed in each of the folders `ids`, in
+    /// that order. None for one without its counts or its time.
+    pub(crate) async fn folder_values(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<Outcome<Option<FolderValues>>>> {
+        let operation = format!(
+            concat!(
+                "<m:GetFolder>",
+                "<m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>",
+                r#"<t:FieldURI FieldURI="folder:TotalCount"/>"#,
+                r#"<t:FieldURI FieldURI="folder:UnreadCount"/>"#,
+                r#"<t:ExtendedFieldURI PropertyTag="{changed}" PropertyType="SystemTime"/>"#,
+                r#"<t:ExtendedFieldURI PropertyTag="{deleted}" PropertyType="Integer"/>"#,
+                "</t:AdditionalProperties></m:FolderShape>",
+                "<m:FolderIds>{ids}</m:FolderIds>",
+                "</m:GetFolder>",
+            ),
+            changed = CHANGED_TAG,
+            deleted = DELETED_TAG,
+            ids = folder_ids(ids)
+        );
+        let answer = self.call(&operation, FOLDERS_LIMIT).await?;
+        let messages = self.response_messages(&answer, ids.len())?;
+        Ok(messages
+            .iter()
+            .map(|message| {
+                outcome(message)?;
+                let folder =
+                    folder_element(message).ok_or_else(|| Problem::malformed("no folder"))?;
+                Ok(folder_values(folder))
+            })
+            .collect())
+    }
+
     /// The changes to the items of the folder `folder_id` since `state`, or
     /// every item in it without one, newest first, each with when the
     /// mailbox received it.
@@ -663,6 +716,19 @@ pub(super) fn id_of(element: &Element, name: &str) -> Option<String> {
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
+}
+
+fn folder_values(folder: &Element) -> Option<FolderValues> {
+    let count = |text: Option<&str>| text?.trim().parse::<i64>().ok();
+    Some(FolderValues {
+        total: count(folder.text_of("TotalCount"))?,
+        unread: count(folder.text_of("UnreadCount"))?,
+        changed: extended(folder, CHANGED_TAG)
+            .map(str::trim)
+            .filter(|time| !time.is_empty())?
+            .to_owned(),
+        deleted: count(extended(folder, DELETED_TAG)),
+    })
 }
 
 fn folder_info(message: &Element) -> Outcome<FolderInfo> {

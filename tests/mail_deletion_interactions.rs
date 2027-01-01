@@ -54,11 +54,7 @@ slint::slint! {
             selection-count: root.checked ? 2 : 0;
             has_selected: true;
             trash_view: root.trash-view;
-            emails: [
-                { id: 1, sender: "First sender", subject: "First checked message", checked: root.checked },
-                { id: 2, sender: "Second sender", subject: "Second checked message", checked: root.checked },
-                { id: 3, sender: "Third sender", subject: "Preview outside the checked selection", selected: true },
-            ];
+            email_count: 3;
             list_entries: [
                 { email_index: 0, email: { id: 1, sender: "First sender", subject: "First checked message", checked: root.checked } },
                 { email_index: 1, email: { id: 2, sender: "Second sender", subject: "Second checked message", checked: root.checked } },

@@ -1,0 +1,317 @@
+diff --git a/crates/i-slint-core/input.rs b/crates/i-slint-core/input.rs
+index 9563e835fc..924ce61f0a 100644
+--- a/crates/i-slint-core/input.rs
++++ b/crates/i-slint-core/input.rs
+@@ -1519,6 +1519,12 @@ pub struct MouseInputState {
+     /// target that didn't previously accept never receives a drop.
+     pub(crate) drop_target: Option<ItemWeak>,
+     delayed: Option<DelayedPress>,
++    /// A button or a finger was down before the event. An item can then follow the pointer where
++    /// it isn't over the item.
++    pub(crate) is_pressed: bool,
++    /// The event isn't sent to parts of the window that the pointer isn't over,
++    /// see [`crate::renderer::RendererSealed::pointer_is_outside_of_children`].
++    passes_over: bool,
+     /// Items that still need an Exit after a delayed or discarded dispatch.
+     delayed_exit_items: Vec<ItemWeak>,
+     /// The previous target displaced by a delayed press, used for click counting.
+@@ -1851,6 +1857,16 @@ pub fn process_mouse_input(
+         drag_source: mouse_input_state.drag_source.clone(),
+         drop_target: mouse_input_state.drop_target.clone(),
+         cursor: mouse_input_state.cursor.clone(),
++        is_pressed: mouse_input_state.is_pressed,
++        passes_over: !mouse_input_state.is_pressed
++            && !mouse_input_state.grabbed
++            && mouse_input_state.delayed.is_none()
++            && mouse_input_state.drag_data.is_none()
++            && menu_owner_path.is_empty()
++            && matches!(
++                mouse_event,
++                MouseEvent::Moved { .. } | MouseEvent::Pressed { .. } | MouseEvent::Wheel { .. }
++            ),
+         ..Default::default()
+     };
+     let r = send_mouse_event_to_item(
+@@ -2355,7 +2371,15 @@ fn send_mouse_event_to_item(
+     };
+ 
+     result.item_stack.push((item_rc.downgrade(), filter_result));
+-    if forward_to_children {
++    let outside = forward_to_children
++        && result.passes_over
++        && Option::zip(original_event.position(), event_for_children.position()).is_some_and(
++            |(in_window, in_item)| {
++                window_adapter.renderer().pointer_is_outside_of_children(item, in_window, in_item)
++            },
++        );
++    if forward_to_children && (!outside || crate::CHECK_SKIPPED_VISITS) {
++        let before = (result.item_stack.len(), result.observers.len());
+         let mut actual_visitor =
+             |component: &ItemTreeRc, index: u32, _: Pin<ItemRef>| -> VisitChildrenResult {
+                 let child = ItemRc::new(component.clone(), index);
+@@ -2381,6 +2405,12 @@ fn send_mouse_event_to_item(
+             crate::item_tree::TraversalOrder::FrontToBack,
+             actual_visitor,
+         );
++        assert!(
++            !outside
++                || (!r.has_aborted()
++                    && before == (result.item_stack.len(), result.observers.len())),
++            "The pointer is over something below an item that was to be passed over"
++        );
+         if r.has_aborted() {
+             return r;
+         }
+diff --git a/crates/i-slint-core/partial_renderer.rs b/crates/i-slint-core/partial_renderer.rs
+index 3f55a204b4..f00522fe33 100644
+--- a/crates/i-slint-core/partial_renderer.rs
++++ b/crates/i-slint-core/partial_renderer.rs
+@@ -165,10 +165,9 @@ impl CachedItemBoundingBoxAndTransform {
+     fn new<T: ItemRendererFeatures>(
+         item_rc: &ItemRc,
+         window_adapter: &Rc<dyn WindowAdapter>,
++        geometry: LogicalRect,
+         sibling_index: u16,
+     ) -> Self {
+-        let geometry = item_rc.geometry();
+-
+         if item_rc.borrow().as_ref().clips_children() {
+             return Self::ClipItem { geometry, sibling_index };
+         }
+@@ -230,6 +229,9 @@ struct ChildrenGroup {
+     own: Cell<LogicalRect>,
+     /// See [`FoundInVisit::all`]. Or more than that, for a new group.
+     all: Cell<LogicalRect>,
++    /// See [`FoundInVisit::reach`]. What clips the group itself is left out, as that can change
++    /// without the group.
++    reach: Cell<LogicalRect>,
+     /// The next pass has to visit the group even if the tracker isn't dirty.
+     revisit: Cell<bool>,
+     /// [`PartialRenderer::unregistered`] when the drawing of the group began.
+@@ -250,6 +252,7 @@ impl ChildrenGroup {
+             own: Default::default(),
+             // None of the items shows beyond that.
+             all: Cell::new(state.clipped),
++            reach: Cell::new(everywhere()),
+             revisit: Cell::new(true),
+             unregistered_before: Default::default(),
+         })
+@@ -286,6 +289,9 @@ struct ComputeDirtyRegionState {
+     transform_to_screen: ItemTransform,
+     old_transform_to_screen: ItemTransform,
+     clipped: LogicalRect,
++    /// What the items of the innermost [`ChildrenGroup`] that clip their children leave of the
++    /// window for the pointer.
++    reachable: LogicalRect,
+     must_refresh_children: bool,
+     /// Depth of the item in the tree, used to index [`DirtyRegionVisit::sibling_counters`].
+     depth: usize,
+@@ -326,6 +332,9 @@ struct FoundInVisit {
+     own: LogicalRect,
+     /// The same with everything in nested trees.
+     all: LogicalRect,
++    /// The union of the screen-space rectangles in which the pointer can be over an item, with
++    /// everything in nested trees.
++    reach: LogicalRect,
+     /// How many items were visited. A [`ChildrenGroup`] counts as one.
+     count: usize,
+     /// Something is repainted, or has to be looked at for each frame.
+@@ -543,6 +552,14 @@ fn clipped_screen_rect(
+     screen_rect(rect, transform)?.intersection(clip_rect)
+ }
+ 
++/// Larger than any window.
++fn everywhere() -> LogicalRect {
++    LogicalRect::new(
++        LogicalPoint::new(-1e9 as Coord, -1e9 as Coord),
++        LogicalSize::new(2e9 as Coord, 2e9 as Coord),
++    )
++}
++
+ /// Map `rect` (relative to its parent) to screen space through `transform`.
+ fn screen_rect(rect: &LogicalRect, transform: &ItemTransform) -> Option<LogicalRect> {
+     #[cfg(not(slint_int_coord))]
+@@ -620,6 +637,7 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
+             transform_to_screen: initial_transform,
+             old_transform_to_screen: initial_transform,
+             clipped: LogicalRect::from_size(size),
++            reachable: everywhere(),
+             must_refresh_children: false,
+             depth: 0,
+         };
+@@ -698,11 +716,12 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
+         let unchanged = group.is_unchanged(state);
+         let mut changed_meanwhile = false;
+         if !unchanged || crate::CHECK_SKIPPED_VISITS {
+-            let before = (group.own.get(), group.all.get());
++            let before = (group.own.get(), group.all.get(), group.reach.get());
+             changed_meanwhile = self.visit_group(visit, tree, index, state, group.as_ref());
+             assert!(
+                 !unchanged
+-                    || (!group.revisit.get() && before == (group.own.get(), group.all.get())),
++                    || (!group.revisit.get()
++                        && before == (group.own.get(), group.all.get(), group.reach.get())),
+                 "A change below an item was missed"
+             );
+         }
+@@ -711,6 +730,9 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
+         }
+         visit.found.own = visit.found.own.union(&group.own.get());
+         visit.found.all = visit.found.all.union(&group.all.get());
++        if let Some(reach) = group.reach.get().intersection(&state.reachable) {
++            visit.found.reach = visit.found.reach.union(&reach);
++        }
+         visit.found.revisit |= group.revisit.get();
+         visit.found.count += 1;
+         let tracker = group.as_ref().project_ref().tracker;
+@@ -731,15 +753,18 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
+         group: Pin<&ChildrenGroup>,
+     ) -> bool {
+         let outer = core::mem::take(&mut visit.found);
++        let inner = ComputeDirtyRegionState { reachable: everywhere(), ..*state };
+         let ((), changed_meanwhile) =
+             group.project_ref().tracker.evaluate_and_notice_changes(|| {
+-                self.visit_children(visit, tree, index as isize, state)
++                self.visit_children(visit, tree, index as isize, &inner)
+             });
+         let found = core::mem::replace(&mut visit.found, outer);
+         group.transform_to_screen.set(state.transform_to_screen);
+         group.clipped.set(state.clipped);
+         group.own.set(found.own);
+         group.all.set(found.all);
++        // The tracker doesn't tell of what changed meanwhile.
++        group.reach.set(if changed_meanwhile { everywhere() } else { found.reach });
+         group.revisit.set(found.revisit || changed_meanwhile);
+         changed_meanwhile
+     }
+@@ -771,11 +796,23 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
+         };
+         new_state.depth = state.depth + 1;
+ 
++        let geometry = item_rc.geometry();
++        // Where the pointer can be over the item, which isn't where the item draws: a `TouchArea`
++        // has no bounding rectangle at all.
++        let reach = screen_rect(&geometry, &state.transform_to_screen)
++            .and_then(|rect| rect.intersection(&state.reachable))
++            .unwrap_or_default();
++        visit.found.reach = visit.found.reach.union(&reach);
++
+         let new_geom = CachedItemBoundingBoxAndTransform::new::<T>(
+             &item_rc,
+             &self.window_adapter,
++            geometry,
+             my_sibling_index,
+         );
++        if matches!(new_geom, CachedItemBoundingBoxAndTransform::ClipItem { .. }) {
++            new_state.reachable = reach;
++        }
+ 
+         // The region the item covers on screen. It is merged into the owning
+         // tree's entry in `tree_screen_rects` so that destroying the tree can
+@@ -848,6 +885,8 @@ impl<'a, T: ItemRenderer + ItemRendererFeatures> PartialRenderer<'a, T> {
+                     tracker.as_ref().register_as_dependency_to_current_binding();
+                     *registered = tracker.has_dependencies();
+                     *children = None;
++                    // The pointer still reaches what is down there, wherever that is.
++                    visit.found.reach = visit.found.reach.union(&state.reachable);
+                     return None;
+                 }
+ 
+@@ -1229,6 +1268,35 @@ impl PartialRenderingState {
+         PartialRenderer::new(&self.partial_cache, DirtyRegion::default(), renderer)
+     }
+ 
++    /// Whether the pointer is over nothing below `item`, see
++    /// [`RendererSealed::pointer_is_outside_of_children`](crate::renderer::RendererSealed::pointer_is_outside_of_children).
++    ///
++    /// Whether the group has to be visited again before the next picture doesn't matter for this.
++    /// That is so when something in it is repainted, but then its geometries were read as well,
++    /// so the tracker tells when one of them changes.
++    pub fn pointer_is_outside_of_children(
++        &self,
++        item: Pin<ItemRef>,
++        in_window: LogicalPoint,
++        in_item: LogicalPoint,
++    ) -> bool {
++        let Ok(mut cache) = self.partial_cache.try_borrow_mut() else { return false };
++        let entry = item.cached_rendering_data_offset().get_entry(&mut cache);
++        let Some(group) = entry.and_then(|entry| entry.children.as_ref()) else { return false };
++        if group.tracker.is_dirty() {
++            return false;
++        }
++        // An item around the group may have moved it since. That doesn't mark the group.
++        let there = group.transform_to_screen.get().transform_point(in_item.cast());
++        let moved = there - in_window.cast();
++        const TOLERANCE: f32 = 0.25;
++        if !(moved.x.abs() < TOLERANCE && moved.y.abs() < TOLERANCE) {
++            return false;
++        }
++        // The position is rounded differently on both ways, and some items take their edge as well.
++        !group.reach.get().inflate(1 as Coord, 1 as Coord).contains(in_window)
++    }
++
+     /// Compute the correct partial rendering region based on the components to be drawn, the bounding rectangles of
+     /// changes items within, and the current repaint buffer type. Returns the computed dirty region just for this frame.
+     /// The provided buffer_dirty_region specifies which area of the buffer is known to *additionally* require repainting,
+diff --git a/crates/i-slint-core/renderer.rs b/crates/i-slint-core/renderer.rs
+index 7527f87370..83af7323ec 100644
+--- a/crates/i-slint-core/renderer.rs
++++ b/crates/i-slint-core/renderer.rs
+@@ -411,4 +411,17 @@ pub trait RendererSealed {
+ 
+     /// Whether the renderer supports transformations such as rotations and scaling or not.
+     fn supports_transformations(&self) -> bool;
++
++    /// Whether the pointer is certainly over nothing below `item`, so that an event of it needn't
++    /// be sent there. `false` if the renderer doesn't know.
++    ///
++    /// The position of the pointer is given in the window and relative to `item`.
++    fn pointer_is_outside_of_children(
++        &self,
++        _item: Pin<crate::items::ItemRef>,
++        _in_window: LogicalPoint,
++        _in_item: LogicalPoint,
++    ) -> bool {
++        false
++    }
+ }
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index e9a8dbdddc..d6525f90d0 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -768,6 +768,8 @@ pub struct WindowInner {
+     had_popup_on_press: Cell<bool>,
+     /// Bit mask of the buttons whose press an open menu blocked, indexed by `PointerEventButton as u8`.
+     buttons_blocked_by_menu: Cell<u8>,
++    /// A bit for each button that is down, or for a finger. One whose release never comes stays.
++    pressed_buttons: Cell<u8>,
+     close_requested: Callback<(), CloseRequestResponse>,
+     click_state: ClickState,
+     ctx: core::cell::OnceCell<crate::SlintContext>,
+@@ -854,6 +856,7 @@ impl WindowInner {
+             overlays: Default::default(),
+             had_popup_on_press: Default::default(),
+             buttons_blocked_by_menu: Default::default(),
++            pressed_buttons: Default::default(),
+             close_requested: Default::default(),
+             click_state: ClickState::default(),
+             prevent_focus_change: Default::default(),
+@@ -1044,6 +1047,18 @@ impl WindowInner {
+         let window_adapter = self.window_adapter();
+         let mut mouse_input_state = self.mouse_input_state.take();
+ 
++        let pressed_buttons = self.pressed_buttons.get();
++        mouse_input_state.is_pressed = pressed_buttons != 0;
++        match &event {
++            MouseEvent::Pressed { button, .. } => {
++                self.pressed_buttons.set(pressed_buttons | 1 << *button as u8);
++            }
++            MouseEvent::Released { button, .. } => {
++                self.pressed_buttons.set(pressed_buttons & !(1 << *button as u8));
++            }
++            _ => {}
++        }
++
+         let old_cursor = core::mem::replace(
+             &mut mouse_input_state.cursor,
+             MouseCursorInner::BuiltIn(BuiltInMouseCursor::Default),

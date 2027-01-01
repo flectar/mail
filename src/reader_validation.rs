@@ -48,7 +48,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.messages = mail::fixture_messages();
     state.messages.truncate(2);
@@ -58,7 +58,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         message.thread_id = Some(i as i64 + 1);
         message.html = Some(format!(
             "<body style='margin:0;padding:20px'><h2>Reader verification {i}</h2><p>Selectable <b>bold text</b> and <a href='https://example.com'>a working link</a>.</p><p><a style='display:inline-block;padding:16px;background:#e8ecff' href='https://example.com/shop'>Open details</a></p><img src='https://example.com/image.png' width='220' height='75' alt='A blocked image with an alternative'><p>Use Find, zoom, or the accessible Reader view.</p></body>"
-        ));
+        ).into());
     }
     state.mailboxes = fixture_mailboxes(&state.messages);
     let ids: Vec<_> = state.messages.iter().map(|m| m.id).collect();
@@ -134,10 +134,10 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let requests2 = requests.clone();
     app.global::<EmailReader>()
         .on_ensure_body(move |id| requests2.borrow_mut().push(id));
-    app.set_emails(state.email_rows.clone().into());
     app.set_sidebar_rows(Rc::clone(&state.sidebar_rows).into());
     let state = Rc::new(RefCell::new(state));
     register_settings_preference_callbacks(&app, &state, runtime.handle());
+    reader_host::offer_texts(&ReaderRef::main(&app), &state, runtime.handle());
     render_current(&app, &state, runtime.handle()).unwrap();
     assert_eq!(requests.borrow().last(), Some(&ids[0]));
     let sidebar = app.get_sidebar_rows();
@@ -160,7 +160,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(app.global::<EmailReader>().get_message_id(), ids[1]);
     assert!(
         app.global::<ReaderUi>()
-            .get_selected_plain_text()
+            .invoke_plain_text(0)
             .contains("Reader verification 1")
     );
     let draw = |name: &str, width: u32, height: u32| {
@@ -203,8 +203,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_theme_mode("light".into());
     draw("message-loading", 1280, 900);
     app.global::<EmailReader>().set_body_pending(false);
-    let loaded_rows = app.get_emails();
-    app.set_emails(ModelRc::default());
+    let loaded_rows = app.get_email_count();
+    app.set_email_count(0);
     app.set_mail_page_loading(true);
     draw("navigation-loading", 1280, 900);
     app.set_show_avatars(false);
@@ -214,7 +214,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_workspace_layout("default".into());
     app.set_show_avatars(true);
     app.set_mail_page_loading(false);
-    app.set_emails(loaded_rows);
+    app.set_email_count(loaded_rows);
     draw("desktop", 1280, 900);
     let pointer = |x: f32, y: f32| {
         app.window()
@@ -358,13 +358,14 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_theme_mode("dark".into());
     draw("desktop-dark", 1280, 900);
     assert!(app.global::<MessageColors>().get_dark());
-    let source = app.global::<ReaderUi>().get_selected_source();
+    let source = reader_host::html_source(&state, ReaderKey::Main);
+    assert!(source.is_some());
     let selection = renderer.borrow().selected_text();
     let loaded_key = renderer.borrow().loaded_key;
     let tile_count = renderer.borrow().tile_count;
     app.global::<MessageColors>().set_original(true);
     draw("message-original-colors", 1280, 900);
-    assert_eq!(app.global::<ReaderUi>().get_selected_source(), source);
+    assert_eq!(reader_host::html_source(&state, ReaderKey::Main), source);
     assert_eq!(renderer.borrow().selected_text(), selection);
     assert_eq!(renderer.borrow().loaded_key, loaded_key);
     assert!(renderer.borrow().tile_count > tile_count);
@@ -557,7 +558,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(app.global::<MailAttachments>().get_rows().row_count(), 2);
     // A structural rejection while the reader is open must never leave the
     // previous message's accessible content visible over the fallback.
-    state.borrow_mut().messages[0].html = Some("<span>x</span>".repeat(16_000));
+    state.borrow_mut().messages[0].html = Some("<span>x</span>".repeat(16_000).into());
     render_current(&app, &state, runtime.handle()).unwrap();
     assert!(app.global::<ReaderUi>().get_text_mode());
     assert!(!app.global::<EmailReader>().get_available());
@@ -567,7 +568,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(app.global::<EmailReader>().get_items().row_count(), 0);
     assert!(
         !app.global::<ReaderUi>()
-            .get_selected_plain_text()
+            .invoke_plain_text(0)
             .contains("Reader verification")
     );
     assert_eq!(app.global::<MailAttachments>().get_rows().row_count(), 2);
@@ -608,6 +609,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     }
     attachments.set_image(slint::Image::from_rgba8(page_pixels));
     attachments.set_pages(2);
+    attachments.set_page_width(1200.0);
+    attachments.set_page_height(800.0);
     attachments.set_is_image(true);
     attachments.set_open(true);
     draw("mail-preview-dialog", 1280, 900);
@@ -1118,11 +1121,10 @@ impl SoftwareReader {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), cache.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), cache.path().join("warm.json")),
         );
         state.messages = messages;
         state.mailboxes = fixture_mailboxes(&state.messages);
-        app.set_emails(state.email_rows.clone().into());
         app.global::<ReaderUi>()
             .set_thread_messages(state.conversation_rows.clone().into());
         let renderer = state.email_renderer.clone();
@@ -1132,11 +1134,13 @@ impl SoftwareReader {
             false,
             ExternalUrlOpener::new(|_| Err("test host unavailable".into())),
         );
+        let state = Rc::new(RefCell::new(state));
+        reader_host::offer_texts(&ReaderRef::main(&app), &state, runtime.handle());
         Self {
             window,
             app,
             runtime,
-            state: Rc::new(RefCell::new(state)),
+            state,
             renderer,
             pixels: RefCell::new(vec![Rgb8Pixel::default(); (width * height) as usize]),
             size: (width, height),
@@ -1222,12 +1226,16 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
     let mut message = blocks_message();
     let id = i64::from(message.id);
     message.html_part = true;
-    message.html = Some(original.clone());
+    message.html = Some(original.as_str().into());
     let view = SoftwareReader::new(vec![message]);
     crate::translation::install(&view.app, &view.state, view.runtime.handle());
     view.render();
     let ui = view.app.global::<ReaderUi>();
     let original_key = view.renderer.borrow().loaded_key.unwrap();
+    // The reader holds the source only while it shows it.
+    assert_eq!(ui.get_selected_source(), "");
+    ui.set_source_mode(true);
+    view.paint();
     assert_eq!(ui.get_selected_source(), original.as_str());
     assert!(ui.get_remote_images_blocked());
 
@@ -1244,15 +1252,18 @@ fn showing_the_original_restores_its_direction_and_keeps_remote_images_blocked()
         }),
     );
     assert_ne!(view.renderer.borrow().loaded_key, Some(original_key));
-    assert!(ui.get_selected_plain_text().contains("مرحباً"));
+    assert!(ui.invoke_plain_text(0).contains("مرحباً"));
     assert_eq!(ui.get_selected_source(), original.as_str());
     assert!(ui.get_remote_images_blocked());
 
     view.app.global::<Translation>().invoke_show_original();
     assert_eq!(crate::translation::shown_html(id), None);
     assert_eq!(view.renderer.borrow().loaded_key, Some(original_key));
-    assert!(ui.get_selected_plain_text().contains("Hello"));
+    assert!(ui.invoke_plain_text(0).contains("Hello"));
     assert_eq!(ui.get_selected_source(), original.as_str());
+    ui.set_source_mode(false);
+    view.paint();
+    assert_eq!(ui.get_selected_source(), "");
     assert!(ui.get_remote_images_blocked());
     view.app.hide().unwrap();
 }
@@ -1292,6 +1303,40 @@ fn the_badge_belongs_to_the_service_that_made_the_translation() {
     view.app.hide().unwrap();
 }
 
+/// A long text would be in memory once for each view of it otherwise.
+#[test]
+fn the_texts_of_a_message_are_made_when_something_asks_for_them() {
+    let text = "Hello <team>,\n\n> the log\nis below";
+    let mut message = blocks_message();
+    message.html = None;
+    message.html_part = false;
+    message.text = Some(text.to_owned());
+    assert!(message.has_body());
+    let view = SoftwareReader::new(vec![message]);
+    let ui = view.app.global::<ReaderUi>();
+    let asked = Rc::new(Cell::new(0));
+    let count = Rc::clone(&asked);
+    ui.on_plain_text(move |_| {
+        count.set(count.get() + 1);
+        "Hello".into()
+    });
+    view.render();
+    assert_eq!(asked.get(), 0);
+    assert!(ui.get_has_plain_text());
+    assert_eq!(ui.get_selected_source(), "");
+
+    reader_host::offer_texts(&ReaderRef::main(&view.app), &view.state, view.runtime.handle());
+    let shown = ui.invoke_plain_text(0);
+    assert!(shown.contains("Hello <team>,") && shown.contains("the log"));
+    // The text view has it as it was written.
+    assert_eq!(ui.invoke_text_view(0), text);
+    assert!(ui.invoke_html_source().contains("Hello &lt;team&gt;,"));
+    // With nothing laid out, the text comes from the message.
+    view.renderer.borrow_mut().clear();
+    assert!(ui.invoke_plain_text(0).contains("the log"));
+    view.app.hide().unwrap();
+}
+
 /// A translation the service left out parts of stays, with both ways out of
 /// it, whatever becomes of the next try.
 #[test]
@@ -1319,7 +1364,7 @@ fn a_translation_with_parts_missing_can_be_tried_again_or_undone() {
         );
     };
     let shows = |text: &str| {
-        let shown = view.app.global::<ReaderUi>().get_selected_plain_text();
+        let shown = view.app.global::<ReaderUi>().invoke_plain_text(0);
         shown.contains(text)
     };
     let bar = || (ui.get_state().to_string(), ui.get_partial());
@@ -1387,10 +1432,13 @@ fn an_opened_message_paints_what_shows_first() {
 #[test]
 fn finding_a_match_near_the_end_leaves_nothing_blank() {
     let mut message = blocks_message();
-    message.html = Some(format!(
-        "<body style='margin:0;background:#00f'>{}<p style='margin:0'>Last</p></body>",
-        "<p style='height:300px;margin:0'>Words</p>".repeat(8)
-    ));
+    message.html = Some(
+        format!(
+            "<body style='margin:0;background:#00f'>{}<p style='margin:0'>Last</p></body>",
+            "<p style='height:300px;margin:0'>Words</p>".repeat(8)
+        )
+        .into(),
+    );
     let view = SoftwareReader::new(vec![message]);
     view.app
         .global::<MotionSettings>()
@@ -1423,11 +1471,11 @@ fn a_message_loaded_again_shows_where_it_did() {
     let shown = view.renderer.borrow().visible_region();
     assert!(shown.0 > 0.0, "the message is scrolled");
     let opened = view.renderer.borrow().loaded_key;
-    view.state.borrow_mut().messages[0]
-        .html
-        .as_mut()
-        .unwrap()
-        .push_str("<p>Another line</p>");
+    {
+        let html = &mut view.state.borrow_mut().messages[0].html;
+        let longer = format!("{}<p>Another line</p>", html.as_ref().unwrap().short());
+        *html = Some(longer.into());
+    }
     render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
     let renderer = view.renderer.borrow();
     assert!(renderer.loaded_key != opened, "the message is loaded again");
@@ -1519,7 +1567,7 @@ fn a_new_message_waits_whole_for_the_next_frame() {
     second.labels = vec![2];
     let (first_id, second_id) = (first.id, second.id);
     let view = SoftwareReader::new(vec![first, second]);
-    view.state.borrow_mut().labels = vec![label(1, "News"), label(2, "Work")];
+    view.state.borrow_mut().labels = Rc::new(vec![label(1, "News"), label(2, "Work")]);
     view.state.borrow_mut().selected_id = Some(first_id);
     view.render();
     let shown = || {
@@ -1541,6 +1589,51 @@ fn a_new_message_waits_whole_for_the_next_frame() {
     crate::next_frame::redraw();
     slint::platform::update_timers_and_animations();
     assert_eq!(shown(), (second_id, vec![2]));
+}
+
+/// The body of a message with only text is that text. A message that is here
+/// is not read again each time it renders, which would render it once more.
+#[test]
+fn a_message_that_is_here_is_not_asked_for_again() {
+    let html = blocks_message();
+    let mut text = html.clone();
+    text.html = None;
+    text.html_part = false;
+    text.text = Some("Only text".into());
+    let mut without = text.clone();
+    without.text = None;
+    let view = SoftwareReader::new(vec![html.clone()]);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let asks = Rc::clone(&asked);
+    let reader = view.app.global::<EmailReader>();
+    reader.on_ensure_body(move |id| asks.borrow_mut().push(id));
+    {
+        let mut state = view.state.borrow_mut();
+        state.using_core = true;
+        state.selected_id = Some(html.id);
+        state.preview_closed = false;
+    }
+    // The first render opens the message, which reads its conversation.
+    render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    assert_eq!(*asked.borrow(), [html.id]);
+    for (message, is_here) in [
+        (&text, true),
+        (&html, true),
+        (&without, false),
+    ] {
+        {
+            let mut state = view.state.borrow_mut();
+            state.conversation_owner_id = Some(message.id);
+            state.conversation_messages = vec![message.clone()];
+            state.conversation_selected_index = 0;
+        }
+        asked.borrow_mut().clear();
+        for _ in 0..2 {
+            render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+        }
+        assert_eq!(asked.borrow().is_empty(), is_here);
+    }
+    view.app.hide().unwrap();
 }
 
 /// A newly selected message waits for its body as well, which is read while
@@ -1631,6 +1724,77 @@ fn a_new_message_waits_for_its_body() {
     view.app.set_workspace_layout("minimal".into());
     select(Some(first_id));
     assert_eq!(shown(), Some((first_id, true)));
+    view.app.hide().unwrap();
+}
+
+/// At a start the list shows before its message is read. The empty reader waits
+/// a moment for it, so it doesn't show a placeholder that fades right away.
+#[test]
+fn a_start_shows_no_placeholder_before_its_message() {
+    let message = blocks_message();
+    let id = message.id;
+    let view = SoftwareReader::new(vec![message.clone()]);
+    let reader = view.app.global::<EmailReader>();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let asks = Rc::clone(&asked);
+    reader.on_ensure_body(move |id| asks.borrow_mut().push(id));
+    let render = || render_current(&view.app, &view.state, view.runtime.handle()).unwrap();
+    let shown = || {
+        view.app
+            .get_has_selected()
+            .then(|| (reader.get_message_id(), reader.get_body_pending()))
+    };
+    let starts = |empty: bool| {
+        {
+            let mut state = view.state.borrow_mut();
+            state.using_core = true;
+            state.selected_id = None;
+            state.preview_closed = true;
+        }
+        if empty {
+            render();
+            assert_eq!(shown(), None);
+        }
+        {
+            let mut state = view.state.borrow_mut();
+            state.selected_id = Some(id);
+            state.rendered_id = None;
+            state.preview_closed = false;
+            state.new_list = true;
+        }
+        crate::mail_view_model::saved_list_shows();
+        asked.borrow_mut().clear();
+        render();
+        assert_eq!(*asked.borrow(), [id], "read at once");
+    };
+    let arrives = || {
+        {
+            let mut state = view.state.borrow_mut();
+            state.conversation_owner_id = Some(id);
+            state.conversation_messages = vec![message.clone()];
+            state.conversation_selected_index = 0;
+        }
+        render();
+        assert_eq!(shown(), Some((id, false)));
+    };
+    crate::next_frame::report_redraws();
+
+    starts(true);
+    crate::next_frame::redraw();
+    slint::platform::update_timers_and_animations();
+    assert_eq!(shown(), None, "until the body is read");
+    arrives();
+
+    // One that takes long shows its snippet until it comes.
+    starts(true);
+    std::thread::sleep(Duration::from_millis(60));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(shown(), Some((id, true)));
+    arrives();
+
+    // Beside a new list no message of the list before stays.
+    starts(false);
+    assert_eq!(shown(), Some((id, true)));
     view.app.hide().unwrap();
 }
 
@@ -1778,12 +1942,12 @@ fn long_quoted_conversations_paint_with_the_software_renderer() {
                  please tell the sender and delete it. Do not copy, forward or disclose it.</p>\
                  {quote}</div>"
             );
-            MailMessage {
+            MailMessage::from(MailContent {
                 id: 100 + index,
-                html: Some(quoted.clone()),
+                html: Some(quoted.as_str().into()),
                 html_part: true,
-                ..thread.clone()
-            }
+                ..(*thread).clone()
+            })
         })
         .collect();
     let view = SoftwareReader::new(vec![thread.clone()]);
@@ -1847,9 +2011,12 @@ fn messages_growing_as_images_load_paint_with_the_software_renderer() {
         .collect();
     let mut message = mail::fixture_messages().remove(0);
     message.folder = "Inbox".into();
-    message.html = Some(format!(
-        "<body style='margin:0'><table width='600' align='center'>{products}</table></body>"
-    ));
+    message.html = Some(
+        format!(
+            "<body style='margin:0'><table width='600' align='center'>{products}</table></body>"
+        )
+        .into(),
+    );
     let view = SoftwareReader::new(vec![message]);
     view.renderer
         .borrow_mut()

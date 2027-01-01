@@ -533,6 +533,8 @@ impl WinitView {
                     location: physical_location,
                     force,
                     phase,
+                    // Seconds since the system started.
+                    time: Some((touch.timestamp() * 1000.) as u64 as u32),
                 }),
             }));
         }

@@ -2,7 +2,7 @@
 //! the first request. Save the complete, opaque continuation URL with the
 //! page's changes. See https://learn.microsoft.com/graph/delta-query-messages
 
-use super::batch::Request;
+use super::batch::{Answer, Request};
 use super::{
     Mail, PREFER, PREFER_LARGE, decode, invalid, is_answer, only_this_failed, refused,
     validated_graph_url,
@@ -226,6 +226,23 @@ pub(super) fn message(value: &Value) -> Result<Item> {
     })
 }
 
+/// What an answer that isn't a page says, with the `error` in it. It can be that
+/// the state the request went on from, if it did, is no longer known.
+fn no_page<T>(status: StatusCode, goes_on: bool, error: &Value) -> Result<Delta<T>> {
+    let unknown = matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND)
+        && error["error"]["code"].as_str().is_some_and(|code| {
+            code.eq_ignore_ascii_case("SyncStateNotFound")
+                || code.eq_ignore_ascii_case("ErrorInvalidSyncStateData")
+        });
+    if goes_on && (unknown || status == StatusCode::GONE) {
+        return Ok(Delta::Expired);
+    }
+    if status == StatusCode::NOT_FOUND {
+        return Ok(Delta::Missing);
+    }
+    Err(refused(status))
+}
+
 impl Mail {
     /// What a path that Graph gave names in this mailbox, or None when it
     /// names another one.
@@ -302,24 +319,25 @@ impl Mail {
         if status.is_success() {
             return Ok(Delta::Page(decode(response).await?));
         }
-        if previous.is_some() {
-            if status == StatusCode::GONE {
-                return Ok(Delta::Expired);
+        let error = match status {
+            StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND if previous.is_some() => {
+                decode(response).await.unwrap_or_default()
             }
-            if matches!(status, StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND)
-                && let Ok(error) = decode::<Value>(response).await
-                && error["error"]["code"].as_str().is_some_and(|code| {
-                    code.eq_ignore_ascii_case("SyncStateNotFound")
-                        || code.eq_ignore_ascii_case("ErrorInvalidSyncStateData")
-                })
-            {
-                return Ok(Delta::Expired);
-            }
-        }
-        if status == StatusCode::NOT_FOUND {
-            return Ok(Delta::Missing);
-        }
-        Err(refused(status))
+            _ => Value::Null,
+        };
+        no_page(status, previous.is_some(), &error)
+    }
+
+    /// The ids of folders by their well-known `names`, asked for together.
+    pub(crate) async fn folder_ids(&self, names: &[&str]) -> Result<Vec<Result<String>>> {
+        let urls = names.iter().map(|name| {
+            let mut url = self.endpoint(&["mailFolders", name])?;
+            url.query_pairs_mut().append_pair("$select", "id");
+            Ok(url)
+        });
+        let ids = self.read_together(urls.collect::<Result<_>>()?).await?;
+        let ids = ids.into_iter().map(|id| Ok(id_of(&id?)?.to_owned()));
+        Ok(ids.collect())
     }
 
     pub(crate) async fn folder_id(&self, name: &str) -> Result<String> {
@@ -328,15 +346,23 @@ impl Mail {
         Ok(id_of(&self.get(url).await?)?.to_owned())
     }
 
-    pub(crate) async fn unread_count(&self, id: &str) -> Result<i64> {
-        let mut url = self.endpoint(&["mailFolders", id])?;
-        url.query_pairs_mut()
-            .append_pair("$select", "unreadItemCount");
-        let value: Value = self.get(url).await?;
-        value["unreadItemCount"]
-            .as_i64()
-            .filter(|n| *n >= 0)
-            .ok_or_else(|| invalid("unread count"))
+    /// How many unread messages folders have, asked for together. After a limit
+    /// the rest may be left out.
+    pub(crate) async fn unread_counts(&self, ids: &[&str]) -> Result<Vec<Result<i64>>> {
+        let urls = ids.iter().map(|id| {
+            let mut url = self.endpoint(&["mailFolders", id])?;
+            url.query_pairs_mut()
+                .append_pair("$select", "unreadItemCount");
+            Ok(url)
+        });
+        let counts = self.read_together(urls.collect::<Result<_>>()?).await?;
+        let counts = counts.into_iter().map(|count| {
+            count?["unreadItemCount"]
+                .as_i64()
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| invalid("unread count"))
+        });
+        Ok(counts.collect())
     }
 
     pub(crate) async fn folders(&self, previous: Option<&str>) -> Result<Delta<FolderPage>> {
@@ -519,6 +545,64 @@ impl Mail {
         }))
     }
 
+    /// Asks for the changes of folders, at most [`BATCH_MOST`], together. Each
+    /// comes with its id and its state. None for one that has to be asked about
+    /// alone, by [`Self::messages`].
+    ///
+    /// [`BATCH_MOST`]: super::BATCH_MOST
+    pub(crate) async fn changes_together(
+        &self,
+        folders: &[(&str, &str)],
+    ) -> Result<Vec<Result<Option<Answer>>>> {
+        let requests = folders.iter().map(|(id, state)| {
+            let url = self.delta_url(state, Some(id))?;
+            Ok(Request::new(Method::GET, url))
+        });
+        let answers = self.together(requests.collect::<Result<_>>()?).await?;
+        let answers = answers.into_iter().map(|answer| match answer {
+            Ok(answer)
+                if answer.status.is_success()
+                    || matches!(
+                        answer.status,
+                        StatusCode::GONE | StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
+                    ) =>
+            {
+                Ok(Some(answer))
+            }
+            Err(error @ CoreError::RateLimited { .. }) => Err(error),
+            _ => Ok(None),
+        });
+        Ok(answers.collect())
+    }
+
+    /// The state after what [`Self::changes_together`] brought for a folder, if
+    /// that is all of its changes and there are none.
+    pub(crate) fn without_news(&self, answer: &Answer, folder_id: &str) -> Option<String> {
+        let none = answer.body["value"].as_array().is_some_and(Vec::is_empty);
+        if !answer.status.is_success() || !none || !answer.is_whole() {
+            return None;
+        }
+        let state = answer.body["@odata.deltaLink"].as_str()?;
+        self.delta_url(state, Some(folder_id)).ok()?;
+        Some(state.to_owned())
+    }
+
+    /// The page in what [`Self::changes_together`] brought for a folder.
+    pub(crate) async fn messages_in(
+        &self,
+        answer: Answer,
+        folder_id: &str,
+        previous: &str,
+    ) -> Result<Delta<MessagePage>> {
+        let page = if answer.status.is_success() {
+            let page = serde_json::from_value(answer.body);
+            Delta::Page(page.map_err(|_| invalid("mail response"))?)
+        } else {
+            no_page(answer.status, true, &answer.body)?
+        };
+        self.message_page(page, folder_id, Some(previous)).await
+    }
+
     /// A page of a folder's changes, or of its listing. A `large` one has four
     /// times as many messages.
     pub(crate) async fn messages(
@@ -534,7 +618,17 @@ impl Mail {
             .append_pair("$select", MESSAGE_FIELDS)
             .append_pair("$orderby", "receivedDateTime desc");
         let prefer = if large { PREFER_LARGE } else { PREFER };
-        let result = match self.delta(url, Some(folder_id), previous, prefer).await? {
+        let page = self.delta(url, Some(folder_id), previous, prefer).await?;
+        self.message_page(page, folder_id, previous).await
+    }
+
+    async fn message_page(
+        &self,
+        page: Delta<Page>,
+        folder_id: &str,
+        previous: Option<&str>,
+    ) -> Result<Delta<MessagePage>> {
+        let result = match page {
             Delta::Page(page) => page,
             Delta::Missing => return Ok(Delta::Missing),
             Delta::Expired => return Ok(Delta::Expired),

@@ -8,13 +8,14 @@ use crate::ui_message::{UiMessage, translated};
 use crate::{AppWindow, I18n, MessageDetails, ui_language};
 use slint::{ComponentHandle, Model};
 
-/// The page for `message`. Nothing in it is fetched: `pictures` holds those from the web that are
+/// The page for `message`, whose HTML is `html`. Nothing in it is fetched: `pictures` holds those from the web that are
 /// here already.
-pub(crate) fn of(app: &AppWindow, message: &MailMessage, pictures: Pictures) -> String {
-    let html = match &message.html {
-        Some(html) => html,
-        None => &crate::mail::preview_document(&message.preview),
-    };
+pub(crate) fn of(
+    app: &AppWindow,
+    message: &MailMessage,
+    html: &str,
+    pictures: Pictures,
+) -> String {
     let line = |line: UiMessage| translated(app, &line).to_string();
     // As the reader names a message without one.
     let subject = match message.subject.as_str() {

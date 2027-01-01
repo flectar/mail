@@ -1,0 +1,304 @@
+diff --git a/crates/i-slint-core/item_rendering.rs b/crates/i-slint-core/item_rendering.rs
+index e94c4ea26..3cfcd316b 100644
+--- a/crates/i-slint-core/item_rendering.rs
++++ b/crates/i-slint-core/item_rendering.rs
+@@ -202,18 +202,20 @@ impl<T> ItemCache<T> {
+         item_rc: &ItemRc,
+         update_fn: impl FnOnce() -> T,
+     ) -> std::cell::RefMut<'_, T> {
+-        self.get_or_update_cache_entry_ref_unless(item_rc, update_fn, |_| false)
++        self.get_or_renew_cache_entry_ref(item_rc, |_| false, |_| (), |_| update_fn())
+     }
+ 
+     /// Like [`Self::get_or_update_cache_entry_ref`], but also computes the value again when
+-    /// `is_stale` returns `true` for the cached one.
++    /// `is_stale` returns `true` for the cached one, and hands `renew` what `take` took out of
++    /// the value it replaces, so that `renew` can use it again.
+     ///
+     /// The entry is updated in place, so whatever depends on it keeps being notified of changes.
+-    pub fn get_or_update_cache_entry_ref_unless(
++    pub fn get_or_renew_cache_entry_ref<Old>(
+         &self,
+         item_rc: &ItemRc,
+-        update_fn: impl FnOnce() -> T,
+         is_stale: impl FnOnce(&T) -> bool,
++        take: impl FnOnce(&mut T) -> Old,
++        renew: impl FnOnce(Option<Old>) -> T,
+     ) -> std::cell::RefMut<'_, T> {
+         let component = &(**item_rc.item_tree()) as *const _;
+         let index = item_rc.index();
+@@ -225,13 +227,16 @@ impl<T> ItemCache<T> {
+                     let entry = entry.get_mut();
+                     let stale = is_stale(&entry.data);
+                     let mut tracker = entry.dependency_tracker.take();
++                    let renewed = stale || tracker.as_ref().is_none_or(|t| t.is_dirty());
++                    let old = renewed.then(|| take(&mut entry.data));
++                    // `renew` may come back to this cache, so it isn't borrowed meanwhile.
+                     drop(borrowed);
+                     let pinned_tracker =
+                         tracker.get_or_insert_with(|| Box::pin(Default::default())).as_ref();
+                     let maybe_new_data = if stale {
+-                        Some(pinned_tracker.evaluate(update_fn))
++                        Some(pinned_tracker.evaluate(|| renew(old)))
+                     } else {
+-                        pinned_tracker.evaluate_if_dirty(update_fn)
++                        pinned_tracker.evaluate_if_dirty(|| renew(old))
+                     };
+                     let mut borrowed = self.map.borrow_mut();
+                     let e = borrowed.get_mut(&component).unwrap().get_mut(&index).unwrap();
+@@ -242,7 +247,7 @@ impl<T> ItemCache<T> {
+                 }
+                 std::collections::hash_map::Entry::Vacant(_) => {
+                     drop(borrowed);
+-                    let new_entry = crate::graphics::CachedGraphicsData::new(update_fn);
++                    let new_entry = crate::graphics::CachedGraphicsData::new(|| renew(None));
+                     self.map.borrow_mut().get_mut(&component).unwrap().insert(index, new_entry);
+                 }
+             }
+@@ -549,6 +554,7 @@ pub trait HasFont {
+ }
+ 
+ #[allow(missing_docs)]
++#[derive(Clone, PartialEq)]
+ pub enum PlainOrStyledText {
+     Plain(SharedString),
+     Styled(crate::styled_text::StyledText),
+diff --git a/crates/i-slint-core/textlayout/sharedparley.rs b/crates/i-slint-core/textlayout/sharedparley.rs
+index 5cb8ba482..ec2282507 100644
+--- a/crates/i-slint-core/textlayout/sharedparley.rs
++++ b/crates/i-slint-core/textlayout/sharedparley.rs
+@@ -152,8 +152,7 @@ use cache::cached_paragraphs;
+ use layout::{Layout, LayoutOptions, layout};
+ use selection::{SelectionRendering, SelectionSpans};
+ use shaping::{
+-    Brush, LayoutWithoutLineBreaksBuilder, create_text_paragraphs, shape_paragraphs,
+-    shaping_builder,
++    Brush, LayoutWithoutLineBreaksBuilder, ShapingInputs, create_text_paragraphs, shaping_builder,
+ };
+ 
+ /// Lays out the shaped text of an item and runs `f` over the result.
+@@ -191,7 +190,8 @@ fn with_text_layout<R>(
+         layout_builder.line_height_factor,
+         text.measures_width_only(),
+         window,
+-        &|| shape_paragraphs(text, item_rc, text_wrap, scale_factor, font_context),
++        &|| ShapingInputs::new(text, item_rc, text_wrap, scale_factor),
++        &|inputs| inputs.shape(font_context),
+     );
+ 
+     let line_breaking = guard.take_line_breaking();
+@@ -639,7 +639,7 @@ fn text_content_widths_impl(
+ 
+     // Reads the text, the font request and the line limit, so the cache entry depends on all
+     // three. Nothing else feeds the widths: the wrap mode, the width and the color don't.
+-    // Reads them before borrowing the font context; see `shape_paragraphs`.
++    // Reads them before borrowing the font context; see `ShapingInputs::new`.
+     let compute = || {
+         let layout_builder =
+             shaping::content_widths_builder(text_item.font_request(item_rc), scale_factor);
+diff --git a/crates/i-slint-core/textlayout/sharedparley/cache.rs b/crates/i-slint-core/textlayout/sharedparley/cache.rs
+index 9379d51d6..2a6ddf3db 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/cache.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/cache.rs
+@@ -11,8 +11,9 @@
+ //! with the one shaping function every path must share.
+ 
+ use super::layout::RetainedLineBreaking;
+-use super::shaping::TextParagraph;
++use super::shaping::{ShapingInputs, TextParagraph};
+ use super::*;
++use alloc::boxed::Box;
+ 
+ /// Shaped paragraphs together with the wrap mode and line-height factor they were shaped with.
+ ///
+@@ -25,8 +26,11 @@ use super::*;
+ /// input baked into the shaping, but it applies to every entry at once and so is handled by the
+ /// cache as a whole.
+ struct CachedParagraphs {
+-    wrap: TextWrap,
+-    line_height_factor: Option<f32>,
++    /// What the paragraphs were shaped from. A property that is set to an equal value, as when a
++    /// row of a list is replaced, still marks the entry as changed; with equal inputs the
++    /// paragraphs and their line breaking stay. `None` once they are evicted. Boxed, because the
++    /// table of a component with one text has room for several entries.
++    inputs: Option<Box<ShapingInputs>>,
+     /// What [`super::layout::layout`] derived when it last broke these paragraphs, so an
+     /// unchanged-input call can skip the breaking. `None` after a reshape (fresh entries
+     /// start without one) and while checked out through the guard.
+@@ -140,6 +144,7 @@ impl TextLayoutCache {
+             let keep = generation.wrapping_sub(entry.last_used) <= 1;
+             kept += keep as usize;
+             if !keep {
++                entry.inputs = None;
+                 entry.paragraphs = None;
+                 entry.line_breaking = None;
+             }
+@@ -227,8 +232,9 @@ impl Drop for CachedParagraphsGuard<'_> {
+ /// line-height factor serves, since the line height can't change the width.
+ /// Without a cache or item it just shapes, so the caller doesn't need to special-case that.
+ ///
+-/// `shape` runs inside the entry's dependency tracker, so everything it reads (the text and the
+-/// font request, at least) invalidates the entry when it changes.
++/// `read_inputs` runs inside the entry's dependency tracker, so everything it reads (the text and
++/// the font request, at least) has the entry looked at again when it changes. `shape` runs only if
++/// the inputs aren't equal to those the entry's paragraphs were shaped from.
+ pub(super) fn cached_paragraphs<'a>(
+     cache: Option<&'a TextLayoutCache>,
+     item_rc: Option<&crate::item_tree::ItemRc>,
+@@ -236,11 +242,12 @@ pub(super) fn cached_paragraphs<'a>(
+     line_height_factor: Option<f32>,
+     width_only: bool,
+     window: &crate::api::Window,
+-    shape: &dyn Fn() -> Vec<TextParagraph>,
++    read_inputs: &dyn Fn() -> ShapingInputs,
++    shape: &dyn Fn(&ShapingInputs) -> Vec<TextParagraph>,
+ ) -> CachedParagraphsGuard<'a> {
+     let Some((cache, item_rc)) = cache.zip(item_rc) else {
+         return CachedParagraphsGuard {
+-            paragraphs: Some(shape()),
++            paragraphs: Some(shape(&read_inputs())),
+             line_breaking: None,
+             container: None,
+         };
+@@ -255,25 +262,39 @@ pub(super) fn cached_paragraphs<'a>(
+ 
+     // Shaped geometry must never be mixed across wrap modes or line-height factors, and the
+     // entry only holds one of each at a time, so a mismatching one is reshaped.
+-    let mut entry = cache.inner.get_or_update_cache_entry_ref_unless(
++    let mut entry = cache.inner.get_or_renew_cache_entry_ref(
+         item_rc,
+-        || {
+-            #[cfg(feature = "testing")]
+-            cache.cache_miss_count.set(cache.cache_miss_count.get() + 1);
+-            cache.entry_count_estimate.set(cache.entry_count_estimate.get() + 1);
++        |entry| {
++            entry.paragraphs.is_none()
++                || entry.inputs.as_ref().is_none_or(|inputs| {
++                    inputs.builder.text_wrap != wrap
++                        || (!width_only && inputs.builder.line_height_factor != line_height_factor)
++                })
++        },
++        |entry| (entry.inputs.take(), entry.paragraphs.take(), entry.line_breaking.take()),
++        |old| {
++            let inputs = read_inputs();
++            let (inputs, paragraphs, line_breaking) = match old {
++                Some((Some(mut before), Some(paragraphs), line_breaking)) if *before == inputs => {
++                    // The new ones share the text with its property, the old ones no longer do.
++                    *before = inputs;
++                    (before, paragraphs, line_breaking)
++                }
++                _ => {
++                    #[cfg(feature = "testing")]
++                    cache.cache_miss_count.set(cache.cache_miss_count.get() + 1);
++                    cache.entry_count_estimate.set(cache.entry_count_estimate.get() + 1);
++                    let paragraphs = shape(&inputs);
++                    (Box::new(inputs), paragraphs, None)
++                }
++            };
+             CachedParagraphs {
+-                wrap,
+-                line_height_factor,
+-                paragraphs: Some(shape()),
+-                line_breaking: None,
+-                last_used: 0, // stamped right below, for both a hit and this miss
++                inputs: Some(inputs),
++                paragraphs: Some(paragraphs),
++                line_breaking,
++                last_used: 0, // stamped right below, whether it was there before or not
+             }
+         },
+-        |entry| {
+-            entry.wrap != wrap
+-                || (!width_only && entry.line_height_factor != line_height_factor)
+-                || entry.paragraphs.is_none()
+-        },
+     );
+     entry.last_used = cache.generation.get();
+     let paragraphs = entry.paragraphs.take().unwrap_or_default();
+diff --git a/crates/i-slint-core/textlayout/sharedparley/shaping.rs b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+index fe73ecc98..8e1a04ea2 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/shaping.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+@@ -5,8 +5,8 @@
+ 
+ //! From text to shaped paragraphs.
+ //!
+-//! Everything that ends up in a cache entry is produced here, and [`shape_paragraphs`] is the
+-//! one function it happens through: measuring and drawing must register identical cache
++//! Everything that ends up in a cache entry is produced here, and [`ShapingInputs`] is
++//! the one way it happens through: measuring and drawing must register identical cache
+ //! dependencies, so neither may shape through anything narrower.
+ 
+ use super::*;
+@@ -43,6 +43,7 @@ pub(super) struct Brush {
+     pub(super) link_color: Option<Color>,
+ }
+ 
++#[derive(PartialEq)]
+ pub(super) struct LayoutWithoutLineBreaksBuilder {
+     font_request: Option<FontRequest>,
+     /// See [`crate::item_rendering::RenderString::line_height_factor`].
+@@ -434,27 +435,42 @@ pub(super) fn wrap_builder_for_tests() -> LayoutWithoutLineBreaksBuilder {
+     LayoutWithoutLineBreaksBuilder::new(None, None, TextWrap::WordWrap, None, ScaleFactor::new(1.0))
+ }
+ 
+-/// Shapes `text` the way both the drawing and the measuring paths need it, so that they can share
+-/// one cache entry.
+-///
+-/// Reads the item's properties before borrowing `font_context`,
+-/// because their bindings may measure other text, which borrows it too.
+-pub(super) fn shape_paragraphs(
+-    text: Pin<&dyn crate::item_rendering::RenderString>,
+-    item_rc: Option<&crate::item_tree::ItemRc>,
+-    text_wrap: TextWrap,
+-    scale_factor: ScaleFactor,
+-    font_context: &RefCell<FontContext>,
+-) -> Vec<TextParagraph> {
+-    let builder = shaping_builder(text, item_rc, text_wrap, scale_factor);
+-    let plain_or_styled_text = text.text();
+-    let link_color = text.link_color();
+-    create_text_paragraphs(
+-        &builder,
+-        &mut font_context.borrow_mut(),
+-        plain_or_styled_text,
+-        link_color,
+-    )
++/// Everything that shaping an item's text depends on, besides the fonts there are. Equal inputs
++/// give equal paragraphs, so an item's entry in the cache keeps them beside its paragraphs.
++#[derive(PartialEq)]
++pub(super) struct ShapingInputs {
++    pub(super) builder: LayoutWithoutLineBreaksBuilder,
++    text: PlainOrStyledText,
++    /// Baked into the shaped glyphs, see [`crate::item_rendering::RenderString::link_color`].
++    link_color: Color,
++}
++
++impl ShapingInputs {
++    /// Reads the item's properties. That has to come before the font context is borrowed,
++    /// because their bindings may measure other text, which borrows it too.
++    pub(super) fn new(
++        text: Pin<&dyn crate::item_rendering::RenderString>,
++        item_rc: Option<&crate::item_tree::ItemRc>,
++        text_wrap: TextWrap,
++        scale_factor: ScaleFactor,
++    ) -> Self {
++        Self {
++            builder: shaping_builder(text, item_rc, text_wrap, scale_factor),
++            text: text.text(),
++            link_color: text.link_color(),
++        }
++    }
++
++    /// Shapes the text the way both the drawing and the measuring paths need it, so that they can
++    /// share one cache entry.
++    pub(super) fn shape(&self, font_context: &RefCell<FontContext>) -> Vec<TextParagraph> {
++        create_text_paragraphs(
++            &self.builder,
++            &mut font_context.borrow_mut(),
++            self.text.clone(),
++            self.link_color,
++        )
++    }
+ }
+ 
+ pub(super) struct TextParagraph {

@@ -1,9 +1,10 @@
 //! Thin wrapper around async-imap. Everything the sync engine needs goes
 //! through `ImapSession`, so async-imap API churn stays contained here.
 //!
-//! v1 keeps the protocol surface small: no CONDSTORE/QRESYNC - incremental
-//! sync is done with new-UID fetches, windowed flag polls, and UID-set
-//! reconciliation, which is correct on every server.
+//! Incremental sync is done with new-UID fetches, windowed flag polls, and
+//! UID-set reconciliation, which is correct on every server. Where the server
+//! has CONDSTORE (RFC 7162), the mod-sequence that STATUS reports tells which
+//! mailboxes need none of that, and which flags changed.
 
 use crate::error::{CoreError, LimitKind, Result};
 use crate::mime::{self, MimePlan, PartLocation};
@@ -20,14 +21,17 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 mod bulk;
+mod compress;
 pub use bulk::{
     CommandLimits, Moved, Named, store_flag_of_many, uid_copy_many, uid_expunge_many,
     uid_fetch_kept, uid_fetch_message_ids, uid_fetch_newest_message_ids, uid_fetch_sizes,
     uid_move_many, uid_search_among,
 };
 
+use compress::ImapStream;
+
 // async-imap with runtime-tokio speaks tokio's AsyncRead/AsyncWrite natively.
-pub type Session = async_imap::Session<MailStream>;
+pub type Session = async_imap::Session<ImapStream>;
 
 /// Metadata and mutation commands must never be able to wedge a sync actor.
 pub const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -54,6 +58,17 @@ where
         );
         CoreError::Imap(format!("{label} timed out after {}s", timeout.as_secs()))
     })?
+}
+
+/// The same with a limit only where there is one.
+async fn within<T, F>(label: &'static str, limit: Option<Duration>, future: F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    match limit {
+        Some(limit) => with_deadline(label, limit, future).await,
+        None => future.await,
+    }
 }
 
 #[derive(Clone)]
@@ -532,7 +547,7 @@ impl SignInCapabilities {
 /// reconnect.
 static PLAIN_UNUSABLE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
-fn plain_unusable_key(target: SignInTarget<'_>) -> String {
+fn server_key(target: SignInTarget<'_>) -> String {
     format!("{}:{}", target.host.to_ascii_lowercase(), target.port)
 }
 
@@ -552,7 +567,7 @@ where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
     use crate::models::LoginMethod;
-    let key = plain_unusable_key(target);
+    let key = server_key(target);
     let plain_unusable = PLAIN_UNUSABLE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -669,29 +684,80 @@ pub async fn connect_as(
     creds: ImapCredentials,
     settings: &crate::models::MailConnectionSettings,
 ) -> Result<Session> {
-    // Bound the whole handshake so a silent stall (server never sends the
-    // greeting, or an AUTHENTICATE that never gets a tagged response) surfaces
-    // as an error instead of hanging the sync actor forever.
-    const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-    let timeout = net::timeouts::stretch(CONNECT_TIMEOUT, settings.server_timeout());
-    tokio::time::timeout(timeout, connect_inner(owner, host, port, creds, settings))
-        .await
-        .map_err(|_| {
-            tracing::warn!(%host, port, seconds = timeout.as_secs(), "imap connect: timed out");
-            CoreError::Imap(format!(
-                "connect {host}:{port}: timed out after {}s",
-                timeout.as_secs()
-            ))
-        })?
+    let (session, _) = connect_offered(Traffic::Little, owner, host, port, creds, settings).await?;
+    Ok(session)
 }
 
-async fn connect_inner(
+/// How much a connection is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Traffic {
+    /// Watching a mailbox, single messages, changes.
+    Little,
+    /// Half a megabyte and more to download. That is worth one more round
+    /// trip and about 50 KB of memory for having it compressed, if the
+    /// server offers that.
+    Bulk,
+}
+
+/// [`connect_as`] for `traffic`, with what the server offers once signed in,
+/// unless it didn't say.
+pub async fn connect_offered(
+    traffic: Traffic,
     owner: net::proxy::Owner,
     host: &str,
     port: u16,
     creds: ImapCredentials,
     settings: &crate::models::MailConnectionSettings,
-) -> Result<Session> {
+) -> Result<(Session, Option<ServerCapabilities>)> {
+    if traffic == Traffic::Bulk {
+        let connected =
+            connect_in_time(traffic, owner, host, port, creds.clone(), settings).await?;
+        if let Some(connected) = connected {
+            return Ok(connected);
+        }
+    }
+    connect_in_time(Traffic::Little, owner, host, port, creds, settings)
+        .await?
+        .ok_or_else(|| CoreError::Imap(format!("connect {host}:{port}: no connection")))
+}
+
+/// Returns no session if compression broke the connection. Only a connection
+/// for [`Traffic::Bulk`] asks for it.
+async fn connect_in_time(
+    traffic: Traffic,
+    owner: net::proxy::Owner,
+    host: &str,
+    port: u16,
+    creds: ImapCredentials,
+    settings: &crate::models::MailConnectionSettings,
+) -> Result<Option<(Session, Option<ServerCapabilities>)>> {
+    // Bound the whole handshake so a silent stall (server never sends the
+    // greeting, or an AUTHENTICATE that never gets a tagged response) surfaces
+    // as an error instead of hanging the sync actor forever.
+    const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    let timeout = net::timeouts::stretch(CONNECT_TIMEOUT, settings.server_timeout());
+    tokio::time::timeout(
+        timeout,
+        connect_inner(traffic, owner, host, port, creds, settings),
+    )
+    .await
+    .map_err(|_| {
+        tracing::warn!(%host, port, seconds = timeout.as_secs(), "imap connect: timed out");
+        CoreError::Imap(format!(
+            "connect {host}:{port}: timed out after {}s",
+            timeout.as_secs()
+        ))
+    })?
+}
+
+async fn connect_inner(
+    traffic: Traffic,
+    owner: net::proxy::Owner,
+    host: &str,
+    port: u16,
+    creds: ImapCredentials,
+    settings: &crate::models::MailConnectionSettings,
+) -> Result<Option<(Session, Option<ServerCapabilities>)>> {
     use crate::models::ConnectionSecurity;
     let security = settings.incoming_security;
     if !security.is_encrypted() && matches!(creds, ImapCredentials::XOAuth2 { .. }) {
@@ -723,7 +789,7 @@ async fn connect_inner(
         }
         ConnectionSecurity::None => MailStream::Plain(tcp),
     };
-    let mut client = async_imap::Client::new(stream);
+    let mut client = async_imap::Client::new(ImapStream::new(stream));
     // STARTTLS has already consumed the greeting; no second greeting follows,
     // and what the server announced before TLS can't be trusted (RFC 9051
     // 6.2.1).
@@ -765,9 +831,9 @@ async fn connect_inner(
                 .map_err(|(error, _)| xoauth2_error(target, &user, error))?
         }
     };
-    identify_client(&mut session).await;
+    let (offered, usable) = introduce(&mut session, traffic, target).await;
     tracing::debug!(%host, "imap connect: authenticated");
-    Ok(session)
+    Ok(usable.then_some((session, offered)))
 }
 
 async fn tls_handshake(
@@ -929,10 +995,14 @@ where
     })
 }
 
-/// Identify Flectar Mail to servers that implement RFC 2971. Some services
-/// accept authentication but reject mailbox access until the client sends this
-/// command. Keep the payload limited to public application metadata.
-async fn identify_client(session: &mut Session) {
+/// What follows a sign-in: naming the app to servers that ask for it, and
+/// having mail compressed on a connection for a lot of it. Returns what the
+/// server offers, which this asks for first, and whether the session can go on.
+async fn introduce(
+    session: &mut Session,
+    traffic: Traffic,
+    target: SignInTarget<'_>,
+) -> (Option<ServerCapabilities>, bool) {
     // The surrounding connection deadline bounds these best-effort commands.
     // A standards-compliant server should answer CAPABILITY, but failure to
     // identify must not make an otherwise usable account incompatible.
@@ -940,23 +1010,48 @@ async fn identify_client(session: &mut Session) {
         Ok(capabilities) => capabilities,
         Err(error) => {
             tracing::warn!(%error, "imap connect: could not query ID capability");
-            return;
+            return (None, true);
         }
     };
-    if !capabilities.has_str("ID") {
-        return;
+    let offered = Some(ServerCapabilities::of(&capabilities));
+    let takes_id = capabilities.has_str("ID");
+    let server = server_key(target);
+    if traffic == Traffic::Bulk
+        && capabilities.has_str("COMPRESS=DEFLATE")
+        && !compress::unusable(&server)
+    {
+        let usable = compress::start(session, &server, takes_id).await;
+        return (offered, usable);
     }
+    if takes_id {
+        let _ = identify_client(session).await;
+    }
+    (offered, true)
+}
 
-    match session
+/// Identify Flectar Mail to servers that implement RFC 2971. Some services
+/// accept authentication but reject mailbox access until the client sends this
+/// command. Keep the payload limited to public application metadata.
+async fn identify_client<T>(session: &mut async_imap::Session<T>) -> async_imap::error::Result<()>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let answer = session
         .id([
             ("name", Some("Flectar Mail")),
             ("version", Some(env!("CARGO_PKG_VERSION"))),
             ("vendor", Some("Flectar")),
         ])
-        .await
-    {
-        Ok(_) => tracing::debug!("imap connect: client identity accepted"),
-        Err(error) => tracing::warn!(%error, "imap connect: server rejected client identity"),
+        .await;
+    match answer {
+        Ok(_) => {
+            tracing::debug!("imap connect: client identity accepted");
+            Ok(())
+        }
+        Err(error) => {
+            tracing::warn!(%error, "imap connect: server rejected client identity");
+            Err(error)
+        }
     }
 }
 
@@ -1549,55 +1644,72 @@ async fn uid_fetch_replies<T>(
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
-    use async_imap::imap_proto::{Response, Status};
     let tag = session
         .run_command(format!("UID FETCH {uid_set} {query}"))
         .await
         .map_err(read_error)?;
     loop {
-        let response = session
-            .read_response()
-            .await
-            .map_err(|error| read_error(error.into()))?
-            .ok_or_else(|| CoreError::Imap("connection closed before FETCH completed".into()))?;
-        match response.parsed() {
-            Response::Done {
-                tag: received,
-                status,
-                outcome,
-            } if *received == tag => {
-                if *status == Status::Ok {
-                    return Ok(FetchEnd::Done);
-                }
-                return match refusal(ServerReply::from_outcome(*status == Status::Bad, outcome)) {
-                    CoreError::ImapRefused(reply) => Ok(FetchEnd::Refused(reply)),
-                    wait => Err(wait),
-                };
-            }
-            Response::Done { .. } => {
+        let tags = std::slice::from_ref(&tag);
+        if let Some((_, end)) = read_fetch_reply(session, tags, read_error, &mut consume).await? {
+            return Ok(end);
+        }
+    }
+}
+
+/// Reads one reply to the FETCHes `tags`, and returns which of them ended and
+/// how once one did.
+async fn read_fetch_reply<T>(
+    session: &mut async_imap::Session<T>,
+    tags: &[async_imap::imap_proto::RequestId],
+    read_error: fn(async_imap::error::Error) -> CoreError,
+    consume: &mut impl FnMut(u32, &[AttributeValue<'_>]),
+) -> Result<Option<(usize, FetchEnd)>>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use async_imap::imap_proto::{Response, Status};
+    let response = session
+        .read_response()
+        .await
+        .map_err(|error| read_error(error.into()))?
+        .ok_or_else(|| CoreError::Imap("connection closed before FETCH completed".into()))?;
+    match response.parsed() {
+        Response::Done {
+            tag: received,
+            status,
+            outcome,
+        } => {
+            let Some(at) = tags.iter().position(|tag| tag == received) else {
                 return Err(CoreError::ImapParse(
                     "unexpected FETCH completion tag".into(),
                 ));
+            };
+            if *status == Status::Ok {
+                return Ok(Some((at, FetchEnd::Done)));
             }
-            Response::Data {
-                status: Status::Bye,
-                outcome,
-            } => {
-                let text = outcome.information.as_deref().unwrap_or_default().trim();
-                return Ok(FetchEnd::Closed(
-                    format!("BYE {text}").trim_end().to_owned(),
-                ));
+            match refusal(ServerReply::from_outcome(*status == Status::Bad, outcome)) {
+                CoreError::ImapRefused(reply) => Ok(Some((at, FetchEnd::Refused(reply)))),
+                wait => Err(wait),
             }
-            Response::Fetch(_, attributes) => {
-                if let Some(uid) = attributes.iter().find_map(|attr| match attr {
-                    AttributeValue::Uid(uid) => Some(*uid),
-                    _ => None,
-                }) {
-                    consume(uid, attributes);
-                }
-            }
-            _ => {}
         }
+        Response::Data {
+            status: Status::Bye,
+            outcome,
+        } => {
+            let text = outcome.information.as_deref().unwrap_or_default().trim();
+            let reply = format!("BYE {text}").trim_end().to_owned();
+            Ok(Some((0, FetchEnd::Closed(reply))))
+        }
+        Response::Fetch(_, attributes) => {
+            if let Some(uid) = attributes.iter().find_map(|attr| match attr {
+                AttributeValue::Uid(uid) => Some(*uid),
+                _ => None,
+            }) {
+                consume(uid, attributes);
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
     }
 }
 
@@ -1788,6 +1900,21 @@ pub(crate) fn normalized_uid_set(uids: &[u32]) -> Result<String> {
     Ok(uid_set(&sorted))
 }
 
+/// What one message's reply to a FETCH holds of the section at `path`.
+fn section_data<'a>(
+    attributes: &'a [AttributeValue<'_>],
+    path: &async_imap::imap_proto::SectionPath,
+) -> Option<&'a [u8]> {
+    attributes.iter().find_map(|attribute| match attribute {
+        AttributeValue::BodySection {
+            section: Some(section),
+            data: Some(data),
+            ..
+        } if section == path => Some(&data[..]),
+        _ => None,
+    })
+}
+
 async fn fetch_sections_batch_inner(
     session: &mut Session,
     uids: &[u32],
@@ -1812,26 +1939,18 @@ async fn fetch_sections_batch_inner(
         if !requested.contains(&uid) {
             return;
         }
-        let section_bytes = |path: &async_imap::imap_proto::SectionPath| {
-            attributes.iter().find_map(|attribute| match attribute {
-                async_imap::imap_proto::AttributeValue::BodySection {
-                    section: Some(section),
-                    data: Some(data),
-                    ..
-                } if section == path => Some(data.to_vec()),
-                _ => None,
-            })
-        };
         let fetched = result.entry(uid).or_default();
         for request in &requests {
-            if let Some(body) = section_bytes(&request.body) {
+            if let Some(body) = section_data(attributes, &request.body) {
                 if fetched.iter().any(|item| item.section == request.section) {
                     continue;
                 }
                 fetched.push(FetchedSection {
                     section: request.section.clone(),
-                    mime_header: section_bytes(&request.header).unwrap_or_default(),
-                    body,
+                    mime_header: section_data(attributes, &request.header)
+                        .unwrap_or_default()
+                        .to_vec(),
+                    body: body.to_vec(),
                 });
             }
         }
@@ -1873,23 +1992,84 @@ pub async fn fetch_content_sections(
         .unwrap_or_default())
 }
 
-/// Fetch one attachment/inline section on demand. The section is validated as
-/// a numeric BODY path before being interpolated into the IMAP command.
-pub async fn fetch_attachment_section(
-    session: &mut Session,
+/// One attachment or inline section that a FETCH was sent for, whose answer is
+/// still to be read with [`read_asked_sections`]. Several can be asked for
+/// ahead. Until all are read, the session can't be asked anything else.
+pub struct AskedSection<R> {
     uid: u32,
-    part: &PartLocation,
-) -> Result<Option<FetchedSection>> {
-    let parts = [part.clone()];
-    let mut messages = with_deadline(
-        "UID FETCH attachment section",
-        ATTACHMENT_TIMEOUT,
-        fetch_sections_batch_inner(session, &[uid], &parts),
-    )
-    .await?;
-    Ok(messages
-        .pop()
-        .and_then(|mut message| message.sections.pop()))
+    request: PartRequest,
+    tag: async_imap::imap_proto::RequestId,
+    /// What was made of its content, once that came.
+    pub found: Option<R>,
+}
+
+impl<R> AskedSection<R> {
+    /// The section is validated as a numeric BODY path before being
+    /// interpolated into the IMAP command.
+    pub async fn ask<T>(
+        session: &mut async_imap::Session<T>,
+        uid: u32,
+        part: &PartLocation,
+    ) -> Result<Self>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let request = PartRequest::new(part)?;
+        let uid_set = normalized_uid_set(&[uid])?;
+        let query = section_fetch_query(std::slice::from_ref(&request));
+        let tag = with_deadline("UID FETCH attachment section", METADATA_TIMEOUT, async {
+            let command = format!("UID FETCH {uid_set} {query}");
+            let sent = session.run_command(command).await;
+            sent.map_err(selective_fetch_error)
+        })
+        .await?;
+        Ok(Self {
+            uid,
+            request,
+            tag,
+            found: None,
+        })
+    }
+}
+
+/// Reads answers until one of `asked` is complete, and returns which one that
+/// is and how it ended. A server that has several of them at hand may send the
+/// content of the next before it completes the first, as Dovecot does.
+/// `read` gets the number of the one that content came for, its MIME header
+/// and its still-transfer-encoded content where they are in the server's
+/// answer, so that a large one isn't in memory twice.
+pub async fn read_asked_sections<T, R>(
+    session: &mut async_imap::Session<T>,
+    asked: &mut [&mut AskedSection<R>],
+    mut read: impl FnMut(usize, &[u8], &[u8]) -> R,
+) -> (usize, Result<()>)
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    let tags: Vec<_> = asked.iter().map(|section| section.tag.clone()).collect();
+    let mut consume = |answered: u32, attributes: &[AttributeValue<'_>]| {
+        for (at, section) in asked.iter_mut().enumerate() {
+            if answered == section.uid
+                && section.found.is_none()
+                && let Some(body) = section_data(attributes, &section.request.body)
+            {
+                let header = section_data(attributes, &section.request.header).unwrap_or_default();
+                section.found = Some(read(at, header, body));
+            }
+        }
+    };
+    let ended = with_deadline("UID FETCH attachment section", ATTACHMENT_TIMEOUT, async {
+        loop {
+            let end = read_fetch_reply(session, &tags, selective_fetch_error, &mut consume);
+            if let Some(end) = end.await? {
+                return Ok(end);
+            }
+        }
+    });
+    match ended.await {
+        Ok((at, end)) => (at, end.into_result()),
+        Err(error) => (0, Err(error)),
+    }
 }
 
 /// Fetch flags only, for a UID window (change detection without CONDSTORE).
@@ -1916,6 +2096,73 @@ async fn fetch_flags_inner(
     )
     .await?;
     Ok(out)
+}
+
+/// The flags of the messages that changed after a mod-sequence, for servers
+/// with CONDSTORE. Another program can have changed any number of them, so
+/// they are read a batch at a time, and each answer has its own time. Until
+/// all are read, the session can't be asked anything else.
+pub struct ChangedFlags {
+    /// The FETCH whose answers are still to be read.
+    reading: Option<async_imap::imap_proto::RequestId>,
+}
+
+impl ChangedFlags {
+    pub async fn ask<T>(
+        session: &mut async_imap::Session<T>,
+        uid_set: &str,
+        since: i64,
+    ) -> Result<Self>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let query = format!("UID FETCH {uid_set} (UID FLAGS) (CHANGEDSINCE {since})");
+        let tag = with_deadline("UID FETCH changes", METADATA_TIMEOUT, async {
+            session.run_command(query).await.map_err(command_error)
+        })
+        .await?;
+        Ok(Self { reading: Some(tag) })
+    }
+
+    /// The next of them, as many as `most`. Fewer are the last.
+    pub async fn next<T>(
+        &mut self,
+        session: &mut async_imap::Session<T>,
+        most: usize,
+    ) -> Result<Vec<(u32, FetchedFlags)>>
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+    {
+        let mut batch = Vec::new();
+        while batch.len() < most
+            && let Some(tag) = &self.reading
+        {
+            let end = with_deadline(
+                "UID FETCH changes",
+                METADATA_TIMEOUT,
+                read_fetch_reply(
+                    session,
+                    std::slice::from_ref(tag),
+                    command_error,
+                    &mut |uid: u32, attributes: &[AttributeValue<'_>]| {
+                        // A report of something else has no flags to go by.
+                        let is_flags = |attribute: &AttributeValue<'_>| {
+                            matches!(attribute, AttributeValue::Flags(_))
+                        };
+                        if attributes.iter().any(is_flags) {
+                            batch.push((uid, fetched_flags(attributes)));
+                        }
+                    },
+                ),
+            )
+            .await?;
+            if let Some((_, end)) = end {
+                self.reading = None;
+                end.into_result()?;
+            }
+        }
+        Ok(batch)
+    }
 }
 
 /// When the server got each message of `uid_set`, in milliseconds.
@@ -2362,7 +2609,8 @@ pub async fn store_flag(session: &mut Session, uid: u32, flag: &str, add: bool) 
 }
 
 async fn store_flag_inner(session: &mut Session, uid: u32, flag: &str, add: bool) -> Result<()> {
-    store_flag_set_inner(session, &uid.to_string(), flag, add).await
+    store_flag_set_inner(session, &uid.to_string(), flag, add).await?;
+    Ok(())
 }
 
 /// UIDs per command when a server turns down one command for the whole
@@ -2370,34 +2618,27 @@ async fn store_flag_inner(session: &mut Session, uid: u32, flag: &str, add: bool
 const MARK_SEEN_WINDOW: u32 = 10_000;
 
 /// Mark every message of the selected mailbox up to UID `through` seen
-/// (#234). One command does it, as `.SILENT` without CONDSTORE draws no
-/// per-message replies. A server that turns that down gets windows of
-/// [`MARK_SEEN_WINDOW`] UIDs from the newest down: a window that wide holds
-/// at most that many messages.
+/// (#234). One command does it. A server that turns that down gets windows
+/// of [`MARK_SEEN_WINDOW`] UIDs from the newest down: a window that wide
+/// holds at most that many messages. A server with CONDSTORE may report each
+/// message it marks, some 60 bytes each, which on a slow line takes longer
+/// than any one answer may: the time counts anew from each report.
 pub async fn mark_seen_through(session: &mut Session, through: u32) -> Result<()> {
-    let whole = with_deadline(
-        "UID STORE seen",
-        CONTENT_TIMEOUT,
-        store_flag_set_inner(session, &format!("1:{through}"), "\\Seen", true),
-    )
-    .await;
+    let limit = Some(CONTENT_TIMEOUT);
+    let whole = store_flags_reading(session, &format!("1:{through}"), "\\Seen", true, limit).await;
     match whole {
         Err(CoreError::ImapRefused(reply)) if through > MARK_SEEN_WINDOW => {
             tracing::info!(%reply, "marking a mailbox read in windows");
             let mut high = through;
             while high > 0 {
                 let low = high.saturating_sub(MARK_SEEN_WINDOW - 1).max(1);
-                with_deadline(
-                    "UID STORE seen",
-                    CONTENT_TIMEOUT,
-                    store_flag_set_inner(session, &format!("{low}:{high}"), "\\Seen", true),
-                )
-                .await?;
+                let window = format!("{low}:{high}");
+                store_flags_reading(session, &window, "\\Seen", true, limit).await?;
                 high = low - 1;
             }
             Ok(())
         }
-        other => other,
+        other => other.map(|_| ()),
     }
 }
 
@@ -2406,21 +2647,100 @@ async fn store_flag_set_inner<T>(
     uid_set: &str,
     flag: &str,
     add: bool,
-) -> Result<()>
+) -> Result<bool>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
+    store_flags_reading(session, uid_set, flag, add, None).await
+}
+
+/// Whether `response` tells the flags of a message that `asked` doesn't name.
+/// A server that counts mod-sequences sends the new one of each message that a
+/// command changed, without its flags if the command wants none (RFC 7162
+/// section 3.1.3).
+fn tells_of_others(
+    response: &async_imap::imap_proto::Response<'_>,
+    asked: impl Fn(u32) -> bool,
+) -> bool {
+    use async_imap::imap_proto::{AttributeValue, Response};
+    let Response::Fetch(_, attributes) = response else {
+        return false;
+    };
+    let flags = |attribute: &AttributeValue<'_>| matches!(attribute, AttributeValue::Flags(_));
+    let named = |attribute: &AttributeValue<'_>| matches!(attribute, AttributeValue::Uid(uid) if asked(*uid));
+    attributes.iter().any(flags) && !attributes.iter().any(named)
+}
+
+/// Whether `uid` is in `uid_set`, as this module writes them.
+fn is_in(uid_set: &str, uid: u32) -> bool {
+    uid_set.split(',').any(|range| {
+        let (first, last) = range.split_once(':').unwrap_or((range, range));
+        let last = last.parse().unwrap_or(u32::MAX);
+        first.parse().is_ok_and(|first: u32| first <= uid) && uid <= last
+    })
+}
+
+/// Sets or clears a flag, and returns whether the server told of the flags of
+/// other messages meanwhile. What else it reports of messages is read and
+/// dropped: async-imap would put the first hundred aside, which nothing
+/// reads. The command and every answer have the time `each`, if there is a
+/// limit.
+async fn store_flags_reading<T>(
+    session: &mut async_imap::Session<T>,
+    uid_set: &str,
+    flag: &str,
+    add: bool,
+    each: Option<Duration>,
+) -> Result<bool>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    use async_imap::imap_proto::{Response, Status};
     let op = if add {
         "+FLAGS.SILENT"
     } else {
         "-FLAGS.SILENT"
     };
-    // The command's own status says whether the server made the change: a
-    // FETCH stream ends at a tagged NO or BAD just as it does at OK.
-    session
-        .run_command_and_check_ok(format!("UID STORE {uid_set} {op} ({flag})"))
-        .await
-        .map_err(command_error)
+    let command = format!("UID STORE {uid_set} {op} ({flag})");
+    let mut others = false;
+    let tag = within("UID STORE", each, async {
+        session.run_command(command).await.map_err(command_error)
+    })
+    .await?;
+    loop {
+        let answer = within("UID STORE", each, async {
+            session
+                .read_response()
+                .await
+                .map_err(|error| command_error(error.into()))?
+                .ok_or_else(|| CoreError::Imap("connection closed during UID STORE".into()))
+        })
+        .await?;
+        match answer.parsed() {
+            // The command's own status says whether the server made the change.
+            Response::Done {
+                tag: done,
+                status,
+                outcome,
+            } if *done == tag => {
+                if *status == Status::Ok {
+                    return Ok(others);
+                }
+                let reply = ServerReply::from_outcome(*status == Status::Bad, outcome);
+                return Err(refusal(reply));
+            }
+            Response::Done { .. } => {
+                return Err(CoreError::ImapParse(
+                    "unexpected STORE completion tag".into(),
+                ));
+            }
+            Response::Data {
+                status: Status::Bye,
+                ..
+            } => return Err(CoreError::Imap("server closed UID STORE session".into())),
+            response => others |= tells_of_others(response, |uid| is_in(uid_set, uid)),
+        }
+    }
 }
 
 /// Why a move or deletion failed that a server said OK to without doing it.
@@ -2736,14 +3056,12 @@ where
 /// Empty the selected Trash mailbox. Mailbox-wide EXPUNGE is appropriate here
 /// because the user explicitly chose to remove every message in that mailbox.
 pub async fn empty_selected_trash(session: &mut Session) -> Result<()> {
-    with_deadline("EMPTY TRASH", METADATA_TIMEOUT, async {
-        if uid_search_all(session).await?.is_empty() {
-            return Ok(());
-        }
-        store_flag_set_inner(session, "1:*", "\\Deleted", true).await?;
-        expunge_all_inner(session).await
-    })
-    .await
+    if uid_search_all(session).await?.is_empty() {
+        return Ok(());
+    }
+    // It may be reported message by message, as in `mark_seen_through`.
+    store_flags_reading(session, "1:*", "\\Deleted", true, Some(METADATA_TIMEOUT)).await?;
+    with_deadline("EXPUNGE", METADATA_TIMEOUT, expunge_all_inner(session)).await
 }
 
 async fn expunge_all_inner<T>(session: &mut async_imap::Session<T>) -> Result<()>
@@ -2771,6 +3089,14 @@ async fn noop_inner(session: &mut Session) -> Result<()> {
     session.noop().await.map_err(command_error)
 }
 
+/// Ends the connection without a LOGOUT, for one whose answers can't be read
+/// any more. Some servers take no other connection before this one is gone.
+pub async fn hang_up(session: &mut Session) {
+    use tokio::io::AsyncWriteExt;
+    let ends = session.get_mut().shutdown();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ends).await;
+}
+
 pub async fn logout(mut session: Session) {
     // Logout is best-effort cleanup; a broken server must not hold actor
     // shutdown or reconnect hostage indefinitely.
@@ -2794,6 +3120,9 @@ pub struct ServerCapabilities {
     /// UIDPLUS (RFC 4315): expunges the messages a command names, and no
     /// others.
     pub uidplus: bool,
+    /// CONDSTORE (RFC 7162): STATUS reports a number that rises with every
+    /// change to a mailbox, its flags included.
+    pub condstore: bool,
     pub limits: CommandLimits,
 }
 
@@ -2803,20 +3132,28 @@ pub async fn capabilities(session: &mut Session) -> Result<ServerCapabilities> {
 
 async fn capabilities_inner(session: &mut Session) -> Result<ServerCapabilities> {
     let caps = session.capabilities().await.map_err(command_error)?;
-    // IMAP4rev2 includes these, but a server that also speaks IMAP4rev1
-    // enables only the IMAP4rev1 base until ENABLE IMAP4rev2 (RFC 9051,
-    // section 6.1.1), so it must name the extensions.
-    let has = |extension: &str| {
-        caps.has_str(extension) || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1"))
-    };
-    Ok(ServerCapabilities {
-        idle: caps.has_str("IDLE"),
-        list_status: has("LIST-STATUS"),
-        literals: Literals::offered(&caps),
-        moves: has("MOVE"),
-        uidplus: has("UIDPLUS"),
-        limits: CommandLimits::offered(&caps),
-    })
+    Ok(ServerCapabilities::of(&caps))
+}
+
+impl ServerCapabilities {
+    fn of(caps: &async_imap::types::Capabilities) -> Self {
+        // IMAP4rev2 includes these, but a server that also speaks IMAP4rev1
+        // enables only the IMAP4rev1 base until ENABLE IMAP4rev2 (RFC 9051,
+        // section 6.1.1), so it must name the extensions.
+        let has = |extension: &str| {
+            caps.has_str(extension) || (caps.has_str("IMAP4rev2") && !caps.has_str("IMAP4rev1"))
+        };
+        Self {
+            idle: caps.has_str("IDLE"),
+            list_status: has("LIST-STATUS"),
+            literals: Literals::offered(caps),
+            moves: has("MOVE"),
+            uidplus: has("UIDPLUS"),
+            // IMAP4rev2 doesn't include it, and QRESYNC implies it.
+            condstore: caps.has_str("CONDSTORE") || caps.has_str("QRESYNC"),
+            limits: CommandLimits::offered(caps),
+        }
+    }
 }
 
 /// A mailbox's STATUS: what tells whether mail arrived, left or was read
@@ -2827,9 +3164,28 @@ pub struct MailboxStatus {
     pub uid_next: Option<u32>,
     pub unseen: Option<u32>,
     pub uid_validity: Option<u32>,
+    /// The highest mod-sequence, if the server was asked for it and keeps
+    /// them for this mailbox.
+    pub mod_sequence: Option<i64>,
 }
 
-const STATUS_ITEMS: &str = "(MESSAGES UIDNEXT UNSEEN UIDVALIDITY)";
+/// What STATUS asks for, with the mod-sequence only when `numbered`. That
+/// question makes the server count the session as one that knows CONDSTORE
+/// (RFC 7162 section 3.1): from then on it reports each message a STORE
+/// changes, `.SILENT` or not.
+const fn status_items(numbered: bool) -> &'static str {
+    if numbered {
+        "(MESSAGES UIDNEXT UNSEEN UIDVALIDITY HIGHESTMODSEQ)"
+    } else {
+        "(MESSAGES UIDNEXT UNSEEN UIDVALIDITY)"
+    }
+}
+
+/// 0 is for a mailbox without mod-sequences (RFC 7162 section 3.1.2.1), and
+/// none is over 63 bits.
+fn mod_sequence(reported: u64) -> Option<i64> {
+    i64::try_from(reported).ok().filter(|number| *number > 0)
+}
 
 fn mailbox_status(attributes: &[async_imap::imap_proto::StatusAttribute]) -> MailboxStatus {
     use async_imap::imap_proto::StatusAttribute;
@@ -2840,6 +3196,7 @@ fn mailbox_status(attributes: &[async_imap::imap_proto::StatusAttribute]) -> Mai
             StatusAttribute::UidNext(uid_next) => status.uid_next = Some(*uid_next),
             StatusAttribute::Unseen(unseen) => status.unseen = Some(*unseen),
             StatusAttribute::UidValidity(uid_validity) => status.uid_validity = Some(*uid_validity),
+            StatusAttribute::HighestModSeq(number) => status.mod_sequence = mod_sequence(*number),
             _ => {}
         }
     }
@@ -2847,11 +3204,12 @@ fn mailbox_status(attributes: &[async_imap::imap_proto::StatusAttribute]) -> Mai
 }
 
 /// The STATUS of one mailbox. RFC 9051 asks clients not to use it on the
-/// selected mailbox, whose changes the server reports on its own.
-pub async fn status(session: &mut Session, folder: &str) -> Result<MailboxStatus> {
+/// selected mailbox, whose changes the server reports on its own. `numbered`
+/// is for servers with CONDSTORE.
+pub async fn status(session: &mut Session, folder: &str, numbered: bool) -> Result<MailboxStatus> {
     with_deadline("STATUS", METADATA_TIMEOUT, async {
         let mailbox = session
-            .status(folder, STATUS_ITEMS)
+            .status(folder, status_items(numbered))
             .await
             .map_err(command_error)?;
         Ok(MailboxStatus {
@@ -2859,6 +3217,7 @@ pub async fn status(session: &mut Session, folder: &str) -> Result<MailboxStatus
             uid_next: mailbox.uid_next,
             unseen: mailbox.unseen,
             uid_validity: mailbox.uid_validity,
+            mod_sequence: mailbox.highest_modseq.and_then(mod_sequence),
         })
     })
     .await
@@ -2872,15 +3231,17 @@ const LIST_PATTERNS_MAX: usize = 8000;
 /// LIST names it: one LIST-STATUS command for every mailbox, and as few as
 /// keep each command line short for a list of them (RFC 5258 patterns). A
 /// server may leave out a mailbox it could not look up (RFC 5819), so a
-/// missing name means "unknown", not "unchanged".
+/// missing name means "unknown", not "unchanged". `numbered` is for servers
+/// with CONDSTORE.
 pub async fn list_status(
     session: &mut Session,
     mailboxes: Option<&[&str]>,
+    numbered: bool,
 ) -> Result<HashMap<String, MailboxStatus>> {
     with_deadline("LIST-STATUS", METADATA_TIMEOUT, async {
         let mut statuses = HashMap::new();
         for patterns in list_status_patterns(mailboxes) {
-            list_status_inner(session, &patterns, &mut statuses).await?;
+            list_status_inner(session, &patterns, numbered, &mut statuses).await?;
         }
         Ok(statuses)
     })
@@ -2916,12 +3277,14 @@ fn list_status_patterns(mailboxes: Option<&[&str]>) -> Vec<String> {
 async fn list_status_inner(
     session: &mut Session,
     patterns: &str,
+    numbered: bool,
     statuses: &mut HashMap<String, MailboxStatus>,
 ) -> Result<()> {
     use async_imap::imap_proto::{MailboxDatum, Response, Status};
     let tag = session
         .run_command(format!(
-            "LIST \"\" {patterns} RETURN (STATUS {STATUS_ITEMS})"
+            "LIST \"\" {patterns} RETURN (STATUS {})",
+            status_items(numbered)
         ))
         .await
         .map_err(command_error)?;
@@ -2985,7 +3348,8 @@ pub struct Unasked {
     /// How many messages the mailbox has by now (RFC 9051 sections 7.4.1 and
     /// 7.5.1).
     pub messages: u32,
-    pub arrivals: bool,
+    /// How many came.
+    pub came: u32,
     pub flags: bool,
     pub removals: bool,
     /// How many messages the mailbox had when the last sync was made for
@@ -3020,7 +3384,7 @@ impl Unasked {
     /// The number alone tells of nothing: a server may repeat it. It doesn't
     /// go down this way, only with EXPUNGE.
     fn exists(&mut self, messages: u32) {
-        self.arrivals |= messages > self.messages;
+        self.came += messages.saturating_sub(self.messages);
         self.messages = messages;
     }
 
@@ -3045,7 +3409,7 @@ impl Unasked {
 
     /// What changed, or `None`.
     pub fn change(&self) -> Option<MailboxChange> {
-        if self.arrivals {
+        if self.came > 0 {
             Some(MailboxChange::Arrival)
         } else if self.removals {
             Some(MailboxChange::Removal)
@@ -3206,7 +3570,7 @@ pub fn uid_set(uids: &[u32]) -> String {
 
 #[cfg(test)]
 mod idle_tests {
-    use super::{IdleOutcome, Session, idle_wait};
+    use super::{IdleOutcome, ImapStream, Session, idle_wait};
     use crate::net::MailStream;
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -3250,7 +3614,8 @@ mod idle_tests {
                 }
             }
         });
-        let stream = MailStream::Plain(TcpStream::connect(address).await.unwrap());
+        let tcp = TcpStream::connect(address).await.unwrap();
+        let stream = ImapStream::new(MailStream::Plain(tcp));
         let login = async_imap::Client::new(stream).login("user", "pass").await;
         let Ok(session) = login else {
             panic!("no login");
@@ -3348,7 +3713,7 @@ mod tests {
     use super::{
         MIME_PLAN_QUERY, PLAIN_UNUSABLE, PartLocation, PartRequest, ServerReply,
         SignInCapabilities, SignInFailure, SignInTarget, command_error, normalized_uid_set,
-        plain_unusable_key, section_fetch_query, suggested_backoff,
+        section_fetch_query, server_key, suggested_backoff,
     };
     use crate::error::{CoreError, LimitKind};
     use base64::Engine as _;
@@ -4085,7 +4450,7 @@ mod tests {
             !PLAIN_UNUSABLE
                 .lock()
                 .unwrap()
-                .contains(&plain_unusable_key(target("unexplained.example")))
+                .contains(&server_key(target("unexplained.example")))
         );
     }
 
@@ -4683,6 +5048,89 @@ mod tests {
             [6]
         );
         script.await.unwrap();
+    }
+
+    /// Once it was asked for a mod-sequence, a server reports each message a
+    /// STORE changes, which can take longer than one answer may. None of the
+    /// reports is kept, and one that never comes still ends the wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_store_reads_a_report_for_every_message() {
+        use super::{CONTENT_TIMEOUT, store_flags_reading};
+        let (mut session, mut server) = scripted_session().await;
+        let each = Some(CONTENT_TIMEOUT);
+        let script = tokio::spawn(async move {
+            let tag = server
+                .expect("UID STORE 1:900 +FLAGS.SILENT (\\Seen)\r\n")
+                .await;
+            for uid in 1..=300 {
+                tokio::time::sleep(CONTENT_TIMEOUT / 10).await;
+                server
+                    .send(&format!("* {uid} FETCH (UID {uid} MODSEQ ({}))", uid + 9))
+                    .await;
+            }
+            server
+                .send(&format!("{tag} OK [HIGHESTMODSEQ 309] stored"))
+                .await;
+            let tag = server.expect("UID STORE 5 ").await;
+            server
+                .send(&format!("{tag} NO [CANNOT] Mailbox is read-only"))
+                .await;
+            server.expect("UID STORE 6 ").await;
+            server.send("* 6 FETCH (UID 6 MODSEQ (310))").await;
+            server
+        });
+        store_flags_reading(&mut session, "1:900", "\\Seen", true, each)
+            .await
+            .unwrap();
+        assert!(session.unsolicited_responses.try_recv().is_err());
+        let refused = store_flags_reading(&mut session, "5", "\\Seen", true, each).await;
+        assert!(
+            matches!(&refused, Err(CoreError::ImapRefused(reply)) if reply.contains("read-only")),
+            "{refused:?}"
+        );
+        let lost = store_flags_reading(&mut session, "6", "\\Seen", true, each).await;
+        assert!(matches!(lost, Err(CoreError::Imap(_))), "{lost:?}");
+        drop(script.await.unwrap());
+    }
+
+    /// After another program changed many messages, that is a long answer.
+    #[tokio::test(start_paused = true)]
+    async fn flags_changed_since_a_number_have_time_for_each_answer() {
+        use super::{ChangedFlags, METADATA_TIMEOUT};
+        let (mut session, mut server) = scripted_session().await;
+        let script = tokio::spawn(async move {
+            let tag = server
+                .expect("UID FETCH 1:900 (UID FLAGS) (CHANGEDSINCE 12)\r\n")
+                .await;
+            for uid in 1..=300 {
+                tokio::time::sleep(METADATA_TIMEOUT / 10).await;
+                let changed = format!("FETCH (UID {uid} FLAGS (\\Seen) MODSEQ ({}))", uid + 12);
+                server.send(&format!("* {uid} {changed}")).await;
+            }
+            server.send("* 301 FETCH (UID 301 MODSEQ (900))").await;
+            server.send(&format!("{tag} OK fetched")).await;
+            server
+        });
+        let mut changed = ChangedFlags::ask(&mut session, "1:900", 12).await.unwrap();
+        for (uids, count) in [(1..=200, 200), (201..=300, 100)] {
+            let flags = changed.next(&mut session, 200).await.unwrap();
+            assert_eq!(flags.len(), count);
+            assert!(
+                flags
+                    .iter()
+                    .all(|(uid, flags)| uids.contains(uid) && flags.seen)
+            );
+        }
+        assert!(changed.next(&mut session, 200).await.unwrap().is_empty());
+        drop(script.await.unwrap());
+    }
+
+    #[test]
+    fn a_mod_sequence_of_zero_is_none() {
+        use super::mod_sequence;
+        assert_eq!(mod_sequence(0), None);
+        assert_eq!(mod_sequence(715_194_045_007), Some(715_194_045_007));
+        assert_eq!(mod_sequence(u64::MAX), None);
     }
 
     /// An EXPUNGE the server turns down leaves the messages in place, so it

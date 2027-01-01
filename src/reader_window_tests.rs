@@ -235,7 +235,7 @@ fn inbox_on(platform: impl Platform + 'static, runtime: &mut tokio::runtime::Bui
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
     );
     state.core = Some(core.clone());
     state.using_core = true;
@@ -1001,7 +1001,7 @@ pub(crate) fn show_in_main(inbox: &Inbox, row: &MailMessage, id: i64) {
 }
 
 /// The same in conversation window 1.
-fn show_in_window(inbox: &Inbox, id: i64) {
+pub(crate) fn show_in_window(inbox: &Inbox, id: i64) {
     reader_window::load_now(1, &inbox.runtime);
     let index = reader_window::with_messages(1, |messages| {
         messages
@@ -1401,18 +1401,18 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
     plain_text_view::switch_shown(&main);
     let receipts = app.global::<ReadReceipts>();
     receipts.set_policy("ask".into());
-    let asks = MailMessage {
+    let asks = MailMessage::from(MailContent {
         id: 2,
         html_part: true,
-        receipt: Some(mail::ReceiptAsk {
+        receipt: Some(Box::new(mail::ReceiptAsk {
             message_id: 2,
             request: flectar_mail_core::models::ReceiptRequest {
                 to: Vec::new(),
                 needs_confirmation: true,
             },
-        }),
+        })),
         ..Default::default()
-    };
+    });
     read_receipts::project(&main, &asks);
     assert!(receipts.get_available());
     receipts.invoke_ignore();
@@ -3142,7 +3142,7 @@ fn a_window_keeps_its_row_until_the_list_changes() {
     let row = list(&inbox, Scope::UNIFIED_INBOX);
     inbox.app.global::<ReaderWindows>().invoke_open(row.id);
     reader_window::load_now(1, &inbox.runtime);
-    let labels = || reader_window::row(1).unwrap().labels;
+    let labels = || reader_window::row(1).unwrap().labels.clone();
     for listed in &mut inbox.state.borrow_mut().messages {
         listed.labels = vec![7];
     }
@@ -3400,7 +3400,7 @@ fn the_reply_to_line_knows_the_accounts_own_addresses() {
 
     // A message from and to one's own address, whose replies go elsewhere.
     let forged = open_message(&inbox, 3, own, own, Some("collect@elsewhere.test"), None);
-    let line = forged.reply_to_line.expect("a Reply-To line");
+    let line = forged.reply_to_line.as_ref().expect("a Reply-To line");
     assert!(line.warning);
     assert_eq!(line.addresses[0].email, "collect@elsewhere.test");
 
@@ -3454,7 +3454,7 @@ fn the_reply_to_line_reads_the_kept_original_of_older_mail() {
         None,
         Some(original.to_string_lossy().into_owned()),
     );
-    let line = message.reply_to_line.expect("a Reply-To line");
+    let line = message.reply_to_line.as_ref().expect("a Reply-To line");
     assert!(line.warning);
     assert_eq!(line.addresses[0].email, "collect@elsewhere.test");
     assert_eq!(message.reply_to_people[0].name.as_deref(), Some("Desk"));
@@ -3463,7 +3463,7 @@ fn the_reply_to_line_reads_the_kept_original_of_older_mail() {
     // though the original is gone.
     std::fs::remove_file(&original).unwrap();
     let again = load_message(&inbox, 3);
-    assert_eq!(again.reply_to_line, Some(line));
+    assert_eq!(again.reply_to_line.as_ref(), Some(line));
     assert_eq!(again.reply_to_people, message.reply_to_people);
 
     // Without a kept original there is nothing to read.
@@ -3575,7 +3575,8 @@ fn folds(
         .unwrap()
         .messages
         .remove(0);
-    let html = crate::plain_text_view::shown_html(&message)
+    let page = crate::plain_text_view::shown_html(&message, message.repeated_end.text.as_deref())
+        .map(MessagePage::from)
         .or_else(|| message.html.clone())
         .unwrap();
     let repeated = renderer::Repeated {
@@ -3584,7 +3585,7 @@ fn folds(
     };
     let mut renderer = GpuEmailRenderer::default();
     let email = renderer
-        .prepare_scanned_html(&ScannedHtml::new(&html), false, &repeated)
+        .prepare_scanned_html(&ScannedHtml::new(page.short()), false, &repeated)
         .unwrap();
     renderer.set_email(email);
     // What the core finds, the reader finds as well.
@@ -3608,6 +3609,98 @@ fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
         "Re: Plan",
         [html("<p>No.</p>"), html(&ana)]
     ));
+}
+
+/// A hidden window lets go of the message it shows. A reply that showed whole
+/// comes back so, although what it repeats was found meanwhile, and folds when
+/// it is opened another time.
+#[test]
+fn a_hidden_window_brings_a_reply_back_as_it_showed() {
+    let inbox = inbox();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let row = reply_row(&inbox, 0, "Re: Plan", meeting());
+    let colors = crate::message_appearance::EmailAppearance::from_app(app);
+    let ends = &inbox.core.repeated_ends;
+    ends.show(row.thread_id.unwrap(), None, &[], colors);
+    let found = inbox
+        .runtime
+        .block_on(
+            inbox
+                .core
+                .load_stored_conversation(&row, std::time::Duration::from_secs(20)),
+        )
+        .unwrap()
+        .unwrap()
+        .messages
+        .remove(0);
+    assert!(found.repeated_end.html.is_some());
+    let mut whole = found.clone();
+    whole.repeated_end = RepeatedEnd::default();
+    let reader = ReaderRef::main(app);
+    let renderer = Rc::clone(&state.borrow().email_renderer);
+    let folds = |message: &MailMessage| {
+        reader.email().set_message_id(-1);
+        apply_email(&reader, message.clone(), &renderer, false, false).unwrap();
+        renderer.borrow().quote_button().is_some()
+    };
+    let hide_and_show = |shown: &MailMessage| {
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![row.clone()];
+            state.conversation_owner_id = Some(row.id);
+            state.conversation_messages = vec![shown.clone()];
+            state.conversation_selected_index = 0;
+        }
+        app.set_active_view("mail".into());
+        app.invoke_release_view();
+        render_current(app, state, inbox.runtime.handle()).unwrap();
+        // As when more mail comes while the window is hidden.
+        render_current(app, state, inbox.runtime.handle()).unwrap();
+        app.invoke_restore_view();
+        state.borrow_mut().restore_thread_message.take()
+    };
+
+    assert!(!folds(&whole));
+    assert_eq!(hide_and_show(&whole), Some((row.id, found.id)));
+    assert!(!folds(&found));
+    assert!(folds(&found));
+    // One that was folded comes back folded, whatever is found by then.
+    assert_eq!(hide_and_show(&found), Some((row.id, found.id)));
+    assert!(folds(&whole));
+    assert!(!folds(&whole));
+}
+
+/// The draft that Drafts opened by itself can be sent before the window shows
+/// again, which then opens the draft there is by then.
+#[test]
+fn a_hidden_window_comes_back_to_the_draft_there_is_then() {
+    let inbox = inbox();
+    let (app, state) = (&inbox.app, &inbox.state);
+    let message = |id: i32, label: &str| {
+        MailMessage::from(MailContent {
+            id,
+            label: label.into(),
+            ..MailContent::default()
+        })
+    };
+    app.set_active_view("mail".into());
+    app.invoke_release_view();
+    let reopens = |shown| {
+        {
+            let mut state = state.borrow_mut();
+            state.messages = vec![message(7, "DRAFT")];
+            state.conversation_owner_id = Some(7);
+            state.conversation_messages = vec![
+                message(69, "MAIL"),
+                message(70, "DRAFT"),
+                message(71, "DRAFT"),
+            ];
+            state.conversation_selected_index = shown;
+        }
+        render_current(app, state, inbox.runtime.handle()).unwrap();
+        state.borrow_mut().restore_thread_message.take()
+    };
+    assert_eq!([0, 1, 2].map(reopens), [Some((7, 69)), Some((7, 70)), None]);
 }
 
 /// The core and the reader read the same message the same way, whatever its

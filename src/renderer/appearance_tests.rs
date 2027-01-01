@@ -515,7 +515,10 @@ fn native_color_scheme_changes_refresh_reader_text_and_link_metadata() {
     assert_eq!(renderer.plain_text(), "Light version");
     renderer.set_appearance(dark());
     renderer.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    assert_eq!(renderer.email.as_ref().unwrap().plain_text, "Dark version");
+    assert_eq!(
+        renderer.email.as_ref().unwrap().plain_text(),
+        "Dark version"
+    );
     assert_eq!(renderer.plain_text(), "Dark version");
     assert_eq!(
         renderer.email.as_ref().unwrap().links[0].url,
@@ -529,7 +532,10 @@ fn native_color_scheme_changes_refresh_reader_text_and_link_metadata() {
     );
     renderer.set_appearance(EmailAppearance::default());
     renderer.render_cpu_if_needed(520, 900, 1.0).unwrap();
-    assert_eq!(renderer.email.as_ref().unwrap().plain_text, "Light version");
+    assert_eq!(
+        renderer.email.as_ref().unwrap().plain_text(),
+        "Light version"
+    );
     assert!(renderer.email.as_ref().unwrap().links.is_empty());
 }
 
@@ -552,4 +558,195 @@ fn a_custom_light_palette_replaces_white_even_when_the_surface_is_saturated() {
     let frame = pixels(&mut email);
     let canvas = frame.as_slice().last().unwrap();
     assert_eq!((canvas.r, canvas.g, canvas.b, canvas.a), (36, 70, 91, 255));
+}
+
+/// Each element's style. Blitz gives an element another one whenever it styles
+/// it again.
+fn styles(email: &PreparedEmail) -> Vec<(NodeId, usize)> {
+    let mut styles = Vec::new();
+    email.document.visit(|id, node| {
+        if let Some(style) = node.primary_styles() {
+            styles.push((id, std::ptr::from_ref(&**style).addr()));
+        }
+    });
+    styles
+}
+
+/// The name of the rule for an element, if it has one.
+fn rule(email: &PreparedEmail, selector: &str) -> Option<String> {
+    let id = email.document.query_selector(selector).unwrap().unwrap();
+    let element = email.document.get_node(id).unwrap().element_data().unwrap();
+    let mut names = element
+        .attrs
+        .iter()
+        .map(|attr| attr.name.local.to_string())
+        .filter(|name| name.starts_with("data-flectar-appearance-"));
+    let name = names.next();
+    assert_eq!(names.next(), None, "{selector} has several");
+    name
+}
+
+fn pixels_at(email: &mut PreparedEmail, width: u32, scale: f32) -> Vec<u8> {
+    let picture = render_prepared_cpu(email, width, 400, scale)
+        .unwrap()
+        .picture();
+    picture.as_bytes().to_vec()
+}
+
+#[test]
+fn elements_that_take_the_same_colors_share_a_rule_and_a_style() {
+    let cells = "<td class=c>Text</td>".repeat(12);
+    let html = format!(
+        "<style>.c{{background:#fff;color:#111;letter-spacing:1px}}#other{{background:#eee}}</style>\
+         <body><table><tr id=r>{cells}<td id=other class=c>Other</td></tr></table></body>"
+    );
+    let email = prepared(&html, dark());
+    let row = email.document.query_selector("#r").unwrap().unwrap();
+    let row = email.document.get_node(row).unwrap();
+    let cells: std::collections::HashSet<_> = styles(&email)
+        .into_iter()
+        .filter(|(id, _)| row.children[..12].contains(id))
+        .map(|(_, style)| style)
+        .collect();
+    assert_eq!(cells.len(), 1, "twelve cells that look the same");
+    let first = rule(&email, ".c").unwrap();
+    assert_eq!(rule(&email, ".c:nth-child(12)").unwrap(), first);
+    assert_ne!(rule(&email, "#other").unwrap(), first);
+}
+
+#[test]
+fn a_rule_leaves_no_name_behind_that_means_other_colors_later() {
+    let html = "<style>#b,#c{background:#fff;color:#111}#b{background:#ffeeaa}\
+        @media (min-width:401px){#a{background:#fff;color:#111}}\
+        @media (max-width:400px){#b{background:#111;color:#fff}}\
+        </style><body style='margin:0;background:#fff'><p id=a>One</p><p id=b>Two</p><p id=c>Three</p></body>";
+    let mut email = prepared(html, dark());
+    let wide = pixels_at(&mut email, 520, 1.0);
+    assert!(rule(&email, "#a").is_some());
+    let narrow = pixels_at(&mut email, 380, 1.0);
+    assert_eq!(rule(&email, "#a"), None, "it inherits all it needs now");
+    let mut alone = prepared(html, dark());
+    assert!(narrow == pixels_at(&mut alone, 380, 1.0));
+    assert!(wide == pixels_at(&mut email, 520, 1.0));
+}
+
+/// What a message looks like never depends on what was kept from before.
+#[test]
+fn colors_that_are_kept_are_those_worked_out_anew() {
+    let html = "<style>\
+        #lines{border:0.6px solid #ccc;outline:1.4px solid #c22;color:#111;background:#fff}\
+        #before::before{content:'Before';border:0.6px solid #aaa;background:#fff;color:#222}\
+        #before::after{content:'After';color:#333}\
+        #part{width:50vw;background:#ffeeaa;color:#111;font-size:3vw}\
+        #dense{background-image:image-set(linear-gradient(#fff,#fff) 1x,linear-gradient(#123,#123) 2x);color:#111}\
+        @media (max-width:400px){#phone{background:#dbeeff;color:#123}}\
+        @media (min-resolution:1.5dppx){#sharp{background:#eee;color:#c22}}\
+        @media (prefers-color-scheme:dark){#own{background:#18252e;color:#dbeeff}}\
+        </style><body style='margin:0;background:#fff;color:#111'>\
+        <div id=lines>Lines</div><div id=before>Between</div><div id=part>Half</div>\
+        <div id=dense>Dense</div><div id=phone>Phone</div><div id=sharp>Sharp</div>\
+        <div id=own>Own</div><table border=1 cellspacing=0><tr><td>Cell</td></tr></table>\
+        <div style='width:700px;background:#f5f5f5'>Wide</div></body>";
+    let light = EmailAppearance {
+        dark: false,
+        background: Color::from_rgb8(255, 248, 224),
+        foreground: Color::from_rgb8(48, 40, 24),
+        ..dark()
+    };
+    let mut kept = prepared(html, dark());
+    let mut anew = prepared(html, dark());
+    for (step, (width, scale, look)) in [
+        (520, 1.0, dark()),
+        (520, 2.0, dark()),
+        (380, 2.0, dark()),
+        (380, 1.0, dark()),
+        (380, 1.25, light),
+        (520, 1.25, light),
+        (520, 1.0, light),
+        (520, 1.0, EmailAppearance::default()),
+        (520, 2.0, dark()),
+        (500, 2.0, dark()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        kept.appearance.colors = look;
+        anew.appearance.colors = look;
+        anew.appearance.page_changed();
+        let (kept, anew) = (
+            pixels_at(&mut kept, width, scale),
+            pixels_at(&mut anew, width, scale),
+        );
+        assert!(kept == anew, "step {step}, {width} at {scale}");
+    }
+}
+
+#[test]
+fn a_picture_and_a_new_scale_style_nothing_again_but_lines() {
+    let html = "<body style='margin:0;background:#fff;color:#111'>\
+        <p id=text style='background:#eee'>Text</p><img src='https://example.com/late.png'>\
+        <div id=line style='border:0.5px solid #ccc'>Line</div></body>";
+    let (mut r, images) = super::regression::deferred(html, 520, 1.0);
+    r.set_appearance(dark());
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    let before = styles(r.email.as_ref().unwrap());
+    images.deliver("late.png", super::regression::png(200, 40));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+    assert!(styles(r.email.as_ref().unwrap()) == before, "a picture");
+
+    let line = |r: &GpuEmailRenderer| {
+        let document = &r.email.as_ref().unwrap().document;
+        let id = document.query_selector("#line").unwrap().unwrap();
+        // The final layout is on whole pixels, where a thinner line is 0 or 1 wide by its place.
+        let width = document.get_node(id).unwrap().unrounded_layout().border.top;
+        (id, width)
+    };
+    assert_eq!(line(&r).1, 1.0);
+    r.render_cpu_if_needed(520, 400, 2.0).unwrap().unwrap();
+    // A border is at least a pixel of the screen wide.
+    let (id, width) = line(&r);
+    assert_eq!(width, 0.5);
+    let changed: Vec<_> = styles(r.email.as_ref().unwrap())
+        .into_iter()
+        .zip(before)
+        .filter(|(now, before)| now != before)
+        .map(|((id, _), _)| id)
+        .collect();
+    assert_eq!(changed, [id]);
+}
+
+#[test]
+fn a_new_height_that_changes_the_senders_colors_changes_ours() {
+    let html = "<style>#a{background:#fff;color:#111}\
+        @media (max-height:300px){#a{background:#ffeeaa;color:#c22}}</style><body><p id=a>Text</p></body>";
+    let mut r = GpuEmailRenderer::default();
+    r.set_appearance(dark());
+    r.set_email(prepared(html, dark()));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    let tall = colors(r.email.as_ref().unwrap(), "#a");
+    r.render_cpu_if_needed(520, 250, 1.0).unwrap();
+    let low = colors(r.email.as_ref().unwrap(), "#a");
+    assert_ne!(low, tall);
+    let mut alone = GpuEmailRenderer::default();
+    alone.set_appearance(dark());
+    alone.set_email(prepared(html, dark()));
+    alone.render_cpu_if_needed(520, 250, 1.0).unwrap();
+    assert_eq!(low, colors(alone.email.as_ref().unwrap(), "#a"));
+}
+
+#[test]
+fn an_opened_section_shows_in_our_colors() {
+    let html = "<body style='background:#fff;color:#111'><details><summary>More</summary>\
+        <p id=in style='background:#fff;color:#111'>Inside</p></details></body>";
+    let mut r = GpuEmailRenderer::default();
+    r.set_appearance(dark());
+    r.set_email(prepared(html, dark()));
+    r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+    for _ in 0..2 {
+        assert!(r.toggle_section(0));
+        let email = r.email.as_ref().unwrap();
+        assert_color(colors(email, "#in").1, dark().background);
+        assert!(contrast(colors(email, "#in").0, dark().background) >= 4.5);
+        assert!(r.toggle_section(0));
+    }
 }

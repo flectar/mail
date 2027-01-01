@@ -1015,7 +1015,11 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let CalendarForm {
                     document, surface, ..
                 } = &mut *state;
-                let selected = surface.borrow_mut().handle_pointer(
+                let mut surface = surface.borrow_mut();
+                surface.set_press_time(
+                    i_slint_core::window::WindowInner::from_pub(app.window()).last_press(),
+                );
+                let selected = surface.handle_pointer(
                     document,
                     selection,
                     ui.get_editor_width(),
@@ -1028,6 +1032,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     shift,
                     touch,
                 );
+                drop(surface);
                 if let Some(selected) = selected {
                     document.update_selection(selected.start, selected.end);
                 }
@@ -1161,10 +1166,17 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 state.apply_reminders(&app);
             }
         });
+    let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarEditorForm>().on_closed(move || {
         if let Ok(state) = kept.try_borrow_mut() {
             state.surface.borrow_mut().release();
+        }
+        if let Some(app) = weak.upgrade() {
+            let ui = app.global::<CalendarDescription>();
+            crate::compose_controller::show_tiles(ui.get_tiles(), Vec::new(), |model| {
+                ui.set_tiles(model)
+            });
         }
     });
     let weak = app.as_weak();
@@ -1929,8 +1941,13 @@ mod tests {
         draw_form(&window);
         app.set_calendar_editor_open(false);
         draw_form(&window);
+        let description = app.global::<CalendarDescription>();
+        // The rows stay, without their pictures.
+        let shows_text = || description.get_tiles().iter().any(|tile| tile.height > 0.0);
+        assert!(!shows_text(), "a closed form's text");
         open_form(&app, &form, "");
         draw_form(&window);
+        assert!(shows_text());
         assert!(!editor.get_confirm_discard());
         app.set_calendar_event_title("Dinner".into());
         editor.set_back_presses(editor.get_back_presses() + 1);

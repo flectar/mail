@@ -42,6 +42,9 @@ export global ComposerUi {
     in-out property <int> account-id: -1;
     in-out property <string> from-label: @tr("No connected account");
     in property <[ComposeContact]> contact-suggestions: [];
+    // They were found for what was typed before. They stay on the screen until those for the
+    // text of now are there, but none can be taken.
+    in property <bool> contact-suggestions-outdated: false;
     in property <[ComposeAttachment]> attachments: [];
     // How many files are attached, and their size in all, which the footer words.
     in property <int> attachment-count: 0;
@@ -278,6 +281,7 @@ export component BoundComposer inherits EmailComposer {
     accounts: ComposerUi.accounts;
     selected-account-id <=> ComposerUi.account-id;
     contact-suggestions: ComposerUi.contact-suggestions;
+    contact-suggestions-outdated: ComposerUi.contact-suggestions-outdated;
     attachments: ComposerUi.attachments;
     links: ComposerUi.links;
     link-sharing: ComposerUi.link-sharing;

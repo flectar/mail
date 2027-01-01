@@ -98,6 +98,19 @@ impl<VTable: VTableMeta, X> VRcInner<'_, VTable, X> {
     }
 }
 
+/// Writes the default value of `T` to `place`, without dropping what is there.
+///
+/// For a function that writes a large value field by field, see [`VRc::new_in_place`].
+///
+/// # Safety
+/// `place` must be valid for writes and aligned.
+#[inline]
+pub unsafe fn write_default<T: Default>(place: *mut T) {
+    // A function of its own, so that without optimizations
+    // the caller doesn't have a stack slot for each value it writes.
+    unsafe { place.write(T::default()) }
+}
+
 /// A reference counted pointer to an object matching the virtual table `T`
 ///
 /// Similar to [`alloc::rc::Rc`] where the `VTable` type parameter is a VTable struct
@@ -182,6 +195,20 @@ impl<VTable: VTableMetaDropInPlace, X: HasStaticVTable<VTable>> VRc<VTable, X> {
     ///
     /// If `init` panics, the allocation leaks.
     pub fn new_with(init: impl FnOnce() -> X) -> Self {
+        // Safety: the closure writes the whole value.
+        unsafe { Self::new_in_place(|data| data.write(init())) }
+    }
+
+    /// Create a new VRc whose value `init` writes to the heap.
+    ///
+    /// Unlike with [`Self::new_with`], the value is never on the stack, whatever the optimizer does.
+    ///
+    /// If `init` panics, the allocation and what `init` has written so far leak.
+    ///
+    /// # Safety
+    /// `init` gets a pointer to uninitialized memory, aligned and valid for writes of an `X`.
+    /// A valid `X` must be there when it returns.
+    pub unsafe fn new_in_place(init: impl FnOnce(*mut X)) -> Self {
         let data_offset = core::mem::offset_of!(VRcInner<'static, VTable, X>, data);
         let layout = allocation_layout(data_offset, core::alloc::Layout::new::<X>());
         let mem = unsafe { alloc::alloc::alloc(layout) as *mut VRcInner<VTable, X> };
@@ -192,7 +219,7 @@ impl<VTable: VTableMetaDropInPlace, X: HasStaticVTable<VTable>> VRc<VTable, X> {
             // All the VRc together hold a weak_ref to the memory
             (&raw mut (*mem).weak_ref).write(AtomicU32::new(1));
             (&raw mut (*mem).data_offset).write(data_offset as u16);
-            (&raw mut (*mem).data).cast::<X>().write(init());
+            init((&raw mut (*mem).data).cast::<X>());
         }
         VRc { inner }
     }
@@ -217,10 +244,8 @@ impl<VTable: VTableMetaDropInPlace + 'static, X: HasStaticVTable<VTable> + 'stat
         this: Self,
         map_fn: impl for<'r> FnOnce(Pin<&'r X>) -> Pin<&'r MappedType>,
     ) -> VRcMapped<VTable, MappedType> {
-        VRcMapped {
-            parent_strong: Self::into_dyn(this.clone()),
-            object: map_fn(this.as_pin_ref()).get_ref(),
-        }
+        let object: *const MappedType = map_fn(this.as_pin_ref()).get_ref();
+        VRcMapped { parent_strong: Self::into_dyn(this), object }
     }
 }
 
@@ -234,7 +259,8 @@ impl<VTable: VTableMetaDropInPlace + 'static> VRc<VTable, Dyn> {
         this: Self,
         map_fn: impl for<'r> FnOnce(Pin<VRef<'r, VTable>>) -> Pin<&'r MappedType>,
     ) -> VRcMapped<VTable, MappedType> {
-        VRcMapped { parent_strong: this.clone(), object: map_fn(Self::borrow_pin(&this)).get_ref() }
+        let object: *const MappedType = map_fn(Self::borrow_pin(&this)).get_ref();
+        VRcMapped { parent_strong: this, object }
     }
 
     /// Returns a VRc of the given type if the instance is of that type.
@@ -427,6 +453,8 @@ unsafe impl<VTable: VTableMetaDropInPlace + 'static, X> stable_deref_trait::Clon
 /// VRcMapped allows bundling a VRc of a type along with a reference to an object that's
 /// reachable through the data the VRc owns and that satisfies the requirements of a Pin.
 /// VRCMapped is constructed using [`VRc::map`] and, like VRc, has a weak counterpart, [`VWeakMapped`].
+// `repr(C)` so that the layout is the one of `VWeakMapped`, see `VRcMapped::erased_fn`.
+#[repr(C)]
 pub struct VRcMapped<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> {
     parent_strong: VRc<VTable, Dyn>,
     object: *const MappedType,
@@ -464,10 +492,8 @@ impl<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> VRcMapped<VTab
         this: Self,
         map_fn: impl for<'r> FnOnce(Pin<&'r MappedType>) -> Pin<&'r ReMappedType>,
     ) -> VRcMapped<VTable, ReMappedType> {
-        VRcMapped {
-            parent_strong: this.parent_strong.clone(),
-            object: map_fn(this.as_pin_ref()).get_ref(),
-        }
+        let object: *const ReMappedType = map_fn(this.as_pin_ref()).get_ref();
+        VRcMapped { parent_strong: this.parent_strong, object }
     }
 
     /// Returns a strong reference to the object that the mapping originates
@@ -478,16 +504,19 @@ impl<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> VRcMapped<VTab
 }
 
 impl<VTable: VTableMetaDropInPlace + 'static, MappedType> VRcMapped<VTable, MappedType> {
-    /// A [`Dyn`] weak reference to the mapped object, keeping only a raw pointer to it.
-    /// Private: it is only ever paired with a matching function inside [`ErasedWeakFn`],
-    /// so the pointer is never handed to a function expecting a different type.
-    fn downgrade_dyn(this: &Self) -> VWeakMapped<VTable, Dyn> {
-        VWeakMapped {
-            parent_weak: VRc::downgrade(&this.parent_strong),
-            // Cast through raw pointers so the pointer keeps its provenance over all of
-            // `MappedType`, without forming an intermediate reference.
-            object: this.object as *const Dyn,
-        }
+    /// Bundle a reference to this object with `f`, without being generic over `MappedType`.
+    /// [`ErasedFn::downgrade`] makes a handle of it that can later run `f` on the object.
+    /// Pass `Arg = ()` for a function that takes no meaningful argument.
+    #[inline]
+    pub fn erased_fn<Arg: ?Sized, Ret>(
+        this: &Self,
+        f: fn(core::pin::Pin<&MappedType>, &Arg) -> Ret,
+    ) -> ErasedFn<'_, VTable, Ret, Arg> {
+        // SAFETY: both types are `repr(C)` and hold a pointer to the same allocation, which is
+        // never null here, and a thin pointer to the `MappedType`. The reference never leaves
+        // `ErasedFn`, which only reads it to make a weak reference of its own.
+        let object = unsafe { &*(this as *const Self as *const VWeakMapped<VTable, MappedType>) };
+        VWeakMapped::erased_fn(object, f)
     }
 
     /// Bundle a weak reference to this object with `f`, so that `f` can later be run on the
@@ -498,20 +527,23 @@ impl<VTable: VTableMetaDropInPlace + 'static, MappedType> VRcMapped<VTable, Mapp
         this: &Self,
         f: fn(core::pin::Pin<&MappedType>, &Arg) -> Ret,
     ) -> ErasedWeakFn<VTable, Ret, Arg> {
-        ErasedWeakFn {
-            weak: Self::downgrade_dyn(this),
-            // SAFETY: `weak` yields a pointer to this `MappedType`, and `Pin<&MappedType>`
-            // (repr(transparent) over `&MappedType`, a thin pointer for the sized
-            // `MappedType`) is ABI-compatible with `*const ()` as a function parameter; the
-            // `&Arg` parameter is unchanged. So calling the transmuted pointer with that
-            // pointer is defined.
-            call: unsafe {
-                core::mem::transmute::<
-                    fn(core::pin::Pin<&MappedType>, &Arg) -> Ret,
-                    fn(*const (), &Arg) -> Ret,
-                >(f)
-            },
-        }
+        Self::erased_fn(this, f).downgrade()
+    }
+}
+
+/// A function together with the mapped object to run it on, see [`VRcMapped::erased_fn`].
+///
+/// As small as two pointers, so it is cheap to pass to a function that isn't generic over the
+/// type of the object.
+pub struct ErasedFn<'a, VTable: VTableMetaDropInPlace + 'static, Ret, Arg: ?Sized = ()> {
+    object: &'a VWeakMapped<VTable, Dyn>,
+    call: fn(*const (), &Arg) -> Ret,
+}
+
+impl<VTable: VTableMetaDropInPlace + 'static, Ret, Arg: ?Sized> ErasedFn<'_, VTable, Ret, Arg> {
+    /// Keep the function with a weak reference to the object.
+    pub fn downgrade(&self) -> ErasedWeakFn<VTable, Ret, Arg> {
+        ErasedWeakFn { weak: self.object.clone(), call: self.call }
     }
 }
 
@@ -529,6 +561,8 @@ impl<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> Deref
 /// VWeakMapped allows bundling a VWeak with a reference to an object that's reachable
 /// from the object a successfully upgraded VWeak points to. VWeakMapped's API consists
 /// only of the ability to create clones and to attempt upgrading back to a [`VRcMapped`].
+// `repr(C)` so that the layout is the same for every sized `MappedType`, see `Self::erased_fn`.
+#[repr(C)]
 pub struct VWeakMapped<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> {
     parent_weak: VWeak<VTable, Dyn>,
     object: *const MappedType,
@@ -541,6 +575,34 @@ impl<VTable: VTableMetaDropInPlace + 'static, MappedType: ?Sized> VWeakMapped<VT
         self.parent_weak
             .upgrade()
             .map(|parent| VRcMapped { parent_strong: parent, object: self.object })
+    }
+}
+
+impl<VTable: VTableMetaDropInPlace + 'static, MappedType> VWeakMapped<VTable, MappedType> {
+    /// Like [`VRcMapped::erased_fn`], also when the object may be gone already.
+    /// Then the function will never run.
+    #[inline]
+    pub fn erased_fn<Arg: ?Sized, Ret>(
+        this: &Self,
+        f: fn(core::pin::Pin<&MappedType>, &Arg) -> Ret,
+    ) -> ErasedFn<'_, VTable, Ret, Arg> {
+        ErasedFn {
+            // SAFETY: `VWeakMapped` is `repr(C)` and holds a `VWeak<VTable, Dyn>` and a thin
+            // pointer for every sized `MappedType`. The reference never leaves `ErasedFn`, which
+            // only copies the pointer to give it to the matching function.
+            object: unsafe { &*(this as *const Self as *const VWeakMapped<VTable, Dyn>) },
+            // SAFETY: `object` points to this `MappedType`, and `Pin<&MappedType>`
+            // (repr(transparent) over `&MappedType`, a thin pointer for the sized
+            // `MappedType`) is ABI-compatible with `*const ()` as a function parameter; the
+            // `&Arg` parameter is unchanged. So calling the transmuted pointer with that
+            // pointer is defined.
+            call: unsafe {
+                core::mem::transmute::<
+                    fn(core::pin::Pin<&MappedType>, &Arg) -> Ret,
+                    fn(*const (), &Arg) -> Ret,
+                >(f)
+            },
+        }
     }
 }
 

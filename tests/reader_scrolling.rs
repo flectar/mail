@@ -1,7 +1,7 @@
 //! Exercise the real scrolling card, both layouts' shared body offset and the
 //! address of a link over the message.
 use i_slint_core::accessibility::AccessibleStringProperty;
-use i_slint_core::input::TouchPhase;
+use i_slint_core::input::{BackendMouseEvent, TouchPhase};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::lengths::{LogicalPoint, LogicalRect};
 use i_slint_core::platform::InternalEvent;
@@ -99,7 +99,8 @@ impl Harness {
         let reader = ui.global::<ReaderUi>();
         reader.set_selected_subject("Scroll test".into());
         reader.set_selected_sender("Sender".into());
-        reader.set_selected_plain_text("Message body".into());
+        reader.on_plain_text(|_| "Message body".into());
+        reader.set_has_plain_text(true);
         let painted = Rc::new(Cell::new(f32::NAN));
         let offset = painted.clone();
         reader.on_email_scroll(move |y, _| offset.set(y));
@@ -398,6 +399,102 @@ fn resizing_an_earlier_reply_keeps_the_message_being_read_in_place() {
     h.settle();
     assert_near(h.position().y, earlier + 80.0);
     assert_near(h.painted.get(), origin + start - h.position().y);
+}
+
+/// A picture above what is read gets its size while the message moves, by
+/// itself or under a finger. The movement goes on and ends as far from where
+/// it began as it does without one.
+#[test]
+fn a_scroll_goes_on_as_a_picture_above_gets_its_size() {
+    let h = Harness::new();
+    let reader = h.ui.global::<ReaderUi>();
+    let swipe = |delta_y: f32, phase| {
+        let event = BackendMouseEvent::Wheel {
+            position: LogicalPoint::new(950.0, 380.0),
+            delta_x: 0.0,
+            delta_y,
+            phase,
+        };
+        let window = h.ui.window();
+        window.dispatch_event(WindowEvent::internal(InternalEvent::Mouse(event)));
+        h.advance(16);
+    };
+    let wheel = |picture: &dyn Fn()| {
+        // As the system sends it. The public event moves at once.
+        swipe(-300.0, TouchPhase::Moved);
+        h.advance(40);
+        picture();
+    };
+    let touchpad = |picture: &dyn Fn()| {
+        swipe(0.0, TouchPhase::Started);
+        for _ in 0..6 {
+            swipe(-25.0, TouchPhase::Moved);
+        }
+        swipe(0.0, TouchPhase::Ended);
+        h.advance(40);
+        picture();
+    };
+    let touch = |lifted: bool, picture: &dyn Fn()| {
+        h.touch(950.0, 500.0, TouchPhase::Started);
+        for step in 1..=8 {
+            h.touch(950.0, 500.0 - 25.0 * step as f32, TouchPhase::Moved);
+            if step == 4 && !lifted {
+                picture();
+            }
+        }
+        h.touch(950.0, 300.0, TouchPhase::Ended);
+        h.advance(40);
+        if lifted {
+            picture();
+        }
+    };
+    let flick = |picture: &dyn Fn()| touch(true, picture);
+    let finger = |picture: &dyn Fn()| touch(false, picture);
+    type Gesture<'a> = &'a dyn Fn(&dyn Fn());
+    let gestures: [(&str, Gesture); 4] = [
+        ("wheel", &wheel),
+        ("touchpad", &touchpad),
+        ("flick", &flick),
+        ("finger", &finger),
+    ];
+    let (top, origin) = (h.position().y, h.painted.get());
+    let mut id = 1;
+    let mut run = |gesture: Gesture, grown: f32| {
+        id += 1;
+        h.open(id, 8.0);
+        h.settle();
+        h.wheel(950.0, 380.0, -500.0);
+        h.settle();
+        let start = h.position().y;
+        gesture(&|| {
+            if grown == 0.0 {
+                return;
+            }
+            // What the app does once the message has its new layout.
+            let before = h.position().y;
+            let width = h.rect("Message body").unwrap().size.width;
+            reader.set_email_content_aspect(8.0 + grown / width);
+            reader.set_email_scroll_carried(-grown);
+            reader.set_email_scroll_y(reader.get_email_scroll_y() - grown);
+            h.advance(0);
+            assert_near(h.position().y, before - grown);
+        });
+        let then = h.position().y;
+        h.settle();
+        let end = h.position().y;
+        assert_near(h.painted.get(), origin + top - end);
+        assert_eq!(reader.get_email_scroll_carried(), 0.0);
+        (end - start + grown, end - then)
+    };
+    for (name, gesture) in gestures {
+        let (alone, rest) = run(gesture, 0.0);
+        assert!(alone < -150.0 && rest < -20.0, "{name}: {alone}, {rest}");
+        for grown in [700.0, -90.0] {
+            let (moved, left) = run(gesture, grown);
+            assert!((moved - alone).abs() < 1.5, "{name}: {moved} for {alone}");
+            assert!((left - rest).abs() < 1.5, "{name}: {left} for {rest}");
+        }
+    }
 }
 
 #[test]

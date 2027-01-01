@@ -1,11 +1,17 @@
 //! Non-rendering email policies. Tokenization bounds work before recursive layout.
 use html5ever::tokenizer::{BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
-use std::{borrow::Cow, cell::RefCell};
+use std::{borrow::Cow, cell::RefCell, sync::Arc};
+
+// The path is from this folder where the renderer probe takes in this file too.
+#[path = "email_document/pictures.rs"]
+pub(crate) mod pictures;
+pub(crate) use pictures::{EmbeddedPictures, PictureFiles};
 
 pub const MAX_HTML_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TAGS: usize = 20_000;
 pub(crate) const MAX_DEPTH: usize = 96;
 const MAX_TEXT_BYTES: usize = 1_000_000;
+const MAX_CSS_BYTES: usize = 512 * 1024;
 
 pub fn escape(text: &str) -> String {
     let extra: usize = text
@@ -61,15 +67,28 @@ struct Scan {
     printed_colors: String,
     collect_text: bool,
     truncated: bool,
+    /// The long addresses that the page being read has short ones for.
+    shortened: Option<Arc<EmbeddedPictures>>,
+    /// Whether one of those is where it isn't read as a picture's address.
+    misplaced: bool,
 }
 impl Scan {
+    /// How many bytes longer `text` is in the message itself.
+    fn left_out(&self, text: &str) -> usize {
+        self.shortened
+            .as_ref()
+            .map_or(0, |pictures| pictures.left_out(text))
+    }
+    fn excessive_css(&self, css: &str) -> bool {
+        css.len() + self.left_out(css) > MAX_CSS_BYTES || excessive_css(css)
+    }
     fn end_style(&mut self) {
         if self.style.is_empty() {
             return;
         }
         let style = std::mem::take(&mut self.style);
         self.remote |= css_remote(&style);
-        self.excessive |= excessive_css(&style);
+        self.excessive |= self.excessive_css(&style);
         if self.pictures.is_some() {
             self.export.push_str(&printed_sheet(&style));
         }
@@ -217,12 +236,20 @@ impl TokenSink for Sink {
                     if s.count > MAX_TAGS || s.stack.len() > MAX_DEPTH {
                         s.excessive = true;
                     }
+                    // Their content is text, whatever it looks like.
+                    s.misplaced |= s.shortened.is_some()
+                        && matches!(name.as_str(), "textarea" | "xmp" | "plaintext");
                     for attr in &tag.attrs {
                         let value = attr.value.as_ref();
                         let attr_name = attr.name.local.as_str();
+                        if !matches!(attr_name, "src" | "background" | "style")
+                            && s.left_out(value) > 0
+                        {
+                            s.misplaced = true;
+                        }
                         if (matches!(attr_name, "colspan" | "rowspan" | "span")
                             && value.parse::<u64>().is_ok_and(|n| n > 512))
-                            || (attr_name == "style" && excessive_css(value))
+                            || (attr_name == "style" && s.excessive_css(value))
                         {
                             s.excessive = true;
                         }
@@ -291,6 +318,9 @@ impl TokenSink for Sink {
                         s.export.push_str(&text);
                     }
                 } else if s.raw.as_deref() != Some("script") {
+                    if s.left_out(&text) > 0 {
+                        s.misplaced = true;
+                    }
                     if s.emit_export {
                         append_escaped(&mut s.export, &text);
                     }
@@ -422,7 +452,7 @@ fn printed_sheet(css: &str) -> String {
 }
 
 fn excessive_css(css: &str) -> bool {
-    if css.len() > 512 * 1024 {
+    if css.len() > MAX_CSS_BYTES {
         return true;
     }
     css_tokens_excessive(&mut cssparser::Parser::new(css), 0)
@@ -620,18 +650,86 @@ fn contains_ascii_case_insensitive(value: &str, needle: &[u8]) -> bool {
 }
 /// A message's HTML, read once for all that has to be known about it before
 /// it is laid out.
-pub struct ScannedHtml<'a> {
-    html: &'a str,
+pub struct ScannedHtml {
+    html: Arc<str>,
+    /// How long it is with the pictures in it that are in files.
+    len: usize,
+    /// It with short addresses for its pictures, if it has long ones.
+    short: Option<String>,
     scan: Scan,
 }
 
-impl<'a> ScannedHtml<'a> {
-    pub fn new(html: &'a str) -> Self {
+impl ScannedHtml {
+    pub fn new(html: &str) -> Self {
+        Self::of(html.into())
+    }
+
+    /// Reads a page that stays in memory for its pictures.
+    pub fn of(html: Arc<str>) -> Self {
+        let len = html.len();
+        Self::with_files(html, len, PictureFiles::default())
+    }
+
+    /// The same of one that has short addresses for the pictures in `files`, and
+    /// is `len` bytes long with them in it.
+    pub(crate) fn with_files(html: Arc<str>, len: usize, files: PictureFiles) -> Self {
+        if let Some(shortened) = Self::shortened(&html, len, ["", ""], &files) {
+            return shortened;
+        }
         let read = &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))];
+        let scan = Scan {
+            collect_text: true,
+            shortened: EmbeddedPictures::in_files(&html, files).map(Arc::new),
+            ..Default::default()
+        };
+        let scan = scan_into(read, scan);
         Self {
             html,
-            scan: scan(read, false, true),
+            len,
+            short: None,
+            scan,
         }
+    }
+
+    /// Reads the page that `html` makes between `before` and `after`. For its
+    /// pictures only `html` stays in memory.
+    pub fn between(before: &str, html: &Arc<str>, after: &str) -> Self {
+        Self::shortened(html, html.len(), [before, after], &PictureFiles::default())
+            .unwrap_or_else(|| Self::of(format!("{before}{html}{after}").into()))
+    }
+
+    /// `html` between the two parts of `around`, if it has pictures to give
+    /// short addresses.
+    fn shortened(
+        html: &Arc<str>,
+        len: usize,
+        around: [&str; 2],
+        files: &PictureFiles,
+    ) -> Option<Self> {
+        let [before, after] = around;
+        let len = before.len() + len + after.len();
+        if len > MAX_HTML_BYTES {
+            return None;
+        }
+        let (short, pictures) = EmbeddedPictures::shorten(html, files)?;
+        let short = format!("{before}{short}{after}");
+        let scan = Scan {
+            collect_text: true,
+            shortened: Some(Arc::new(pictures)),
+            ..Default::default()
+        };
+        let scan = scan_into(&short, scan);
+        (!scan.misplaced).then(|| Self {
+            html: Arc::clone(html),
+            len,
+            short: Some(short),
+            scan,
+        })
+    }
+
+    /// The pictures that [`Self::bounded`] has short addresses for.
+    pub(crate) fn pictures(&self) -> Option<Arc<EmbeddedPictures>> {
+        self.scan.shortened.clone().filter(|_| !self.scan.excessive)
     }
 
     /// Whether it asks for images or styles from the web, for the banner
@@ -654,8 +752,8 @@ impl<'a> ScannedHtml<'a> {
     }
 
     /// What to lay out, and a notice if that isn't the message as it came.
-    pub fn bounded(&self) -> (Cow<'a, str>, Option<String>) {
-        if self.html.len() > MAX_HTML_BYTES {
+    pub fn bounded(&self) -> (Cow<'_, str>, Option<String>) {
+        if self.len > MAX_HTML_BYTES {
             return ("<p>This message is too large to render. Use the original source or plain text view.</p>".into(), Some("Message exceeds the HTML size limit.".into()));
         }
         if self.scan.excessive {
@@ -664,7 +762,7 @@ impl<'a> ScannedHtml<'a> {
                 Some(if self.scan.truncated { "Message text exceeds the display limit. Full content is available in the original source." } else { "Complex message shown as plain text." }.into()),
             );
         }
-        (self.html.into(), None)
+        (self.short.as_deref().unwrap_or(&self.html).into(), None)
     }
 }
 
@@ -1299,8 +1397,10 @@ mod tests {
     fn has_remote_images(html: &str) -> bool {
         ScannedHtml::new(html).has_remote_images()
     }
-    fn bounded_html(html: &str) -> (Cow<'_, str>, Option<String>) {
-        ScannedHtml::new(html).bounded()
+    fn bounded_html(html: &str) -> (String, Option<String>) {
+        let scanned = ScannedHtml::new(html);
+        let (html, notice) = scanned.bounded();
+        (html.into_owned(), notice)
     }
     #[test]
     fn remote_checks_preserve_ascii_case_and_unicode_edges() {

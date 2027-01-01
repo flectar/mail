@@ -305,17 +305,19 @@ fn labels_are_named_and_can_be_taken_back() {
         list_visibility: Default::default(),
     };
     let long = "x".repeat(70);
-    inbox.state.borrow_mut().labels = [
-        (1, "Work"),
-        (2, "Work"),
-        (3, "Trip"),
-        (4, "Home"),
-        (5, "Taxes"),
-        (6, "Later"),
-        (7, long.as_str()),
-    ]
-    .map(label)
-    .to_vec();
+    inbox.state.borrow_mut().labels = Rc::new(
+        [
+            (1, "Work"),
+            (2, "Work"),
+            (3, "Trip"),
+            (4, "Home"),
+            (5, "Taxes"),
+            (6, "Later"),
+            (7, long.as_str()),
+        ]
+        .map(label)
+        .to_vec(),
+    );
     let told = |kind, labels: &[i64]| {
         let batch = UndoableBatch {
             kind,

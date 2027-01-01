@@ -10,6 +10,7 @@ use super::{
 };
 use bytes::Bytes;
 use flectar_mail_core::Core;
+use flectar_mail_core::tasks::SpawnTask as _;
 use http::{Request as HttpRequest, Response as HttpResponse, StatusCode};
 use http_body_util::{BodyExt, Empty, combinators::BoxBody};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
@@ -218,7 +219,7 @@ impl HttpAgentServer {
         let task_cancel = cancel.clone();
         let connection_cancel = cancel.clone();
         let connections = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
-        let task = runtime.spawn(async move {
+        let task = runtime.spawn_task(async move {
             loop {
                 let (stream, _) = tokio::select! {
                     _ = task_cancel.cancelled() => break,
@@ -239,7 +240,7 @@ impl HttpAgentServer {
                 let service = service.clone();
                 let expected_path = expected_path.clone();
                 let connection_cancel = connection_cancel.clone();
-                tokio::spawn(async move {
+                flectar_mail_core::tasks::spawn(async move {
                     let _permit = permit;
                     let handler = service_fn(move |request: HttpRequest<Incoming>| {
                         let service = service.clone();

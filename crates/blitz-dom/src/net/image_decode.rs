@@ -1,6 +1,6 @@
 use crate::node::RasterImageData;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader};
 use std::io::Cursor;
 
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +26,41 @@ pub struct ImageDecodeLimits {
     pub strip_rows: u32,
 }
 
+/// The most pixels an image keeps for which its size isn't asked for first.
+const DECODED_AT_ONCE: u64 = 128 * 128;
+
+/// An image whose header was read and is within the limits.
+struct Opened<'a> {
+    decoder: Box<dyn ImageDecoder + 'a>,
+    is_jpeg: bool,
+    in_rows: bool,
+    /// Its size as it is stored.
+    source: (u32, u32),
+    orientation: Orientation,
+}
+
+/// A JPEG that is about to be decoded at a reduced size.
+struct ReducedJpeg<'a> {
+    decoder: jpeg_decoder::Decoder<Cursor<&'a [u8]>>,
+    info: jpeg_decoder::ImageInfo,
+    size: (u32, u32),
+    /// How many bytes its decoded pixels take.
+    bytes: u64,
+    channels: u64,
+}
+
+impl ReducedJpeg<'_> {
+    /// What its scans keep until the last one, two bytes for each sample at
+    /// full size, whatever the reduction. A sequential one goes row by row.
+    fn coefficient_bytes(&self) -> u64 {
+        if self.info.coding_process == jpeg_decoder::CodingProcess::DctSequential {
+            return 0;
+        }
+        let whole_blocks = |side: u16| u64::from(side).next_multiple_of(16);
+        2 * self.channels * whole_blocks(self.info.width) * whole_blocks(self.info.height)
+    }
+}
+
 impl ImageDecodeLimits {
     /// Bound decoding and retain intrinsic dimensions independently of pixels.
     /// JPEG uses native IDCT scaling and most PNGs are reduced row by row;
@@ -45,6 +80,99 @@ impl ImageDecodeLimits {
         bytes: &[u8],
         stopped: impl Fn() -> bool,
     ) -> Result<RasterImageData, String> {
+        let Opened {
+            decoder,
+            is_jpeg,
+            in_rows,
+            source,
+            orientation,
+        } = self.open(bytes)?;
+        let (width, height) = source;
+        let target = self.target_size_oriented(source, orientation);
+        let decoded = if in_rows && target != source {
+            // Its colour profile is not kept while the rows are read.
+            drop(decoder);
+            self.decode_png_rows(bytes, source, target, stopped)?
+        } else {
+            let mut decoder = Some(decoder);
+            let scaled_jpeg = if is_jpeg && target != source {
+                // It holds a copy of the whole file.
+                decoder = None;
+                self.decode_scaled_jpeg(bytes, width, height, target)?
+            } else {
+                None
+            };
+            match scaled_jpeg {
+                Some(image) => image,
+                None => {
+                    let mut decoder = match decoder {
+                        Some(decoder) => decoder,
+                        None => self.open(bytes)?.decoder,
+                    };
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(width);
+                    limits.max_image_height = Some(height);
+                    limits.max_alloc = Some(self.max_alloc);
+                    decoder.set_limits(limits).map_err(|e| e.to_string())?;
+                    // The general decoder allocates the whole source at once, and
+                    // `set_limits` does not check that allocation. Other formats
+                    // are already bounded by `max_source_pixels`, and a PNG that
+                    // keeps its size by `target_pixels`; a JPEG admitted under
+                    // the larger limits must fit `max_alloc` at full size.
+                    if is_jpeg && decoder.total_bytes() > self.max_alloc {
+                        return Err("JPEG exceeds the document decoder's allocation limit".into());
+                    }
+                    DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?
+                }
+            }
+        };
+        let mut decoded = downscale(decoded, target);
+        decoded.apply_orientation(orientation);
+        Ok(RasterImageData::in_strips(
+            upright(source, orientation),
+            (decoded.width(), decoded.height()),
+            decoded.into_rgba8().into_raw(),
+            self.strip_rows,
+        ))
+    }
+
+    /// The most bytes [`decode`](Self::decode) holds at once beside `bytes`, by
+    /// what their header says. With `size_first` it's none for an image that
+    /// [`measure_large`](Self::measure_large) measures. It's none for one that
+    /// is refused as well.
+    pub fn working_bytes(self, bytes: &[u8], size_first: bool) -> u64 {
+        let Ok(image) = self.open(bytes) else {
+            return 0;
+        };
+        let pixels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+        let target = self.target_size_oriented(image.source, image.orientation);
+        if size_first && pixels(target) > DECODED_AT_ONCE {
+            return 0;
+        }
+        // The pixels it keeps, and their copy in strips or turned upright.
+        let kept = pixels(target) * 8;
+        if target != image.source {
+            if image.in_rows {
+                return kept;
+            }
+            if image.is_jpeg {
+                match self.reduce_jpeg(bytes, image.source, target) {
+                    // The planes of its colors and the pixels made of them,
+                    // which are made smaller after that.
+                    Ok(Some(reduced)) => {
+                        let decoded = 2 * reduced.bytes + reduced.coefficient_bytes();
+                        return decoded.max(reduced.bytes + kept);
+                    }
+                    Ok(None) => {}
+                    Err(_) => return 0,
+                }
+            }
+        }
+        (pixels(image.source) * 4).min(self.max_alloc) * 2 + kept
+    }
+
+    /// Read the header of an image and hold it to the limits.
+    fn open(self, bytes: &[u8]) -> Result<Opened<'_>, String> {
         let mut reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|e| e.to_string())?;
@@ -75,47 +203,51 @@ impl ImageDecodeLimits {
         }
         // Malformed metadata must not lose an otherwise valid image.
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        Ok(Opened {
+            decoder: Box::new(decoder),
+            is_jpeg,
+            in_rows,
+            source: (width, height),
+            orientation,
+        })
+    }
 
-        let source = (width, height);
-        let target = self.target_size_oriented(source, orientation);
-        let decoded = if in_rows && target != source {
-            // Its colour profile is not kept while the rows are read.
-            drop(decoder);
-            self.decode_png_rows(bytes, source, target, stopped)?
-        } else {
-            let scaled_jpeg = if is_jpeg && target != source {
-                self.decode_scaled_jpeg(bytes, width, height, target)?
-            } else {
-                None
-            };
-            match scaled_jpeg {
-                Some(image) => image,
-                None => {
-                    let mut limits = image::Limits::default();
-                    limits.max_image_width = Some(max_source_dimension);
-                    limits.max_image_height = Some(max_source_dimension);
-                    limits.max_alloc = Some(self.max_alloc);
-                    decoder.set_limits(limits).map_err(|e| e.to_string())?;
-                    // The general decoder allocates the whole source at once, and
-                    // `set_limits` does not check that allocation. Other formats
-                    // are already bounded by `max_source_pixels`, and a PNG that
-                    // keeps its size by `target_pixels`; a JPEG admitted under
-                    // the larger limits must fit `max_alloc` at full size.
-                    if is_jpeg && decoder.total_bytes() > self.max_alloc {
-                        return Err("JPEG exceeds the document decoder's allocation limit".into());
-                    }
-                    DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?
-                }
+    /// The size of an image whose pixels would take more than
+    /// [`DECODED_AT_ONCE`], from its header. `None` for a smaller one, which
+    /// is as well decoded right away.
+    pub fn measure_large(self, bytes: &[u8]) -> Result<Option<RasterImageData>, String> {
+        let image = self.open(bytes)?;
+        let (width, height) = upright(image.source, image.orientation);
+        let (decoded_width, decoded_height) = self.target_size(width, height);
+        if u64::from(decoded_width) * u64::from(decoded_height) <= DECODED_AT_ONCE {
+            return Ok(None);
+        }
+        // Whether it is refused has to be known before it takes its place.
+        if image.is_jpeg && (decoded_width, decoded_height) != (width, height) {
+            let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+            if decoder.read_info().is_ok()
+                && let Some(info) = decoder.info()
+            {
+                self.check_scans(&info, image.source)?;
             }
-        };
-        let mut decoded = downscale(decoded, target);
-        decoded.apply_orientation(orientation);
-        Ok(RasterImageData::in_strips(
-            upright(source, orientation),
-            (decoded.width(), decoded.height()),
-            decoded.into_rgba8().into_raw(),
-            self.strip_rows,
-        ))
+        }
+        Ok(Some(RasterImageData::of_size(width, height)))
+    }
+
+    /// Progressive and lossless scans keep every full-resolution coefficient
+    /// until the last scan, whatever the output scale. The general decoder
+    /// does the same, so these are refused rather than deferred.
+    fn check_scans(
+        self,
+        info: &jpeg_decoder::ImageInfo,
+        (width, height): (u32, u32),
+    ) -> Result<(), String> {
+        if info.coding_process != jpeg_decoder::CodingProcess::DctSequential
+            && u64::from(width) * u64::from(height) > self.max_source_pixels
+        {
+            return Err("Progressive JPEG exceeds the document decoder limits".into());
+        }
+        Ok(())
     }
 
     /// The size an image stored as `source` is decoded to before `orientation`
@@ -188,21 +320,21 @@ impl ImageDecodeLimits {
         if scale >= 1.0 {
             return (width, height);
         }
-        let fit = |side: f64| ((side * scale).floor() as u32).max(1);
+        // A side that comes to a whole number can be computed a little below it.
+        let fit = |side: f64| ((side * scale + 1e-6).floor() as u32).max(1);
         (fit(w), fit(h))
     }
 
-    /// Decode a large JPEG at a reduced size using the decoder's IDCT scaling,
-    /// at the smallest reduction that keeps the target resolution and fits
-    /// `max_alloc`. `Ok(None)` defers to the general decoder for streams this
-    /// decoder rejects.
-    fn decode_scaled_jpeg(
+    /// Set up the decoder's IDCT scaling for a large JPEG, at the smallest
+    /// reduction that keeps the target resolution and fits `max_alloc`.
+    /// `Ok(None)` defers to the general decoder for streams this decoder
+    /// rejects.
+    fn reduce_jpeg(
         self,
         bytes: &[u8],
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
         (target_width, target_height): (u32, u32),
-    ) -> Result<Option<DynamicImage>, String> {
+    ) -> Result<Option<ReducedJpeg<'_>>, String> {
         let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
         decoder.set_max_decoding_buffer_size(self.max_alloc.min(usize::MAX as u64) as usize);
         if decoder.read_info().is_err() {
@@ -211,14 +343,7 @@ impl ImageDecodeLimits {
         let Some(info) = decoder.info() else {
             return Ok(None);
         };
-        // Progressive and lossless scans keep every full-resolution coefficient
-        // until the last scan, whatever the output scale. The general decoder
-        // does the same, so these are refused rather than deferred.
-        if info.coding_process != jpeg_decoder::CodingProcess::DctSequential
-            && u64::from(width) * u64::from(height) > self.max_source_pixels
-        {
-            return Err("Progressive JPEG exceeds the document decoder limits".into());
-        }
+        self.check_scans(&info, (width, height))?;
         let channels: u64 = match info.pixel_format {
             jpeg_decoder::PixelFormat::RGB24 => 3,
             jpeg_decoder::PixelFormat::L8 => 1,
@@ -243,11 +368,33 @@ impl ImageDecodeLimits {
         ) else {
             return Ok(None);
         };
-        let Ok(pixels) = decoder.decode() else {
+        let size = (u32::from(w), u32::from(h));
+        Ok(Some(ReducedJpeg {
+            decoder,
+            info,
+            size,
+            bytes: u64::from(size.0) * u64::from(size.1) * channels,
+            channels,
+        }))
+    }
+
+    /// Decode a large JPEG at a reduced size. `Ok(None)` defers to the general
+    /// decoder.
+    fn decode_scaled_jpeg(
+        self,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        target: (u32, u32),
+    ) -> Result<Option<DynamicImage>, String> {
+        let Some(mut jpeg) = self.reduce_jpeg(bytes, (width, height), target)? else {
             return Ok(None);
         };
-        let (w, h) = (u32::from(w), u32::from(h));
-        Ok(match info.pixel_format {
+        let Ok(pixels) = jpeg.decoder.decode() else {
+            return Ok(None);
+        };
+        let (w, h) = jpeg.size;
+        Ok(match jpeg.info.pixel_format {
             jpeg_decoder::PixelFormat::RGB24 => {
                 image::RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8)
             }
@@ -392,42 +539,51 @@ fn cmyk_to_rgb(cmyk: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// Reduce an image to `target`, the size `target_size` gives its source.
-/// Colour is averaged premultiplied, so fully transparent pixels do not
-/// darken the edges of translucent images.
-fn downscale(image: DynamicImage, (target_width, target_height): (u32, u32)) -> DynamicImage {
-    if image.width() <= target_width && image.height() <= target_height {
+/// Reduce an image to `target`, the size `target_size` gives its source. A
+/// JPEG comes at less than twice that, where giving each of its pixels to one
+/// of the target's shows as a pattern of lines.
+fn downscale(image: DynamicImage, target: (u32, u32)) -> DynamicImage {
+    let (width, height) = image.dimensions();
+    if width <= target.0 && height <= target.1 {
         return image;
     }
-    if !image.color().has_alpha() {
-        return image.thumbnail_exact(target_width, target_height);
-    }
-    let mut rgba = image.into_rgba8();
-    for pixel in rgba.pixels_mut() {
-        let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+    let target = (target.0.min(width), target.1.min(height));
+    let mut reducer = RowReducer::new((width, height), target);
+    let pixels = width as usize;
+    match &image {
+        DynamicImage::ImageLuma8(image) => {
+            for row in image.chunks_exact(pixels) {
+                reducer.push(row.iter().map(|&gray| [gray, gray, gray, 255]));
+            }
         }
-    }
-    let mut reduced = DynamicImage::ImageRgba8(rgba)
-        .thumbnail_exact(target_width, target_height)
-        .into_rgba8();
-    for pixel in reduced.pixels_mut() {
-        let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            if let Some(value) = (u16::from(*channel) * 255 + alpha / 2).checked_div(alpha) {
-                *channel = value.min(255) as u8;
+        DynamicImage::ImageRgb8(image) => {
+            for row in image.chunks_exact(pixels * 3) {
+                let row = row.as_chunks::<3>().0;
+                reducer.push(row.iter().map(|&[r, g, b]| [r, g, b, 255]));
+            }
+        }
+        DynamicImage::ImageRgba8(image) => {
+            for row in image.chunks_exact(pixels * 4) {
+                reducer.push(row.as_chunks::<4>().0.iter().copied());
+            }
+        }
+        image => {
+            for y in 0..height {
+                reducer.push((0..width).map(|x| image.get_pixel(x, y).0));
             }
         }
     }
-    DynamicImage::ImageRgba8(reduced)
+    let reduced = image::RgbaImage::from_raw(target.0, target.1, reducer.pixels);
+    DynamicImage::ImageRgba8(reduced.expect("each row was reduced"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageDecodeLimits, cmyk_to_rgb};
+    use super::{ImageDecodeLimits, cmyk_to_rgb, downscale};
+    use image::{DynamicImage, ImageFormat};
     use png::{BitDepth, ColorType};
     use std::cell::Cell;
+    use std::io::Cursor;
 
     const LIMITS: ImageDecodeLimits = ImageDecodeLimits {
         max_source_dimension: 4096,
@@ -535,6 +691,31 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_that_ends_early_is_made_smaller_all_the_same() {
+        let mut photo = Cursor::new(Vec::new());
+        image::RgbImage::from_fn(400, 300, |x, y| {
+            image::Rgb([(x * y % 251) as u8, (x % 256) as u8, (y % 256) as u8])
+        })
+        .write_to(&mut photo, ImageFormat::Jpeg)
+        .unwrap();
+        let limits = ImageDecodeLimits {
+            target_dimension: 100,
+            ..LIMITS
+        };
+        let whole = photo.get_ref().as_slice();
+        let cut = &whole[..whole.len() / 2];
+        // The decoder that reduces it gives up, so the general one reads it.
+        let reduced = |bytes| limits.decode_scaled_jpeg(bytes, 400, 300, (100, 75));
+        assert!(reduced(whole).unwrap().is_some());
+        assert!(reduced(cut).unwrap().is_none());
+        for bytes in [whole, cut] {
+            let image = limits.decode(bytes).unwrap();
+            assert_eq!((image.width, image.height), (400, 300));
+            assert_eq!((image.pixel_width, image.pixel_height), (100, 75));
+        }
+    }
+
+    #[test]
     fn cmyk_ink_converts_to_rgb() {
         // White paper, full cyan, and full black.
         let cmyk = [0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255];
@@ -602,6 +783,62 @@ mod tests {
                     "{color:?} {depth:?}, transparency {has_trns}, to {target:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_whole_image_is_averaged_as_png_rows_are() {
+        let (width, height) = (11_u32, 7_u32);
+        let target = (8, 5);
+        let samples: Vec<u8> = (1..=width * height * 4).map(|i| (i * 37) as u8).collect();
+        let rgba = image::RgbaImage::from_raw(width, height, samples).unwrap();
+        let translucent = DynamicImage::ImageRgba8(rgba);
+        for (whole, color) in [
+            (translucent.clone(), ColorType::Rgba),
+            (translucent.to_rgb8().into(), ColorType::Rgb),
+            (translucent.to_luma8().into(), ColorType::Grayscale),
+            (
+                translucent.to_luma_alpha8().into(),
+                ColorType::GrayscaleAlpha,
+            ),
+        ] {
+            let bytes = png(
+                (width, height),
+                color,
+                BitDepth::Eight,
+                |_| (),
+                whole.as_bytes(),
+            );
+            let reduced = downscale(whole, target).into_rgba8();
+            assert_eq!(reduced.dimensions(), target);
+            assert_eq!(reduced.into_raw(), averaged(&bytes, target), "{color:?}");
+        }
+    }
+
+    #[test]
+    fn an_even_pattern_shows_no_lines_when_it_is_made_a_little_smaller() {
+        // As a JPEG comes from its own reduction, 1.33 times too large.
+        let (width, target) = (400_usize, 300_usize);
+        let reduced = |row: Vec<u8>| -> Vec<u8> {
+            let image = image::GrayImage::from_raw(width as u32, 4, row.repeat(4)).unwrap();
+            let image = downscale(DynamicImage::ImageLuma8(image), (target as u32, 3));
+            let pixels = image.into_rgba8().into_raw();
+            let row = &pixels[..target * 4];
+            assert!(pixels.chunks_exact(target * 4).all(|other| other == row));
+            row.iter().step_by(4).copied().collect()
+        };
+        // Columns that are light and dark in turns. One that took a single
+        // column would be as light or as dark as that.
+        let columns = reduced((0..width).map(|x| (x % 2) as u8 * 255).collect());
+        assert!(
+            columns.iter().all(|column| (63..=192).contains(column)),
+            "{columns:?}"
+        );
+        // Each column counts the same in the result, wherever it is.
+        for light in 0..12 {
+            let columns = reduced((0..width).map(|x| u8::from(x == light) * 240).collect());
+            let sum: u32 = columns.into_iter().map(u32::from).sum();
+            assert_eq!(sum, 240 * target as u32 / width as u32, "column {light}");
         }
     }
 

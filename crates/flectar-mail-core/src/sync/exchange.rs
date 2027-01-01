@@ -25,10 +25,13 @@
 //! folders they name while the account's push setting is on (see
 //! [`push`]).
 
+mod ahead;
 mod push;
 mod search;
+mod values;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
+use crate::caldav::task::MailSession;
 use crate::db::repo::{
     self,
     ews::{KeptMessage, PlacedFolder, Removed, SyncedFolder, TreeFolder},
@@ -39,20 +42,22 @@ use crate::exchange::mail::{
     BATCH, Delta, Item, ItemChange, ItemKind, ItemPage, MAX_MESSAGE_BYTES, MessagePage,
     SYNC_ISSUES, WELL_KNOWN,
 };
+use crate::exchange::notifications::Changes;
 use crate::exchange::{Client, Credentials, Endpoint, Problem, Tokens};
-use crate::graph::mail::{BATCH_MOST, Mail, only_this_failed};
+use crate::graph::mail::{Answer, BATCH_MOST, Mail, only_this_failed};
 use crate::mime::{ParsedAttachment, ParsedBody};
 use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_ms, roles};
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
     BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, caught_up,
-    check_interval, current_settings, note_limit, record_content_failure_details,
-    reserve_background_body_bytes, set_state, set_state_error, wait_for_turn, wait_out_pause,
+    check_interval, current_settings, note_limit, record_content_failure_details, set_state,
+    set_state_error, showing_checks, wait_for_turn, wait_out_pause,
 };
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::{pacing, progress};
 use crate::waiting::large_step;
+use ahead::{Ahead, download_ahead};
 use futures::FutureExt;
 use push::Scope;
 use rusqlite::{OptionalExtension, params};
@@ -60,7 +65,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tokio::sync::{mpsc, oneshot, watch};
+use values::Values;
+
+/// How often a check asks an Exchange server about each folder, whatever the
+/// folders' values say (see [`values`]). The checks between ask only about
+/// those whose values changed.
+const EVERY_FOLDER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Pages of item changes one folder reads in a pass before the next folder
 /// has its turn, so a folder that lists thousands of messages keeps the
@@ -140,14 +152,16 @@ pub(crate) fn spawn(
     // New mail in seconds: the server's streaming notifications wake the
     // sync. Graph's mail has no such signal here.
     if config.mail_protocol == MailProtocol::Exchange {
-        tasks.push(crate::net::timeouts::spawn(push::run(
-            ctx.clone(),
-            config.clone(),
-            settings_rx.clone(),
-            signed_in_rx,
-            woken_tx,
-            Arc::clone(&pushed),
-        )));
+        tasks.push(crate::net::timeouts::spawn_with(|| {
+            push::run(
+                ctx.clone(),
+                config.clone(),
+                settings_rx.clone(),
+                signed_in_rx,
+                woken_tx,
+                Arc::clone(&pushed),
+            )
+        }));
     }
     let signal = Signal {
         signed_in: signed_in_tx,
@@ -155,17 +169,23 @@ pub(crate) fn spawn(
         pushed,
         sends,
     };
-    tasks.push(crate::net::timeouts::spawn(actor(
-        ctx.clone(),
-        config.clone(),
-        rx,
-        settings_rx,
-        folder_checks,
-        signal,
-    )));
-    tasks.push(crate::net::timeouts::spawn(body_actor(
-        ctx, config, body_rx,
-    )));
+    tasks.push(crate::net::timeouts::spawn_with(|| {
+        showing_checks(
+            ctx.clone(),
+            config.id,
+            actor(
+                ctx.clone(),
+                config.clone(),
+                rx,
+                settings_rx,
+                folder_checks,
+                signal,
+            ),
+        )
+    }));
+    tasks.push(crate::net::timeouts::spawn_with(|| {
+        body_actor(ctx, config, body_rx)
+    }));
     tasks
 }
 
@@ -187,14 +207,14 @@ struct Signal {
 /// The two Exchange transports share the offline store, scheduling and
 /// message ingestion. Each exclusively owns its wire format and credentials.
 pub(crate) enum Mailbox {
-    Ews(Box<Client>),
+    Ews(Arc<Client>),
     Graph(Mail),
 }
 
 impl Mailbox {
     pub(crate) async fn open(ctx: &SyncCtx, config: &AccountConfig) -> Result<Self> {
         match config.mail_protocol {
-            MailProtocol::Exchange => Ok(Self::Ews(Box::new(connect(ctx, config).await?))),
+            MailProtocol::Exchange => Ok(Self::Ews(Arc::new(connect(ctx, config).await?))),
             MailProtocol::Graph => Ok(Self::Graph(graph_mail(ctx, config).await?)),
             _ => Err(CoreError::Auth("Invalid Exchange account settings".into())),
         }
@@ -309,8 +329,13 @@ struct Session {
     folders: Option<WellKnown>,
     /// How far the changes of each folder were read, by its id.
     rounds: HashMap<i64, Round>,
+    /// The changes of several folders didn't come together, so each folder is
+    /// asked about on its own from then on.
+    alone: bool,
     /// The first folder whose listing had to wait in the last pass.
     waited: Option<i64>,
+    /// What the folders' values were, with EWS.
+    values: Values,
 }
 
 /// What a pass reads of a folder that is still being listed with Graph.
@@ -433,6 +458,7 @@ async fn actor(
     // Kept from one pass to the next. A failed pass makes the next one
     // connect again.
     let mut session: Option<Session> = None;
+    let mut ahead = Ahead::default();
     // What the next pass syncs.
     let mut scope = Scope::Everything;
     // When the account's interval has the next pass of everything start,
@@ -443,6 +469,10 @@ async fn actor(
     let mut older = false;
     // When the last complete sync of the Inbox started.
     let mut inbox_synced = i64::MIN;
+    // When the last pass that asked about every folder started, by the
+    // clock, so that the time the device slept counts.
+    let mut all_asked = i64::MIN;
+    let unreliable = Arc::new(AtomicBool::new(false));
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, config.id, &mut rx, &mut waiters).await {
         return;
@@ -479,6 +509,15 @@ async fn actor(
         let mut this = std::mem::replace(&mut scope, Scope::Everything);
         // What this pass leaves to read, which the next one reads at once.
         let mut unfinished: Option<Scope> = None;
+        // A check between those of everything asks about the folders that
+        // events named, and after an outage or a wait about every folder.
+        if matches!(this, Scope::Check(_)) {
+            this = if inbox_synced < ctx.sync_baseline.of(config.id) {
+                Scope::Everything
+            } else {
+                this.and(push::take(&signal.pushed))
+            };
+        }
         // A pass of everything covers what events told so far.
         if this == Scope::Everything {
             push::forget(&signal.pushed);
@@ -507,15 +546,26 @@ async fn actor(
                     client: progress::watched(config.id, Mailbox::open(&ctx, &config)).await?,
                     folders: None,
                     rounds: HashMap::new(),
+                    alone: false,
                     waited: None,
+                    values: Values::new(Arc::clone(&unreliable)),
                 },
             };
             if !quietly {
                 set_state(&ctx, config.id, "syncing").await;
             }
             // Changes made here reach the server before its changes are
-            // read, so the pass reads what they made.
-            if make_changes(&ctx, &config, &mut session, &signal.sends).await? {
+            // read, so the pass reads what they made. Without any, new mail
+            // comes first with Graph.
+            let account_id = config.id;
+            let waits = config.mail_protocol != MailProtocol::Graph
+                || ctx
+                    .db
+                    .read(move |conn| {
+                        repo::actions::has_due_except_send(conn, account_id, now_ms())
+                    })
+                    .await?;
+            if waits && make_changes(&ctx, &config, &mut session, &signal.sends).await? {
                 this = Scope::Everything;
             }
             // After an outage or a wait the account is caught up only with
@@ -569,10 +619,20 @@ async fn actor(
                 set_state(&ctx, config.id, "idle").await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 finish_waiters(&mut waiters, Ok(()));
+                if this == Scope::Everything {
+                    all_asked = started;
+                }
                 // The mailbox's calendars sync in the account's calendar
                 // task, which signs in as mail just did.
-                if config.mail_protocol == MailProtocol::Exchange && !config.is_shared_mailbox() {
+                if this == Scope::Everything
+                    && config.mail_protocol == MailProtocol::Exchange
+                    && !config.is_shared_mailbox()
+                {
                     crate::exchangecal::keep(&ctx, &config).await;
+                }
+                if let Mailbox::Ews(client) = &session.client {
+                    let signed_in = MailSession::Exchange(client.clone());
+                    ctx.calendars.mail_checked(config.id, signed_in).await;
                 }
                 // Folders checked that have more to read go on in the next
                 // pass, which comes at once while any folder has more.
@@ -580,7 +640,7 @@ async fn actor(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .extend(pass.unfinished_checks);
-                if this == Scope::Everything {
+                if !matches!(this, Scope::Pushed(_)) {
                     due = interval
                         .map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
                 }
@@ -595,7 +655,7 @@ async fn actor(
                 } else if pass.more {
                     // The tree was read.
                     unfinished = Some(match this {
-                        Scope::Everything => Scope::Everything,
+                        this @ (Scope::Everything | Scope::Check(_)) => this,
                         Scope::Pushed(mut changes) => {
                             changes.tree = false;
                             Scope::Pushed(changes)
@@ -654,8 +714,8 @@ async fn actor(
         };
         let deadline = tokio::time::sleep(delay.unwrap_or(std::time::Duration::MAX));
         tokio::pin!(deadline);
-        // Bodies download in idle time, one at a time, and give way as soon
-        // as anything else needs the worker.
+        // Bodies download in idle time, and give way as soon as anything else
+        // needs the worker.
         let mut downloading = connected.is_some();
         // The network came back, so the connection may be dead.
         let mut fresh = false;
@@ -668,21 +728,19 @@ async fn actor(
                 &mut signal.woken,
             );
             let wake = match &connected {
-                Some(session) if downloading => match wake.now_or_never() {
-                    Some(wake) => wake,
-                    None => {
-                        let download = download_ahead(&ctx, &config, &session.client);
-                        downloading = match large_step(download).await {
-                            Ok(more) => more,
-                            Err(error) => {
-                                tracing::warn!(account_id = config.id, %error, "Exchange body download failed; retrying after the next sync");
-                                note_limit(&ctx, config.id, &error);
-                                false
-                            }
-                        };
-                        continue;
+                Some(session) if downloading => {
+                    let download = download_ahead(&ctx, &config, &session.client, &mut ahead, wake);
+                    let (wake, done) = large_step(download).await;
+                    downloading = wake.is_some() && done.is_ok();
+                    if let Err(error) = done {
+                        tracing::warn!(account_id = config.id, %error, "Exchange body download failed; retrying after the next sync");
+                        note_limit(&ctx, config.id, &error);
                     }
-                },
+                    match wake {
+                        Some(wake) => wake,
+                        None => continue,
+                    }
+                }
                 _ => wake.await,
             };
             // An account that checks only when asked, or whose sign-in was
@@ -717,7 +775,17 @@ async fn actor(
                 // account's interval is up.
                 Wake::Due => {
                     older = only_older && unfinished.is_some();
-                    scope = unfinished.take().unwrap_or(Scope::Everything);
+                    scope = unfinished.take().unwrap_or_else(|| {
+                        let since = now_ms().checked_sub(all_asked);
+                        let lately = since.is_some_and(|since| {
+                            (0..EVERY_FOLDER.as_millis() as i64).contains(&since)
+                        });
+                        if config.mail_protocol == MailProtocol::Exchange && lately {
+                            Scope::Check(Changes::default())
+                        } else {
+                            Scope::Everything
+                        }
+                    });
                     break;
                 }
                 Wake::Pushed => {
@@ -890,7 +958,14 @@ struct Pass {
 /// counts of the folders that changed. If folders had to wait with their
 /// listings in the last pass, the first of them follows the Inbox. A pass
 /// of what the server's events named reads the tree only when they said it
-/// changed, and only the folders they named of those.
+/// changed, and only the folders they named of those. Of the others, a check
+/// between those of every folder leaves out the ones whose values are the
+/// same as when their changes were last read.
+///
+/// With Graph, the changes of an Inbox whose listing ended come before the
+/// tree, as they bring the new mail (see [`inbox_first`]), and those of the
+/// other folders in batches. A folder that has a problem of its own fails the
+/// pass once the others had their turn.
 async fn sync_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -900,6 +975,10 @@ async fn sync_mail(
     checks: &HashSet<i64>,
     counted: &mut HashSet<i64>,
 ) -> Result<Pass> {
+    let cutoff = config.settings.mail_history.cutoff_ms_at(now_ms());
+    // The Inbox's round, which may begin next, isn't one of an earlier pass.
+    let starts = session.rounds.is_empty();
+    let mut early = inbox_first(ctx, config, session, cutoff, live_since).await?;
     progress::at("reading the folders", None);
     let known = known_folders(session).await?;
     let client = &session.client;
@@ -909,61 +988,63 @@ async fn sync_mail(
         Mailbox::Graph(client) => graph_folders(ctx, config.id, client, &known).await?,
     }
     let account_id = config.id;
-    let folders = ctx
-        .db
-        .read(move |conn| repo::ews::synced_folders(conn, account_id))
-        .await?;
-    let places = folders
-        .iter()
-        .map(|folder| (folder.ews_id.clone(), (folder.id, folder.role.clone())))
-        .collect::<HashMap<_, _>>();
-    let cutoff = config.settings.mail_history.cutoff_ms_at(now_ms());
+    let (mut folders, places) = stored_folders(ctx, account_id).await?;
+    let synced = |folder: &SyncedFolder| {
+        repo::folders::always_synced(&folder.path, folder.role.as_deref())
+            || !config.settings.unsynced_folders.contains(&folder.path)
+    };
+    folders.retain(|folder| {
+        let checked = checks.contains(&folder.id);
+        checked || (synced(folder) && scope.covers(&folder.ews_id))
+    });
+    // Read before the folders' changes, so what comes in between shows the
+    // next time. Mail that events told of doesn't wait for it.
+    let now = match client {
+        Mailbox::Ews(client) if !matches!(scope, Scope::Pushed(_)) => {
+            progress::at("asking which folders changed", None);
+            session.values.read(client, &folders).await?
+        }
+        _ => HashMap::new(),
+    };
+    // Those with news that their values didn't tell of.
+    let mut untold = Vec::new();
     let mut pass = Pass::default();
     let mut to_count = Vec::new();
-    let mut folders = folders
-        .into_iter()
-        .filter_map(|folder| {
-            let synced = repo::folders::always_synced(&folder.path, folder.role.as_deref())
-                || !config.settings.unsynced_folders.contains(&folder.path);
-            let checked = checks.contains(&folder.id);
-            ((synced || checked) && (checked || scope.covers(&folder.ews_id)))
-                .then_some((folder, synced, checked))
-        })
-        .collect::<Vec<_>>();
     let is_inbox = |folder: &SyncedFolder| folder.role.as_deref() == Some(roles::INBOX);
+    let lists = |folder: &SyncedFolder| folder.listing || folder.item_state.is_none();
     let waited = session
         .waited
-        .and_then(|id| folders.iter().position(|(folder, ..)| folder.id == id));
+        .and_then(|id| folders.iter().position(|folder| folder.id == id));
     let mut inbox_turn = Turn::Sure;
     let mut first = None;
     if let Some(at) = waited {
-        if !is_inbox(&folders[at].0) {
+        if !is_inbox(&folders[at]) {
             inbox_turn = Turn::NewMail;
             first = Some(at);
         }
     } else if matches!(client, Mailbox::Graph(_))
-        && session.rounds.is_empty()
+        && starts
         && folders
             .first()
-            .is_some_and(|(inbox, ..)| is_inbox(inbox) && inbox.item_state.is_some())
+            .is_some_and(|inbox| is_inbox(inbox) && inbox.item_state.is_some())
     {
         // Nothing tells which one waited before this session began. Any of
         // them gets a page, so none stays behind if sessions are short. One
         // that is checked has a page anyway.
         let listed = (1..folders.len())
             .filter(|at| {
-                let (folder, _, checked) = &folders[*at];
-                !checked && (folder.listing || folder.item_state.is_none())
+                let folder = &folders[*at];
+                !checks.contains(&folder.id) && lists(folder)
             })
             .collect::<Vec<_>>();
         let unbegun = listed
             .iter()
             .copied()
-            .filter(|at| folders[*at].0.item_state.is_none())
+            .filter(|at| folders[*at].item_state.is_none())
             .collect::<Vec<_>>();
         first = first_to_list(&unbegun, &listed, rand::random());
     }
-    let others = usize::from(folders.first().is_some_and(|(folder, ..)| is_inbox(folder)));
+    let others = usize::from(folders.first().is_some_and(is_inbox));
     let before = first.map_or(0, |at| at - others);
     folders[others..].rotate_left(before);
     // The Inbox's own turn comes between the last folder and the next one.
@@ -972,11 +1053,36 @@ async fn sync_mail(
     let mut waits = None;
     let mut sure = true;
     let listing_until = tokio::time::Instant::now() + LISTING_TIME;
-    for (at, (folder, synced, checked)) in folders.into_iter().enumerate() {
+    // What came for folders whose turn is still to come, and the place of the
+    // first one that wasn't asked about with others.
+    let mut answers = HashMap::new();
+    // Those that nothing changed in.
+    let mut quiet = HashSet::new();
+    // With EWS those come one by one, and are kept at the end.
+    let mut unchanged = Vec::new();
+    let mut asked = 0;
+    // The first problem with a folder, and whether it is a limit. Then only
+    // what came already is read.
+    let mut problem = None;
+    let mut limited = false;
+    for (at, folder) in folders.iter().enumerate() {
         if at == inbox_place {
             waits = waits.or(inbox_waits);
         }
-        let inbox = is_inbox(&folder);
+        let inbox = is_inbox(folder);
+        let synced = synced(folder);
+        let checked = checks.contains(&folder.id);
+        let same = session.values.same(folder.id, &now);
+        if same
+            && !checked
+            && !scope.names(&folder.ews_id)
+            && goes_on_from(folder, session.rounds.get(&folder.id), cutoff).is_some()
+        {
+            if inbox {
+                (pass.inbox_current, pass.inbox_complete) = (true, true);
+            }
+            continue;
+        }
         // Somebody looks at a folder that is checked, so it doesn't wait. The
         // sure turn is still there for the next one.
         let turn = if inbox {
@@ -986,21 +1092,133 @@ async fn sync_mail(
         } else {
             Turn::IfTime
         };
-        progress::at("reading the changes of a folder", Some(folder.id));
-        let round = session.rounds.entry(folder.id).or_default();
-        let read = sync_items(
-            ctx,
-            config,
-            client,
-            &places,
-            folder.clone(),
-            round,
-            cutoff,
-            live_since,
-            turn,
-            listing_until,
-        )
-        .await?;
+        let before = early.take_if(|(id, _)| *id == folder.id);
+        let before = before.map(|(_, read)| read).unwrap_or_default();
+        let mut read = if before.current || before.more {
+            before
+        } else {
+            if let Mailbox::Graph(graph) = client
+                && at >= asked
+                && !session.alone
+                && !limited
+            {
+                let rounds = &session.rounds;
+                let ready = folders.iter().enumerate().skip(at);
+                let ready = ready.filter_map(|(at, folder)| {
+                    let state = goes_on_from(folder, rounds.get(&folder.id), cutoff)?;
+                    Some((at, folder.id, (folder.ews_id.as_str(), state)))
+                });
+                let batch = ready.take(BATCH_MOST).collect::<Vec<_>>();
+                // One alone is asked about below.
+                if batch.len() > 1 && batch[0].0 == at {
+                    asked = batch.last().map_or(asked, |(at, ..)| at + 1);
+                    let states = batch.iter().map(|(.., of)| *of).collect::<Vec<_>>();
+                    progress::at("reading the changes of folders", None);
+                    match graph.changes_together(&states).await {
+                        Ok(came) => {
+                            let mut states = Vec::new();
+                            for ((at, id, (ews_id, _)), answer) in batch.iter().zip(came) {
+                                match answer {
+                                    Ok(Some(answer)) => {
+                                        // Those with more to do have a turn.
+                                        let folder = &folders[*at];
+                                        let done = !is_inbox(folder)
+                                            && counted.contains(id)
+                                            && rounds.get(id).is_some_and(|round| round.settled);
+                                        if done
+                                            && let Some(state) = graph.without_news(&answer, ews_id)
+                                        {
+                                            states.push((folder.clone(), state));
+                                        }
+                                        answers.insert(*id, answer);
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        limited = true;
+                                        problem = Some(error);
+                                    }
+                                }
+                            }
+                            quiet.extend(keep_states(ctx, states).await?);
+                        }
+                        // It may have been too much at once, or something on the
+                        // way takes no batches.
+                        Err(error)
+                            if matches!(error, CoreError::Network(_) | CoreError::Offline)
+                                || only_this_failed(&error).is_some() =>
+                        {
+                            tracing::warn!(account_id, %error, "asking for the changes of folders together failed; asking for each alone");
+                            session.alone = true;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            let answer = answers.remove(&folder.id);
+            if quiet.remove(&folder.id) {
+                continue;
+            }
+            if limited && !answer.as_ref().is_some_and(Answer::is_whole) {
+                if lists(folder) {
+                    waits = waits.or(Some(folder.id));
+                }
+                continue;
+            }
+            progress::at("reading the changes of a folder", Some(folder.id));
+            let round = session.rounds.entry(folder.id).or_default();
+            let read = sync_items(
+                ctx,
+                config,
+                client,
+                &places,
+                folder.clone(),
+                round,
+                answer.map_or(Start::Ask, |answer| Start::Answered(Box::new(answer))),
+                cutoff,
+                live_since,
+                turn,
+                listing_until,
+            )
+            .await;
+            match read {
+                Ok(mut read) => {
+                    read.changed |= before.changed;
+                    read
+                }
+                Err(error @ CoreError::RateLimited { .. })
+                    if matches!(client, Mailbox::Graph(_)) =>
+                {
+                    if inbox && lists(folder) {
+                        inbox_waits = Some(folder.id);
+                    } else if lists(folder) {
+                        waits = waits.or(Some(folder.id));
+                    }
+                    limited = true;
+                    problem = Some(error);
+                    continue;
+                }
+                Err(error)
+                    if matches!(client, Mailbox::Graph(_))
+                        && only_this_failed(&error).is_some() =>
+                {
+                    tracing::warn!(account_id, folder_id = folder.id, %error, "reading the changes of a folder failed");
+                    problem.get_or_insert(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        unchanged.extend(read.quiet.take());
+        if matches!(client, Mailbox::Ews(_)) {
+            if same && read.news && *scope == Scope::Everything {
+                untold.push(folder.clone());
+            }
+            if read.current && !read.more {
+                session.values.keep(folder.id, &now);
+            } else {
+                session.values.forget(folder.id);
+            }
+        }
         if read.listed && !checked && !(inbox && first.is_some()) {
             sure = false;
         }
@@ -1023,15 +1241,40 @@ async fn sync_mail(
             pass.inbox_complete = (read.current && !read.more) || read.older;
         }
         if read.current && (read.changed || !counted.contains(&folder.id)) {
-            to_count.push(folder);
+            to_count.push(folder.clone());
         }
     }
     session.waited = waits.or(inbox_waits);
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    let looked_at = unchanged
+        .iter()
+        .map(|(folder, _)| (folder.id, is_inbox(folder), synced(folder)))
+        .collect::<Vec<_>>();
+    let kept = keep_states(ctx, unchanged).await?;
+    for (id, inbox, synced) in looked_at {
+        if kept.contains(&id) {
+            continue;
+        }
+        // Its listing started over meanwhile.
+        session.values.forget(id);
+        (pass.more, pass.at_once) = (true, true);
+        if inbox {
+            (pass.inbox_current, pass.inbox_complete) = (false, false);
+        }
+        if !synced {
+            pass.unfinished_checks.push(id);
+        }
+    }
+    if let Mailbox::Ews(client) = client {
+        session.values.check(client, &untold).await?;
+    }
     // The counts only explain the badges, so they never fail a sync.
     if !to_count.is_empty() {
         progress::at("counting the unread mail", None);
-        match sync_counts(ctx, config, client, &to_count).await {
-            Ok(()) => counted.extend(to_count.iter().map(|folder| folder.id)),
+        match sync_counts(ctx, config, client, &to_count, counted).await {
+            Ok(()) => {}
             Err(error @ CoreError::RateLimited { .. }) => return Err(error),
             Err(error) => {
                 tracing::warn!(account_id, %error, "Exchange unread counts failed");
@@ -1054,6 +1297,130 @@ fn first_to_list(unbegun: &[usize], listed: &[usize], random: u32) -> Option<usi
     (!from.is_empty()).then(|| from[(random / 2) as usize % from.len()])
 }
 
+/// Keeps the states of folders that nothing changed in, all in one step, and
+/// returns which are up to date now. A listing that started over meanwhile
+/// goes first.
+async fn keep_states(ctx: &SyncCtx, folders: Vec<(SyncedFolder, String)>) -> Result<Vec<i64>> {
+    let mut kept = Vec::new();
+    if folders.is_empty() {
+        return Ok(kept);
+    }
+    let moved =
+        |(folder, state): &(SyncedFolder, String)| folder.item_state.as_ref() != Some(state);
+    if folders.iter().any(moved) {
+        let work = ctx.db.write(move |conn| {
+            let tx = conn.transaction()?;
+            for (folder, state) in &folders {
+                if repo::ews::goes_on(&tx, folder)? {
+                    repo::ews::set_item_state(&tx, folder.id, state)?;
+                    kept.push(folder.id);
+                }
+            }
+            tx.commit()?;
+            Ok(kept)
+        });
+        work.await
+    } else {
+        let work = ctx.db.read(move |conn| {
+            for (folder, _) in &folders {
+                if repo::ews::goes_on(conn, folder)? {
+                    kept.push(folder.id);
+                }
+            }
+            Ok(kept)
+        });
+        work.await
+    }
+}
+
+/// Where the folders are by their ids on the server, with their roles.
+type Places = HashMap<String, (i64, Option<String>)>;
+
+/// The account's folders on the server as they are stored.
+async fn stored_folders(ctx: &SyncCtx, account_id: i64) -> Result<(Vec<SyncedFolder>, Places)> {
+    let folders = ctx
+        .db
+        .read(move |conn| repo::ews::synced_folders(conn, account_id))
+        .await?;
+    let places = folders
+        .iter()
+        .map(|folder| (folder.ews_id.clone(), (folder.id, folder.role.clone())))
+        .collect();
+    Ok((folders, places))
+}
+
+/// Whether the mail history now goes back further than the folder's listing.
+fn widened(folder: &SyncedFolder, cutoff: Option<i64>) -> bool {
+    match (folder.history_from, cutoff) {
+        (Some(from), Some(cutoff)) => cutoff < from,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// The state of a folder whose listing ended, from which its next changes go on.
+/// None if it lists, or is within a `round`.
+fn goes_on_from<'a>(
+    folder: &'a SyncedFolder,
+    round: Option<&Round>,
+    cutoff: Option<i64>,
+) -> Option<&'a str> {
+    let open = folder.listing || round.is_some_and(|round| round.open);
+    folder
+        .item_state
+        .as_deref()
+        .filter(|_| !open && !widened(folder, cutoff))
+}
+
+/// Reads the changes of the Inbox before the folder tree, as its new mail needs
+/// nothing else, and returns its id with what that did. None, or nothing read,
+/// if there is more to it: the Inbox isn't stored yet, is still listed or has a
+/// problem, or a message moved to a folder that isn't known. It has its turn
+/// after the tree then, as with EWS.
+async fn inbox_first(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    cutoff: Option<i64>,
+    live_since: i64,
+) -> Result<Option<(i64, FolderRead)>> {
+    if !matches!(session.client, Mailbox::Graph(_)) {
+        return Ok(None);
+    }
+    let (folders, places) = stored_folders(ctx, config.id).await?;
+    let inbox = folders
+        .into_iter()
+        .find(|folder| folder.role.as_deref() == Some(roles::INBOX));
+    let Some(inbox) = inbox else {
+        return Ok(None);
+    };
+    let id = inbox.id;
+    let round = session.rounds.entry(id).or_default();
+    if goes_on_from(&inbox, Some(round), cutoff).is_none() {
+        return Ok(None);
+    }
+    progress::at("reading the changes of a folder", Some(id));
+    let read = sync_items(
+        ctx,
+        config,
+        &session.client,
+        &places,
+        inbox,
+        round,
+        Start::BeforeTree,
+        cutoff,
+        live_since,
+        // It doesn't list, so it has no turn to wait for.
+        Turn::Sure,
+        tokio::time::Instant::now(),
+    );
+    match read.await {
+        Ok(read) => Ok(Some((id, read))),
+        Err(error) if only_this_failed(&error).is_some() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// The ids of the account's well-known folders, which a session asks its
 /// server for once.
 async fn known_folders(session: &mut Session) -> Result<WellKnown> {
@@ -1071,8 +1438,11 @@ async fn known_folders(session: &mut Session) -> Result<WellKnown> {
 /// Resolve roles by well-known name, even in a localized mailbox.
 async fn graph_known(client: &Mail) -> Result<WellKnown> {
     let mut known = WellKnown::default();
-    for name in WELL_KNOWN.into_iter().chain(["archive", SYNC_ISSUES]) {
-        let id = match client.folder_id(name).await {
+    let names = WELL_KNOWN.into_iter().chain(["archive", SYNC_ISSUES]);
+    let names = names.collect::<Vec<_>>();
+    let ids = client.folder_ids(&names).await?;
+    for (name, id) in names.into_iter().zip(ids) {
+        let id = match id {
             Ok(id) => id,
             Err(CoreError::NotFound(_)) if !matches!(name, "msgfolderroot" | "inbox") => continue,
             Err(error) => return Err(error),
@@ -1461,10 +1831,27 @@ struct FolderRead {
     /// Its mail changed on the server, or here, so its unread count may
     /// have. Changes to mail before the account's history count too.
     changed: bool,
+    /// Mail here changed by it.
+    news: bool,
     /// It took a turn at its listing.
     listed: bool,
     /// Its listing waits for another pass, without a turn in this one.
     waits: bool,
+    /// Nothing changed in it: the folder and its state on the server now, which
+    /// the pass keeps with those of the others.
+    quiet: Option<(SyncedFolder, String)>,
+}
+
+/// How the changes of a folder begin.
+enum Start {
+    /// With a question to the server.
+    Ask,
+    /// With what the server answered already.
+    Answered(Box<Answer>),
+    /// With a question, before this pass read the folder tree. The folder is
+    /// neither current nor has it more to read if that needs the tree, and what
+    /// was read so far is kept.
+    BeforeTree,
 }
 
 /// Reads the changes of `folder` since its state, or lists all of it,
@@ -1480,21 +1867,22 @@ async fn sync_items(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &Mailbox,
-    places: &HashMap<String, (i64, Option<String>)>,
+    places: &Places,
     mut folder: SyncedFolder,
     round: &mut Round,
+    start: Start,
     cutoff: Option<i64>,
     live_since: i64,
     turn: Turn,
     listing_until: tokio::time::Instant,
 ) -> Result<FolderRead> {
     let mut read = FolderRead::default();
-    let widened = match (folder.history_from, cutoff) {
-        (Some(from), Some(cutoff)) => cutoff < from,
-        (Some(_), None) => true,
-        (None, _) => false,
+    let before_tree = matches!(start, Start::BeforeTree);
+    let mut answer = match start {
+        Start::Answered(answer) => Some(answer),
+        _ => None,
     };
-    if widened || (folder.item_state.is_none() && !folder.listing) {
+    if widened(&folder, cutoff) || (folder.item_state.is_none() && !folder.listing) {
         begin_listing(ctx, &mut folder, cutoff).await?;
     } else if folder.listing && folder.history_from != cutoff {
         // A shorter history: the mail before it that the rest of the
@@ -1554,18 +1942,26 @@ async fn sync_items(
             Mailbox::Graph(graph) => {
                 let state = folder.item_state.as_deref();
                 let large = folder.listing && !round.small && !placeless;
-                match graph.messages(&folder.ews_id, state, large).await {
-                    // Too much at once for the app, the server or a slow
-                    // connection.
-                    Err(
-                        CoreError::ResponseTooLarge { .. }
-                        | CoreError::Network(_)
-                        | CoreError::Offline,
-                    ) if large => {
-                        round.small = true;
-                        graph.messages(&folder.ews_id, state, false).await?
+                let came = match state {
+                    Some(state) => answer.take().map(|answer| (*answer, state)),
+                    None => None,
+                };
+                if let Some((answer, state)) = came {
+                    graph.messages_in(answer, &folder.ews_id, state).await?
+                } else {
+                    match graph.messages(&folder.ews_id, state, large).await {
+                        // Too much at once for the app, the server or a slow
+                        // connection.
+                        Err(
+                            CoreError::ResponseTooLarge { .. }
+                            | CoreError::Network(_)
+                            | CoreError::Offline,
+                        ) if large => {
+                            round.small = true;
+                            graph.messages(&folder.ews_id, state, false).await?
+                        }
+                        page => page?,
                     }
-                    page => page?,
                 }
             }
             Mailbox::Ews(ews) => match ews
@@ -1588,6 +1984,12 @@ async fn sync_items(
         };
         let mut page = match next {
             Delta::Page(page) => page,
+            Delta::Expired | Delta::Missing if before_tree => {
+                return Ok(FolderRead {
+                    changed: read.changed,
+                    ..FolderRead::default()
+                });
+            }
             Delta::Expired if !relisted => {
                 relisted = true;
                 visited.clear();
@@ -1606,6 +2008,16 @@ async fn sync_items(
             // Gone since the tree was read, which the next pass finds.
             Delta::Missing => return Ok(read),
         };
+        if matches!(client, Mailbox::Ews(_))
+            && page.page.changes.is_empty()
+            && page.page.last
+            && !folder.listing
+        {
+            progress::moved();
+            read.current = true;
+            read.quiet = Some((folder, page.page.state));
+            return Ok(read);
+        }
         if let Mailbox::Graph(graph) = client {
             if !page.page.last && !visited.insert(page.page.state.clone()) {
                 return Err(CoreError::Exchange(
@@ -1613,6 +2025,14 @@ async fn sync_items(
                 ));
             }
             resolve_graph_moves(ctx, config.id, graph, folder.id, &mut page).await?;
+            // Mail in a folder that isn't known goes, unless the tree has it.
+            let mut parents = page.items.values().filter_map(|it| it.folder_id.as_ref());
+            if before_tree && parents.any(|parent| !places.contains_key(parent)) {
+                return Ok(FolderRead {
+                    changed: read.changed,
+                    ..FolderRead::default()
+                });
+            }
         }
         let applied = apply_page(
             ctx,
@@ -1625,10 +2045,11 @@ async fn sync_items(
             cutoff,
             live_since,
         );
-        if !applied.await? {
+        let Some(news) = applied.await? else {
             read.more = true;
             return Ok(read);
-        }
+        };
+        read.news |= news;
         progress::moved();
         if !page.left_out.is_empty() {
             (round.settled, round.asked) = (false, 0);
@@ -1669,7 +2090,16 @@ async fn sync_items(
                 }
                 round.end();
                 read.current = true;
-                if !round.settled {
+                if !round.settled && before_tree {
+                    // Those can be in a folder that isn't known.
+                    let folder_id = folder.id;
+                    let waiting = ctx
+                        .db
+                        .read(move |conn| repo::ews::unlisted(conn, folder_id, 0, None, 1))
+                        .await?;
+                    round.settled = waiting.is_empty();
+                    read.current = round.settled;
+                } else if !round.settled {
                     settle(
                         ctx,
                         config,
@@ -1766,7 +2196,7 @@ async fn read_newest(
     config: &AccountConfig,
     client: &Mailbox,
     graph: &Mail,
-    places: &HashMap<String, (i64, Option<String>)>,
+    places: &Places,
     folder: &SyncedFolder,
     passed: Option<i64>,
     cutoff: Option<i64>,
@@ -1885,7 +2315,7 @@ async fn read_newest(
             cutoff,
             live_since,
         );
-        if !applied.await? {
+        if applied.await?.is_none() {
             return match failed {
                 Some(error) => Err(error),
                 None => Ok(false),
@@ -1984,7 +2414,7 @@ async fn settle(
     config: &AccountConfig,
     client: &Mailbox,
     graph: &Mail,
-    places: &HashMap<String, (i64, Option<String>)>,
+    places: &Places,
     folder: &SyncedFolder,
     round: &mut Round,
     read: &mut FolderRead,
@@ -2033,7 +2463,7 @@ async fn settle(
         cutoff,
         live_since,
     );
-    if !applied.await? {
+    if applied.await?.is_none() {
         read.more = true;
         return match failed {
             Some(error) => Err(error),
@@ -2176,21 +2606,21 @@ enum Feed {
 }
 
 /// Applies a page of changes to `folder`'s mail and keeps the page's state
-/// with them, if it has one. False, with nothing kept, if the folder's listing
-/// started over since `folder` was read: another worker does that while a sync
-/// runs.
+/// with them, if it has one. Returns whether mail here changed. None, with
+/// nothing kept, if the folder's listing started over since `folder` was read:
+/// another worker does that while a sync runs.
 #[allow(clippy::too_many_arguments)]
 async fn apply_page(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &Mailbox,
-    places: &HashMap<String, (i64, Option<String>)>,
+    places: &Places,
     folder: &SyncedFolder,
     data: &mut MessagePage,
     feed: Feed,
     cutoff: Option<i64>,
     live_since: i64,
-) -> Result<bool> {
+) -> Result<Option<bool>> {
     let account_id = config.id;
     let page = &data.page;
     let ids = page
@@ -2438,11 +2868,12 @@ async fn apply_page(
         })
         .await?;
     let Some((thread_ids, notified, paths, waiting)) = applied else {
-        return Ok(false);
+        return Ok(None);
     };
+    let news = !thread_ids.is_empty();
     publish(ctx, thread_ids, paths).await;
     delivered(ctx, config, client, proves, notified, waiting).await?;
-    Ok(true)
+    Ok(Some(news))
 }
 
 /// Where a message of the server's that isn't here goes.
@@ -2676,7 +3107,7 @@ pub(crate) async fn same_draft(client: &Mailbox, kept: &KeptMessage, item: &Item
         there => there?,
     };
     // Parsing a large message takes a while.
-    tokio::task::spawn_blocking(move || {
+    crate::tasks::spawn_blocking(move || {
         let (Ok(read_mail), Ok(there_mail)) = (
             crate::mime::parse_message(&read),
             crate::mime::parse_message(&there),
@@ -2797,16 +3228,30 @@ async fn sync_counts(
     config: &AccountConfig,
     client: &Mailbox,
     folders: &[SyncedFolder],
+    counted: &mut HashSet<i64>,
 ) -> Result<()> {
     let mut counts = Vec::new();
+    let mut done = Vec::new();
+    let mut failed = None;
     match client {
         Mailbox::Graph(graph) => {
-            for folder in folders {
-                match graph.unread_count(&folder.ews_id).await {
+            let ids = folders.iter().map(|folder| folder.ews_id.as_str());
+            let answers = graph.unread_counts(&ids.collect::<Vec<_>>()).await?;
+            for (folder, answer) in folders.iter().zip(answers) {
+                match answer {
                     Ok(unread) => counts.push((folder.id, unread)),
                     Err(CoreError::NotFound(_)) => {}
-                    Err(error) => return Err(error),
+                    // The wait it asks for matters more than what else failed.
+                    Err(error @ CoreError::RateLimited { .. }) => {
+                        failed = Some(error);
+                        continue;
+                    }
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        continue;
+                    }
                 }
+                done.push(folder.id);
             }
         }
         Mailbox::Ews(client) => {
@@ -2823,6 +3268,7 @@ async fn sync_counts(
                     }
                 }
             }
+            done.extend(folders.iter().map(|folder| folder.id));
         }
     }
     let account_id = config.id;
@@ -2842,7 +3288,8 @@ async fn sync_counts(
         ctx.bus
             .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
     }
-    Ok(())
+    counted.extend(done);
+    failed.map_or(Ok(()), Err)
 }
 
 /// Removes the files of mail that went, and tells the app of the threads
@@ -2853,66 +3300,6 @@ pub(crate) async fn publish(ctx: &SyncCtx, thread_ids: Vec<i64>, paths: Vec<Stri
     }
     if !thread_ids.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-    }
-}
-
-/// Downloads the next body that waits to come ahead of time (#253), when
-/// the account's settings want bodies and the connection isn't metered.
-/// Returns whether more may wait.
-async fn download_ahead(ctx: &SyncCtx, config: &AccountConfig, client: &Mailbox) -> Result<bool> {
-    if config.settings.download == DownloadPolicy::Headers || ctx.metered.downloads_wait() {
-        return Ok(false);
-    }
-    let account_id = config.id;
-    let since = config.settings.mail_history.cutoff_ms_at(now_ms());
-    let unsynced = config.settings.unsynced_folders.clone();
-    // Graph's $value is a complete MIME message. Leave messages with
-    // attachments on the server unless the user chose to download both.
-    let include_attachments = config.mail_protocol != MailProtocol::Graph
-        || config.settings.download == DownloadPolicy::Everything;
-    let queued = ctx
-        .db
-        .read(move |conn| {
-            let left_out = repo::folders::left_out(conn, account_id, &unsynced)?
-                .into_iter()
-                .map(|folder| folder.id)
-                .collect::<Vec<_>>();
-            repo::ews::body_download_queue(
-                conn,
-                account_id,
-                since,
-                LARGEST_AHEAD,
-                1,
-                &left_out,
-                include_attachments,
-            )
-        })
-        .await?;
-    let Some(next) = queued.into_iter().next() else {
-        return Ok(false);
-    };
-    // Graph does not include MIME size in message deltas.
-    let budget = if next.size <= 0 {
-        LARGEST_AHEAD
-    } else {
-        next.size
-    };
-    let _memory = reserve_background_body_bytes(budget as u64).await;
-    match fetch_body(ctx, config, client, next.message_id, BodyFetch::Background).await {
-        Ok(thread_ids) => {
-            if !thread_ids.is_empty() {
-                ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
-            }
-            Ok(true)
-        }
-        // Something about this message: it waits as a body that failed does,
-        // and comes when it's opened.
-        Err(error) if about_the_message(&error) => {
-            tracing::warn!(account_id, message_id = next.message_id, %error, "Exchange: a body didn't download");
-            record_content_failure_details(ctx, vec![(next.message_id, error.to_string())]).await?;
-            Ok(true)
-        }
-        Err(error) => Err(error),
     }
 }
 
@@ -2980,6 +3367,18 @@ pub(crate) async fn download(client: &Mailbox, ews_id: &str, size: Option<i64>) 
     Ok(raw)
 }
 
+/// A message that was downloaded and parsed, and isn't stored yet.
+struct FetchedBody {
+    message_id: i64,
+    ews_id: String,
+    /// Its size, when the server hadn't said it.
+    size: Option<i64>,
+    bytes: usize,
+    path: std::path::PathBuf,
+    parsed: ParsedBody,
+    calendar_events: Vec<String>,
+}
+
 /// Fetch the whole message and resume any rules waiting for it.
 async fn fetch_body(
     ctx: &SyncCtx,
@@ -2988,18 +3387,31 @@ async fn fetch_body(
     message_id: i64,
     fetch: BodyFetch,
 ) -> Result<Vec<i64>> {
+    match download_body(ctx, config, client, message_id, fetch, LARGEST_AHEAD).await? {
+        Some(body) => store_fetched(ctx, config, vec![body]).await,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Fetch the whole message, unless it's here already. Ahead of time it comes
+/// up to a size of `most`.
+async fn download_body(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Mailbox,
+    message_id: i64,
+    fetch: BodyFetch,
+    most: i64,
+) -> Result<Option<FetchedBody>> {
     let account_id = config.id;
     let message = remote(ctx, account_id, message_id).await?;
     if message.cached && !matches!(fetch, BodyFetch::Refresh) {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let raw = match (client, fetch) {
         (Mailbox::Graph(graph), BodyFetch::Background) => {
-            match graph
-                .mime_ahead(&message.ews_id, LARGEST_AHEAD as usize)
-                .await
-            {
-                Err(CoreError::ResponseTooLarge { .. }) => {
+            match graph.mime_ahead(&message.ews_id, most as usize).await {
+                Err(CoreError::ResponseTooLarge { .. }) if most == LARGEST_AHEAD => {
                     // Remember a lower bound to avoid repeatedly fetching the
                     // same prefix. Opening the message records its exact size.
                     ctx.db.write(move |conn| {
@@ -3009,7 +3421,7 @@ async fn fetch_body(
                         )?;
                         Ok(())
                     }).await?;
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
                 result => result?,
             }
@@ -3018,7 +3430,7 @@ async fn fetch_body(
     };
     let graph_size = matches!(client, Mailbox::Graph(_)).then_some(raw.len() as i64);
     // Parsing a large message takes a while.
-    let (parsed, raw) = tokio::task::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
+    let (parsed, raw) = crate::tasks::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))?;
     let calendar_events = ingest::calendar_parts(&parsed);
@@ -3030,65 +3442,99 @@ async fn fetch_body(
         "Exchange message cache",
     )
     .await?;
-    drop(raw);
-    let path_string = path.to_string_lossy().into_owned();
-    let ews_id = message.ews_id;
-    let stored = ctx
+    Ok(Some(FetchedBody {
+        message_id,
+        ews_id: message.ews_id,
+        size: graph_size,
+        bytes: raw.len(),
+        path,
+        parsed,
+        calendar_events,
+    }))
+}
+
+/// Store downloaded messages in one transaction, and resume the rules that
+/// waited for them. Returns the conversations that changed.
+async fn store_fetched(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    bodies: Vec<FetchedBody>,
+) -> Result<Vec<i64>> {
+    if bodies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let account_id = config.id;
+    let (thread_ids, fresh, stored, gone) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            // The message may have gone, or come again, while it downloaded.
-            let current = tx
-                .query_row(
-                    "SELECT thread_id FROM messages WHERE id = ?1 AND ews_id = ?2",
-                    params![message_id, ews_id],
-                    |row| row.get::<_, Option<i64>>(0),
-                )
-                .optional()?;
-            let Some(thread_id) = current else {
-                return Ok(None);
-            };
-            if let Some(size) = graph_size {
-                tx.execute(
-                    "UPDATE messages SET size = ?2 WHERE id = ?1",
-                    params![message_id, size],
-                )?;
-            }
-            let mut thread_ids = ingest::store_body(&tx, message_id, &path_string, &parsed)?;
-            // Rules that waited for this body go on (#238).
-            let fresh = crate::rules::resume(&tx, message_id)?
-                .filter(|resumed| resumed.announced)
-                .map(|resumed| resumed.thread_id);
-            if let Some(thread_id) = thread_id {
-                repo::threads::recompute(&tx, thread_id)?;
-                if !thread_ids.contains(&thread_id) {
-                    thread_ids.push(thread_id);
+            let mut changed = std::collections::BTreeSet::new();
+            let mut recompute = std::collections::BTreeSet::new();
+            let (mut fresh, mut stored, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+            for body in bodies {
+                let message_id = body.message_id;
+                // The message may have gone, or come again, while it
+                // downloaded.
+                let current = tx
+                    .query_row(
+                        "SELECT thread_id FROM messages WHERE id = ?1 AND ews_id = ?2",
+                        params![message_id, body.ews_id],
+                        |row| row.get::<_, Option<i64>>(0),
+                    )
+                    .optional()?;
+                let Some(thread_id) = current else {
+                    gone.push(body.path);
+                    continue;
+                };
+                if let Some(size) = body.size {
+                    tx.execute(
+                        "UPDATE messages SET size = ?2 WHERE id = ?1",
+                        params![message_id, size],
+                    )?;
                 }
+                let path = body.path.to_string_lossy();
+                changed.extend(ingest::store_body_unindexed(
+                    &tx,
+                    message_id,
+                    &path,
+                    &body.parsed,
+                )?);
+                // Rules that waited for this body go on (#238).
+                if let Some(resumed) = crate::rules::resume(&tx, message_id)?
+                    && resumed.announced
+                {
+                    fresh.push(resumed.thread_id);
+                }
+                recompute.extend(thread_id);
+                stored.push((message_id, body.calendar_events));
             }
+            for thread_id in &recompute {
+                repo::threads::recompute(&tx, *thread_id)?;
+            }
+            repo::search::index_messages(
+                &tx,
+                stored.iter().map(|(message_id, _)| *message_id).collect(),
+            )?;
+            changed.extend(recompute);
             tx.commit()?;
-            Ok(Some((thread_ids, fresh)))
+            let changed: Vec<i64> = changed.into_iter().collect();
+            Ok((changed, fresh, stored, gone))
         })
         .await?;
-    let Some((thread_ids, fresh)) = stored else {
+    for path in gone {
         let _ = tokio::fs::remove_file(path).await;
-        return Ok(Vec::new());
-    };
-    if let Some(thread_id) = fresh {
+    }
+    if !fresh.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,
-            thread_ids: vec![thread_id],
+            thread_ids: fresh,
         });
     }
-    // The message shows without its invitation's card if this fails.
-    if let Err(error) = ingest::store_calendar_events(
-        ctx,
-        account_id,
-        vec![(message_id, calendar_events)],
-        ingest::Arrival::Received,
-    )
-    .await
+    // The messages show without their invitations' cards if this fails.
+    if let Err(error) =
+        ingest::store_calendar_events(ctx, account_id, stored, ingest::Arrival::Received).await
     {
-        tracing::warn!(account_id, message_id, %error, "could not record an Exchange message's invitations");
+        tracing::warn!(account_id, %error, "could not record the invitations of Exchange messages");
     }
     Ok(thread_ids)
 }
@@ -3188,7 +3634,7 @@ async fn open_mail(
                     }
                     error.to_string()
                 });
-                let _ = complete.send(result);
+                let _ = complete.send(result.map(Into::into));
             }
             PriorityFetchCmd::Search {
                 tree,

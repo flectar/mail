@@ -73,6 +73,9 @@ fn main() {
         rename_noreplace: { any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios") },
         // The system has timers for a time of day (see wall_clock).
         clock_timers: { all(target_os = "linux", not(target_env = "ohos")) },
+        // The kernel takes a hint to start writing a file to the disk (see
+        // file_io).
+        write_back_hint: { all(target_os = "linux", not(target_env = "ohos")) },
         // Secrets are kept in the freedesktop Secret Service.
         // OpenHarmony reports target_os = "linux" but has no Secret Service.
         secret_service: { all(desktop, any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")) },

@@ -35,6 +35,10 @@ impl FontInfo {
             SourceKind::Path(path) => {
                 let file = std::fs::File::open(&**path).ok()?;
                 let mapped = unsafe { memmap2::Mmap::map(&file).ok()? };
+                // This looks at a few tables, a page or two of each. The system would read more
+                // around them, up to 4 MiB each on Linux with Btrfs.
+                #[cfg(unix)]
+                let _ = mapped.advise(memmap2::Advice::Random);
                 let font = FontRef::from_index(&mapped, index).ok()?;
                 Self::from_font_ref(&font, source.clone(), index)
             }

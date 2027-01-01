@@ -411,6 +411,7 @@ impl<T: 'static> EventLoop<T> {
                         let event = event::Event::WindowEvent {
                             window_id,
                             event: event::WindowEvent::Touch(event::Touch {
+                                time: None,
                                 device_id,
                                 phase,
                                 location,

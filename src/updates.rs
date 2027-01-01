@@ -3,6 +3,7 @@
 //! themselves, so only builds made for direct download ask (see
 //! [`offered`]).
 
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -134,7 +135,7 @@ pub(crate) fn start(
         chosen => updates.set_enabled(chosen == 2),
     }
     if UPDATES.set(Arc::clone(&updates)).is_ok() {
-        runtime.spawn(updates.run());
+        runtime.spawn_task(updates.run());
     }
 }
 

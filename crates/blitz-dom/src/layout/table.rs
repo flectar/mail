@@ -170,6 +170,13 @@ impl Clone for CellLayoutStyle {
 }
 
 impl TableCell {
+    fn has_percent_padding(&self) -> bool {
+        let padding = self.style.padding;
+        [padding.top, padding.right, padding.bottom, padding.left]
+            .iter()
+            .any(|side| side.into_raw().tag() != taffy::CompactLength::LENGTH_TAG)
+    }
+
     /// The cell's layout style for its current primary style. Only the cell's
     /// own layout sees it; painting and style sharing keep the primary style.
     ///
@@ -640,7 +647,7 @@ pub(crate) fn build_table_context(
         row: row_count,
         mut cells,
         cell_borders,
-        rows,
+        mut rows,
         row_borders,
         groups,
         columns: mut column_count,
@@ -944,12 +951,7 @@ pub(crate) fn build_table_context(
     for cell in &cells {
         doc.nodes[cell.node_id].clear_layout_cache();
     }
-    let has_percent_padding = cells.iter().any(|cell| {
-        let padding = cell.style.padding;
-        [padding.top, padding.right, padding.bottom, padding.left]
-            .iter()
-            .any(|side| side.into_raw().tag() != taffy::CompactLength::LENGTH_TAG)
-    });
+    let has_percent_padding = cells.iter().any(TableCell::has_percent_padding);
     let layout_children = cells
         .iter()
         .map(|cell| cell.node_id)
@@ -958,6 +960,12 @@ pub(crate) fn build_table_context(
         .collect();
     let root_node = &mut doc.nodes[table_root_node_id];
     root_node.children = children;
+
+    // A list starts with room for four, and email is made of tables with one
+    // large cell each.
+    cells.shrink_to_fit();
+    rows.shrink_to_fit();
+    columns.shrink_to_fit();
 
     (
         TableContext {
@@ -2332,7 +2340,10 @@ impl TableTreeWrapper<'_, '_> {
     /// Resolves the cells' percentage padding against the table's content
     /// box, as Blink does: its border-box `width` less its border and padding,
     /// though not its border spacing, which the grid's padding also holds.
-    fn set_cell_padding_basis(&self, width: Option<f32>) {
+    ///
+    /// The keys of a cell's cached sizes don't hold the basis, so the sizes
+    /// found with another one go.
+    fn set_cell_padding_basis(&mut self, width: Option<f32>) {
         let basis = width.map(|width| {
             let padding = self
                 .ctx
@@ -2347,7 +2358,14 @@ impl TableTreeWrapper<'_, '_> {
             let spacing = 2.0 * self.ctx.column_gap;
             (width - padding.left - padding.right - border.left - border.right + spacing).max(0.0)
         });
-        *self.ctx.cell_padding_basis.borrow_mut() = basis;
+        let previous = std::mem::replace(&mut *self.ctx.cell_padding_basis.borrow_mut(), basis);
+        if self.ctx.has_percent_padding && previous != basis {
+            for cell in &self.ctx.cells {
+                if cell.has_percent_padding() {
+                    self.doc.nodes[cell.node_id].clear_layout_cache();
+                }
+            }
+        }
     }
 
     /// Decides how far authored cell widths are minimums in a layout of the
@@ -2360,7 +2378,11 @@ impl TableTreeWrapper<'_, '_> {
     /// from its min-content width toward its max-content width by the same
     /// fraction of the way, and past it in proportion to its max-content
     /// width, rather than by equal amounts as grid tracks do.
+    ///
+    /// Percentages in the cells' padding count as zero in these widths, as in
+    /// browsers, so the basis of the table's last layout goes first.
     pub(crate) fn fold_authored_widths(&mut self, table_width: Option<f32>) {
+        self.set_cell_padding_basis(None);
         let ctx = Arc::clone(&self.ctx);
         let lengths = &ctx.column_lengths;
         let mut fold = AuthoredFold::default();

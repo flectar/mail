@@ -518,6 +518,9 @@ impl ElementCx<'_, '_> {
         let ImageData::Raster(image_data) = &bg_image.image else {
             return;
         };
+        if image_data.is_only_size() {
+            return;
+        }
 
         let image_rendering = self.style.clone_image_rendering();
         let quality = to_image_quality(image_rendering);

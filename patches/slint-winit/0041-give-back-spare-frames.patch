@@ -1,0 +1,71 @@
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index afb94b35b..1024dd297 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -107,6 +107,11 @@ mod renderer {
+ 
+         fn suspend(&self) -> Result<(), PlatformError>;
+ 
++        // See `WinitWindowAccessor::release_spare_frames`.
++        fn release_spare_frames(&self) -> bool {
++            false
++        }
++
+         // The window's transparency changed after the window was created. Renderers that pick
+         // their surface's alpha mode up front have to reconfigure it to match.
+         #[cfg(target_os = "macos")]
+@@ -1291,6 +1296,15 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
+         event: &WindowEvent,
+     ) -> Result<(), PlatformError>;
+ 
++    /// Gives back the memory that the renderers of all windows only need for their next frames.
++    /// What the windows show stays. Call it when nothing was drawn for a while.
++    ///
++    /// Returns true if the next frame takes such memory again, so that another call after it is
++    /// worthwhile. The software renderer on Wayland has a second buffer to give back.
++    ///
++    /// Returns false if this window [isn't backed by winit](Self::has_winit_window).
++    fn release_spare_frames(&self) -> bool;
++
+     /// Returns true if this window's renderer presents its frames with their alpha, so that
+     /// what is behind the window shows through the pixels that aren't opaque. A window whose
+     /// ground is a material the system draws behind it, such as Mica, needs that. The software
+@@ -1382,6 +1396,21 @@ impl WinitWindowAccessor for i_slint_core::api::Window {
+         }
+     }
+ 
++    fn release_spare_frames(&self) -> bool {
++        let adapter = i_slint_core::window::WindowInner::from_pub(self).window_adapter();
++        let Some(adapter) = adapter
++            .internal(i_slint_core::InternalToken)
++            .and_then(|wa| (wa as &dyn core::any::Any).downcast_ref::<WinitWindowAdapter>())
++        else {
++            return false;
++        };
++        let windows = adapter.shared_backend_data.active_windows.borrow().clone();
++        windows
++            .values()
++            .filter_map(Weak::upgrade)
++            .fold(false, |again, window| window.renderer().release_spare_frames() || again)
++    }
++
+     #[cfg(all(
+         any(target_os = "windows", target_os = "macos"),
+         feature = "renderer-software-transparency"
+diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
+index dfb92489e..6faf1915c 100644
+--- a/crates/i-slint-backend-winit/renderer/sw.rs
++++ b/crates/i-slint-backend-winit/renderer/sw.rs
+@@ -451,6 +451,12 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+         Ok(winit_window)
+     }
+ 
++    fn release_spare_frames(&self) -> bool {
++        self.surface
++            .try_borrow_mut()
++            .is_ok_and(|mut surface| surface.as_mut().is_some_and(|s| s.release_spare_memory()))
++    }
++
+     fn suspend(&self) -> Result<(), PlatformError> {
+         #[cfg(target_os = "windows")]
+         drop(self.swap_chain.borrow_mut().take());

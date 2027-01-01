@@ -33,6 +33,8 @@ use super::{
 use super::source::SourcePathMap;
 
 pub(crate) use system::SystemFonts;
+#[cfg(all(feature = "system", target_vendor = "apple"))]
+pub(crate) use system::{NotReadYet, read_names};
 
 // Dummy system font backend for targets like wasm32-unknown-unknown
 #[cfg(any(

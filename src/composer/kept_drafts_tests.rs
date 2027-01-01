@@ -30,7 +30,7 @@ pub(super) fn setup_that_downloads() -> (Setup, CoreMailSource, std::sync::mpsc:
     (setup, core, events)
 }
 
-fn with_core(setup: Setup) -> (Setup, CoreMailSource) {
+pub(super) fn with_core(setup: Setup) -> (Setup, CoreMailSource) {
     let data = setup._dir.path().join("data");
     let core = setup
         ._runtime
@@ -113,8 +113,9 @@ fn a_translated_message_is_quoted_as_it_was_written() {
     let reader = app.global::<EmailReader>();
     reader.set_message_id(50);
     let translation = "Lleva el plano";
+    app.global::<ReaderUi>().set_has_plain_text(true);
     app.global::<ReaderUi>()
-        .set_selected_plain_text(translation.into());
+        .on_plain_text(move |_| translation.into());
     let shown = flectar_mail_core::translate::MessageTranslation {
         html: Some(format!("<p>{translation}</p>")),
         target: "es".into(),
@@ -309,10 +310,10 @@ fn scheduling_a_draft_that_went_out_elsewhere_asks_first() {
             Ok(())
         }))
         .unwrap();
-    let row = crate::mail::MailMessage {
+    let row = crate::mail::MailMessage::from(crate::mail::MailContent {
         message_id: Some(draft_id),
         ..Default::default()
-    };
+    });
     let later = chrono::Local::now().timestamp_millis() + 7_200_000;
     let moved = setup._runtime.block_on(core.reschedule_row(&row, later));
     let words = moved.unwrap_err().not_queued(|error| panic!("{error}"));
@@ -1802,12 +1803,14 @@ fn a_draft_opens_once_its_text_came_from_the_server() {
                    '[{\"email\":\"ben@example.test\"}]', 4, 1, 1, 1),
                   (62, 1, 60, 65, 'More plans', 'me@example.test', '[]', 5, 1, 1, 1);",
     );
-    let row = |id| MailMessage {
-        message_id: Some(id),
-        thread_id: Some(60),
-        account_id: 1,
-        label: "DRAFT".into(),
-        ..Default::default()
+    let row = |id| {
+        MailMessage::from(MailContent {
+            message_id: Some(id),
+            thread_id: Some(60),
+            account_id: 1,
+            label: "DRAFT".into(),
+            ..Default::default()
+        })
     };
     let composers = &setup.composers;
     let told = || {
@@ -1885,13 +1888,13 @@ pub(super) fn a_sent_message(setup: &Setup, core: &CoreMailSource) {
 /// Shows that message, also after a saved draft had the list read again.
 fn show_the_sent_message(setup: &Setup) {
     let mut state = setup.composers.state.borrow_mut();
-    state.messages = vec![crate::mail::MailMessage {
+    state.messages = vec![crate::mail::MailMessage::from(crate::mail::MailContent {
         id: 50,
         thread_id: Some(50),
         message_id: Some(50),
         account_id: 1,
         ..Default::default()
-    }];
+    })];
     state.selected_id = Some(50);
 }
 
@@ -2222,7 +2225,7 @@ fn continue_editing_takes_a_draft_out_of_trash() {
     );
     {
         let mut state = setup.composers.state.borrow_mut();
-        let row = crate::mail::MailMessage {
+        let row = crate::mail::MailMessage::from(crate::mail::MailContent {
             id: 60,
             thread_id: Some(60),
             account_id: 1,
@@ -2230,11 +2233,13 @@ fn continue_editing_takes_a_draft_out_of_trash() {
             label: "MAIL".into(),
             rights: flectar_mail_core::models::RowRights::ALL,
             ..Default::default()
-        };
-        let shown = |id, label: &str| crate::mail::MailMessage {
-            id,
-            label: label.into(),
-            ..row.clone()
+        });
+        let shown = |id, label: &str| {
+            crate::mail::MailMessage::from(crate::mail::MailContent {
+                id,
+                label: label.into(),
+                ..(*row).clone()
+            })
         };
         state.conversation_messages = vec![shown(62, "MAIL"), shown(61, "DRAFT")];
         state.conversation_owner_id = Some(60);

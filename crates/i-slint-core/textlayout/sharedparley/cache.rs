@@ -11,8 +11,9 @@
 //! with the one shaping function every path must share.
 
 use super::layout::RetainedLineBreaking;
-use super::shaping::TextParagraph;
+use super::shaping::{ShapingInputs, TextParagraph};
 use super::*;
+use alloc::boxed::Box;
 
 /// Shaped paragraphs together with the wrap mode and line-height factor they were shaped with.
 ///
@@ -25,8 +26,11 @@ use super::*;
 /// input baked into the shaping, but it applies to every entry at once and so is handled by the
 /// cache as a whole.
 struct CachedParagraphs {
-    wrap: TextWrap,
-    line_height_factor: Option<f32>,
+    /// What the paragraphs were shaped from. A property that is set to an equal value, as when a
+    /// row of a list is replaced, still marks the entry as changed; with equal inputs the
+    /// paragraphs and their line breaking stay. `None` once they are evicted. Boxed, because the
+    /// table of a component with one text has room for several entries.
+    inputs: Option<Box<ShapingInputs>>,
     /// What [`super::layout::layout`] derived when it last broke these paragraphs, so an
     /// unchanged-input call can skip the breaking. `None` after a reshape (fresh entries
     /// start without one) and while checked out through the guard.
@@ -98,6 +102,10 @@ impl TextLayoutCache {
         self.inner.component_destroyed(component);
         self.content_widths.component_destroyed(component);
     }
+    /// Drops the layout of `item_rc`.
+    pub(crate) fn release(&self, item_rc: &crate::item_tree::ItemRc) {
+        self.inner.release(item_rc);
+    }
     pub fn clear_all(&self) {
         self.inner.clear_all();
         self.content_widths.clear_all();
@@ -136,6 +144,7 @@ impl TextLayoutCache {
             let keep = generation.wrapping_sub(entry.last_used) <= 1;
             kept += keep as usize;
             if !keep {
+                entry.inputs = None;
                 entry.paragraphs = None;
                 entry.line_breaking = None;
             }
@@ -223,8 +232,9 @@ impl Drop for CachedParagraphsGuard<'_> {
 /// line-height factor serves, since the line height can't change the width.
 /// Without a cache or item it just shapes, so the caller doesn't need to special-case that.
 ///
-/// `shape` runs inside the entry's dependency tracker, so everything it reads (the text and the
-/// font request, at least) invalidates the entry when it changes.
+/// `read_inputs` runs inside the entry's dependency tracker, so everything it reads (the text and
+/// the font request, at least) has the entry looked at again when it changes. `shape` runs only if
+/// the inputs aren't equal to those the entry's paragraphs were shaped from.
 pub(super) fn cached_paragraphs<'a>(
     cache: Option<&'a TextLayoutCache>,
     item_rc: Option<&crate::item_tree::ItemRc>,
@@ -232,11 +242,12 @@ pub(super) fn cached_paragraphs<'a>(
     line_height_factor: Option<f32>,
     width_only: bool,
     window: &crate::api::Window,
-    shape: &dyn Fn() -> Vec<TextParagraph>,
+    read_inputs: &dyn Fn() -> ShapingInputs,
+    shape: &dyn Fn(&ShapingInputs) -> Vec<TextParagraph>,
 ) -> CachedParagraphsGuard<'a> {
     let Some((cache, item_rc)) = cache.zip(item_rc) else {
         return CachedParagraphsGuard {
-            paragraphs: Some(shape()),
+            paragraphs: Some(shape(&read_inputs())),
             line_breaking: None,
             container: None,
         };
@@ -251,24 +262,38 @@ pub(super) fn cached_paragraphs<'a>(
 
     // Shaped geometry must never be mixed across wrap modes or line-height factors, and the
     // entry only holds one of each at a time, so a mismatching one is reshaped.
-    let mut entry = cache.inner.get_or_update_cache_entry_ref_unless(
+    let mut entry = cache.inner.get_or_renew_cache_entry_ref(
         item_rc,
-        || {
-            #[cfg(feature = "testing")]
-            cache.cache_miss_count.set(cache.cache_miss_count.get() + 1);
-            cache.entry_count_estimate.set(cache.entry_count_estimate.get() + 1);
-            CachedParagraphs {
-                wrap,
-                line_height_factor,
-                paragraphs: Some(shape()),
-                line_breaking: None,
-                last_used: 0, // stamped right below, for both a hit and this miss
-            }
-        },
         |entry| {
-            entry.wrap != wrap
-                || (!width_only && entry.line_height_factor != line_height_factor)
-                || entry.paragraphs.is_none()
+            entry.paragraphs.is_none()
+                || entry.inputs.as_ref().is_none_or(|inputs| {
+                    inputs.builder.text_wrap != wrap
+                        || (!width_only && inputs.builder.line_height_factor != line_height_factor)
+                })
+        },
+        |entry| (entry.inputs.take(), entry.paragraphs.take(), entry.line_breaking.take()),
+        |old| {
+            let inputs = read_inputs();
+            let (inputs, paragraphs, line_breaking) = match old {
+                Some((Some(mut before), Some(paragraphs), line_breaking)) if *before == inputs => {
+                    // The new ones share the text with its property, the old ones no longer do.
+                    *before = inputs;
+                    (before, paragraphs, line_breaking)
+                }
+                _ => {
+                    #[cfg(feature = "testing")]
+                    cache.cache_miss_count.set(cache.cache_miss_count.get() + 1);
+                    cache.entry_count_estimate.set(cache.entry_count_estimate.get() + 1);
+                    let paragraphs = shape(&inputs);
+                    (Box::new(inputs), paragraphs, None)
+                }
+            };
+            CachedParagraphs {
+                inputs: Some(inputs),
+                paragraphs: Some(paragraphs),
+                line_breaking,
+                last_used: 0, // stamped right below, whether it was there before or not
+            }
         },
     );
     entry.last_used = cache.generation.get();

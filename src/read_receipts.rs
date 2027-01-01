@@ -7,6 +7,7 @@
 use super::*;
 use crate::mail::{MailMessage, ReceiptAsk};
 use flectar_mail_core::models::{Disposition, ReadReceiptPolicy, ReceiptAnswer};
+use flectar_mail_core::tasks::SpawnTask as _;
 
 type Answer = Rc<dyn Fn(i64, ReceiptAnswer)>;
 
@@ -52,7 +53,7 @@ pub(super) fn install(
                 return;
             };
             let app = app.clone();
-            runtime.spawn(async move {
+            runtime.spawn_task(async move {
                 if let Err(error) = core.answer_read_receipt(message_id, answer).await {
                     let _ = app.upgrade_in_event_loop(move |app| {
                         crate::undo::tell(
@@ -115,7 +116,7 @@ pub(super) fn project(reader: &ReaderRef, email: &MailMessage) {
     // The policy is the user's, in the main window's Settings.
     let policy = ReadReceiptPolicy::parse(&reader.app().global::<ReadReceipts>().get_policy())
         .unwrap_or_default();
-    let ask = email.receipt.as_ref().filter(|ask| {
+    let ask = email.receipt.as_deref().filter(|ask| {
         policy != ReadReceiptPolicy::Never
             && !ANSWERED.with_borrow(|answered| answered.contains(&ask.message_id))
     });

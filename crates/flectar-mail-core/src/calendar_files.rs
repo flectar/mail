@@ -97,7 +97,7 @@ async fn read(file: Vec<u8>) -> Result<Option<CalendarFile>> {
     if file.len() > MAX_FILE_BYTES {
         return Ok(None);
     }
-    tokio::task::spawn_blocking(move || collection::read_within(&file, 2 * MAX_FILE_BYTES))
+    crate::tasks::spawn_blocking(move || collection::read_within(&file, 2 * MAX_FILE_BYTES))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))
 }

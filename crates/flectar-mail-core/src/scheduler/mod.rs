@@ -168,7 +168,7 @@ pub fn spawn(
 ) -> tokio::task::JoinHandle<()> {
     let mut mail = db.writes();
     let mut calendar = calendar_db.writes();
-    tokio::spawn(async move {
+    crate::tasks::spawn(async move {
         // The window reads its first list before it hears of changes. What
         // ends in between would neither show there nor be announced.
         tokio::time::sleep(AFTER_CHANGE).await;

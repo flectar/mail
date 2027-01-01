@@ -78,7 +78,9 @@ async fn graph_fixture_in(
             .unwrap(),
         folders: None,
         rounds: HashMap::new(),
+        alone: false,
         waited: None,
+        values: Values::default(),
     };
     let events = ctx.bus.subscribe();
     Fixture {
@@ -526,7 +528,7 @@ async fn localized_inbox_resumes_a_page_and_a_move_preserves_cached_mime() {
     assert!(!requests[9].path.contains("filter"));
     assert_eq!(requests[14].path, "/v1.0/me/messages/stable/$value");
     assert_eq!(
-        requests[16].path,
+        requests[15].path,
         INBOX.strip_prefix("https://graph.microsoft.com").unwrap()
     );
     assert!(
@@ -547,6 +549,8 @@ async fn expired_mail_and_folder_cursors_relist_without_losing_queued_changes() 
         tree(),
         delta(INBOX, vec![message("inbox")]),
         count(1),
+        // The Inbox comes before the folders, and once more after them.
+        gone(),
         gone(),
         tree(),
         gone(),
@@ -585,14 +589,14 @@ async fn graph_prefetch_respects_attachment_policy_and_records_mime_size() {
     f.pass().await;
     f.config.settings.download = DownloadPolicy::Messages;
     assert!(
-        !download_ahead(&f.ctx, &f.config, &f.session.client)
+        !one_ahead(&f.ctx, &f.config, &f.session.client)
             .await
             .unwrap()
     );
     assert_eq!(f.body("stable").await.0, "none");
     f.config.settings.download = DownloadPolicy::Everything;
     assert!(
-        download_ahead(&f.ctx, &f.config, &f.session.client)
+        one_ahead(&f.ctx, &f.config, &f.session.client)
             .await
             .unwrap()
     );
@@ -677,7 +681,7 @@ async fn issue_1701_a_rule_gets_a_large_graph_message_on_a_slow_line() {
     );
 
     f.config.settings.download = DownloadPolicy::Messages;
-    let ahead = download_ahead(&f.ctx, &f.config, &f.session.client).await;
+    let ahead = one_ahead(&f.ctx, &f.config, &f.session.client).await;
     assert!(matches!(ahead, Err(CoreError::Offline)), "{ahead:?}");
     assert_eq!(f.body("second").await.0, "none");
 }

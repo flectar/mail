@@ -6,8 +6,10 @@
 //! that fold the same way.
 
 use super::*;
+use flectar_mail_core::tasks::SpawnTask as _;
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -247,7 +249,7 @@ impl Store {
         if blocking {
             write();
         } else {
-            self.runtime.spawn_blocking(write);
+            self.runtime.spawn_blocking_task(write);
         }
     }
 }
@@ -266,7 +268,7 @@ fn write_file(path: &Path, saved: &Saved) -> Result<(), Box<dyn std::error::Erro
         .ok_or("sidebar state has no parent directory")?;
     std::fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut file, saved)?;
+    file.write_all(&serde_json::to_vec(saved)?)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
@@ -384,7 +386,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.join("warm.json")),
         );
         install(dir, runtime.handle());
         restore(&mut state);

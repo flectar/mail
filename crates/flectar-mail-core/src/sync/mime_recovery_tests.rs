@@ -10,6 +10,8 @@ const TEXT_PLAN: &str = "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7
 
 #[derive(Clone, Copy)]
 enum Behavior {
+    /// Every message has a text it sends.
+    Plain,
     Broken,
     Denied,
     Reauth,
@@ -27,6 +29,26 @@ enum Behavior {
     /// asks for UID 2 with a NO, after sending the other messages, as
     /// Dovecot can for one it can't read. Its header comes.
     Refused,
+    /// Every message shows four pictures. The first is answered at once, and
+    /// the others once all three were asked for. With `lost`, the first
+    /// connection after the fixture's closes after the second.
+    Pictures {
+        lost: bool,
+    },
+}
+
+/// The BODYSTRUCTURE of a message for [`Behavior::Pictures`].
+fn pictures_plan() -> String {
+    let pictures: String = (0..4)
+        .map(|n| {
+            format!(
+                "(\"IMAGE\" \"PNG\" (\"NAME\" \"{n}.png\") \"<p{n}@test.dev>\" NIL \"BASE64\" 8)"
+            )
+        })
+        .collect();
+    format!(
+        "((\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 6 1){pictures} \"RELATED\" (\"BOUNDARY\" \"b\") NIL NIL)"
+    )
 }
 
 /// The quoted-printable HTML a message of one part is. A header read from
@@ -145,6 +167,9 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
             let (tcp, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(acceptor.accept(tcp).await.unwrap());
             stream.write_all(b"* OK fixture ready\r\n").await.unwrap();
+            let mut held = Vec::new();
+            let mut ends = Vec::new();
+            let mut pictures = 0;
             loop {
                 let mut line = String::new();
                 if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
@@ -189,6 +214,32 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                 .write_all(format!("{tag} NO [NOPERM] denied\r\n").as_bytes())
                                 .await
                                 .unwrap();
+                            continue;
+                        }
+                        let picture = (2..=5u8).find(|n| line.contains(&format!("BODY.PEEK[{n}]")));
+                        if let (Behavior::Pictures { lost }, Some(n)) = (behavior, picture) {
+                            use base64::Engine;
+                            let mime = "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+                            let body = base64::engine::general_purpose::STANDARD.encode([n; 3000]);
+                            let uid = requested[0];
+                            pictures += 1;
+                            held.push(format!("* {uid} FETCH (UID {uid} BODY[{n}.MIME] {{{}}}\r\n{mime} BODY[{n}] {{{}}}\r\n{body})\r\n", mime.len(), body.len()));
+                            ends.push(format!("{tag} OK complete\r\n"));
+                            if connection > 1 || pictures == 1 || held.len() == 3 {
+                                let closes = lost && connection == 1 && pictures > 1;
+                                if closes {
+                                    held.truncate(1);
+                                    ends.truncate(1);
+                                }
+                                // Like Dovecot, which completes what it's asked
+                                // in one packet after all of its content.
+                                for answer in held.drain(..).chain(ends.drain(..)) {
+                                    stream.write_all(answer.as_bytes()).await.unwrap();
+                                }
+                                if closes {
+                                    break;
+                                }
+                            }
                             continue;
                         }
                         for uid in requested {
@@ -237,7 +288,14 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
                                     ));
                                     continue;
                                 }
-                                if uid == 2 {
+                                if matches!(behavior, Behavior::Pictures { .. }) {
+                                    response.push_str(&format!(
+                                        "* {uid} FETCH (UID {uid} BODYSTRUCTURE {})\r\n",
+                                        pictures_plan()
+                                    ));
+                                    continue;
+                                }
+                                if uid == 2 && !matches!(behavior, Behavior::Plain) {
                                     response
                                         .push_str("* 2 FETCH (UID 2 BODYSTRUCTURE (BOGUS))\r\n");
                                     break;
@@ -324,7 +382,7 @@ async fn fixture_in(ctx: SyncCtx, behavior: Behavior) -> (Fixture, Option<Sessio
             )?;
             let folder_id =
                 repo::folders::upsert(conn, id, "INBOX", Some("/"), Some(roles::INBOX))?;
-            repo::folders::set_uid_state(conn, folder_id, Some(7), Some(4), None)?;
+            repo::folders::set_uid_state(conn, folder_id, Some(7), Some(4))?;
             Ok((
                 repo::accounts::get_config(conn, id)?.unwrap(),
                 repo::folders::get(conn, folder_id)?.unwrap(),
@@ -540,13 +598,15 @@ async fn background_sets_aside_a_refused_uid_and_caches_both_siblings() {
             body_worker(
                 f.ctx.clone(),
                 f.config.clone(),
+                None,
+                Traffic::Bulk,
                 queue.clone(),
                 persisted.clone(),
                 rx.clone(),
             ),
         )
     };
-    let first = drain().await.unwrap();
+    let first = drain().await.unwrap().map(drop);
     assert!(matches!(first, Err(CoreError::ImapRefused(_))), "{first:?}");
     drain().await.unwrap().unwrap();
     assert_eq!(persisted.load(std::sync::atomic::Ordering::Relaxed), 2);
@@ -602,6 +662,8 @@ async fn background_isolates_bad_uid_and_caches_both_siblings() {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
+            Traffic::Bulk,
             queue,
             persisted.clone(),
             rx,
@@ -790,6 +852,141 @@ async fn texts_download_as_the_stored_settings_say() {
     .unwrap();
     let commands = f.commands.lock().unwrap();
     assert!(commands[before..].is_empty(), "{commands:?}");
+}
+
+/// Downloads the texts of two folders, which takes two rounds, and returns the
+/// commands of each connection that did. `on_text` runs once, when the first
+/// text is asked for.
+async fn two_rounds(
+    on_text: impl FnOnce(&Arc<pacing::AccountPace>, &watch::Sender<AccountSettings>) + Send + 'static,
+) -> Vec<Vec<String>> {
+    let (f, session) = fixture(Behavior::Plain).await;
+    let mut session = session.unwrap();
+    let account_id = f.config.id;
+    let second = f
+        .ctx
+        .db
+        .write(move |conn| {
+            let id = repo::folders::upsert(conn, account_id, "Plans", Some("/"), None)?;
+            repo::folders::set_uid_state(conn, id, Some(7), Some(4))?;
+            Ok(repo::folders::get(conn, id)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let mut headers = imap::fetch_headers(&mut session, "1:3").await.unwrap();
+    // The server has the same three messages in every folder, and mail the
+    // account has already isn't stored again.
+    for header in &mut headers {
+        let own = String::from_utf8_lossy(&header.header_bytes).replace("<fixture-", "<plans-");
+        header.header_bytes = own.into_bytes();
+    }
+    store_headers(
+        &f.ctx,
+        &f.config,
+        &second,
+        headers,
+        None,
+        NewHeaders::Insert,
+    )
+    .await
+    .unwrap();
+    drop(session);
+    let mut config = f.config.clone();
+    config.settings.mail_history = MailHistory::All;
+    crate::db::testutil::store_settings(&f.ctx.db, &config).await;
+    let from = f.commands.lock().unwrap().last().unwrap().0 + 1;
+    let (settings, mut rx) = watch::channel(config.settings.clone());
+    let on_text = Mutex::new(Some(on_text));
+    let pace = f.ctx.pace.account(account_id);
+    *f.meanwhile.lock().unwrap() = Some(Box::new(move |command: &str| {
+        if (command.contains("BODY.PEEK[1]") || command.contains("BODY.PEEK[TEXT]"))
+            && let Some(on_text) = on_text.lock().unwrap().take()
+        {
+            on_text(&pace, &settings);
+        }
+    }));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        drain_missing_bodies(&f.ctx, &config, &mut rx),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let texts: (i64, i64) = f
+        .ctx
+        .db
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FILTER (WHERE body_state = 'cached'), COUNT(*) FROM messages",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(texts, (6, 6));
+    // Nothing the account downloads in the background is open any more.
+    let pace = f.ctx.pace.account(account_id);
+    let mut places = Vec::new();
+    for _ in 0..pace.bulk_allowed() {
+        places.push(
+            tokio::time::timeout(std::time::Duration::from_secs(5), pace.bulk())
+                .await
+                .unwrap(),
+        );
+    }
+    let mut connections: Vec<Vec<String>> = Vec::new();
+    for (connection, command) in f.commands.lock().unwrap().iter() {
+        let Some(at) = connection.checked_sub(from) else {
+            continue;
+        };
+        connections.resize(connections.len().max(at + 1), Vec::new());
+        connections[at].push(command.split_whitespace().nth(1).unwrap().to_owned());
+    }
+    for commands in &connections {
+        assert_eq!(commands.last().unwrap(), "LOGOUT", "{connections:?}");
+    }
+    connections
+}
+
+fn opened(commands: &[String]) -> usize {
+    commands.iter().filter(|name| *name == "SELECT").count()
+}
+
+/// One round after another signs in once, and signs off when no text is
+/// missing any more.
+#[tokio::test]
+async fn the_next_round_of_texts_goes_on_with_the_connection() {
+    let connections = two_rounds(|_, _| ()).await;
+    assert_eq!(connections.len(), 1, "{connections:?}");
+    assert_eq!(opened(&connections[0]), 2, "{connections:?}");
+}
+
+/// A connection for texts closes after its round when something else in the
+/// account waits for a place, such as the download of older headers.
+#[tokio::test]
+async fn a_connection_for_texts_makes_room_after_its_round() {
+    let connections = two_rounds(|pace, _| {
+        let taken = [(); 2].map(|()| futures::executor::block_on(pace.bulk()));
+        let pace = pace.clone();
+        let mut waiting = Box::pin(async move { pace.bulk().await });
+        let mut context = std::task::Context::from_waker(futures::task::noop_waker_ref());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        tokio::spawn(async move {
+            drop(waiting.await);
+            drop(taken);
+        });
+    })
+    .await;
+    assert_eq!(connections.len(), 2, "{connections:?}");
+}
+
+/// The settings may name other folders or less mail, or that nothing is
+/// downloaded, so the next round starts over by them.
+#[tokio::test]
+async fn a_connection_for_texts_closes_when_the_settings_change() {
+    let connections = two_rounds(|_, settings| settings.send_modify(|_| ())).await;
+    assert_eq!(connections.len(), 2, "{connections:?}");
 }
 
 #[tokio::test]
@@ -1078,6 +1275,8 @@ async fn the_background_reads_a_small_read_receipt_whole() {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
+            Traffic::Bulk,
             queue,
             persisted.clone(),
             rx,
@@ -1178,6 +1377,8 @@ async fn a_message_of_one_part_reads_through_the_message() {
         body_worker(
             f.ctx.clone(),
             f.config.clone(),
+            None,
+            Traffic::Bulk,
             queue,
             persisted.clone(),
             rx,
@@ -1216,9 +1417,10 @@ async fn a_message_of_one_part_reads_through_the_message() {
         .unwrap();
     let mut active = connect(&f.ctx, &f.config).await.unwrap();
     assert_eq!(
-        fetch_attachment_bytes(&f.ctx, &mut active, attachment_id)
+        fetch_attachment(&f.ctx, &mut active, attachment_id)
             .await
-            .unwrap(),
+            .unwrap()
+            .into_bytes(),
         [0, 1, 2, 255]
     );
     f.ctx
@@ -1242,9 +1444,10 @@ async fn a_message_of_one_part_reads_through_the_message() {
         .filter(|(_, line)| line.contains("BODYSTRUCTURE"))
         .count();
     assert_eq!(
-        fetch_attachment_bytes(&f.ctx, &mut active, attachment_id)
+        fetch_attachment(&f.ctx, &mut active, attachment_id)
             .await
-            .unwrap(),
+            .unwrap()
+            .into_bytes(),
         [0, 1, 2, 255]
     );
     let kept = f
@@ -1296,4 +1499,102 @@ async fn a_message_of_one_part_reads_through_the_message() {
     .unwrap();
     assert_eq!(fetched[0].mime_header, QP_HTML.as_bytes());
     assert_eq!(fetched[0].body, QP_HTML.as_bytes());
+}
+
+/// [`fetch_attachments`] for one.
+async fn fetch_attachment(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    attachment_id: i64,
+) -> Result<FetchedAttachment> {
+    let asked = ask_attachment(ctx, session, &mut None, None, attachment_id).await?;
+    let mut asked = asked.unwrap();
+    let (_, ended) = read_attachment(session, vec![&mut asked]).await;
+    ended?;
+    Ok(asked.came()?.0)
+}
+
+#[test]
+fn only_what_comes_within_half_a_second_is_asked_for_ahead() {
+    const PHOTO: u64 = 3_000_000;
+    // Nobody knows yet, 10 Mbit/s and 100 Mbit/s.
+    assert!(!fits_ahead(0, 1, None));
+    assert!(!fits_ahead(PHOTO, PHOTO, Some(1_250_000.0)));
+    assert!(fits_ahead(200_000, 200_000, Some(1_250_000.0)));
+    assert!(fits_ahead(PHOTO, PHOTO, Some(12_500_000.0)));
+    assert!(!fits_ahead(2 * PHOTO, PHOTO, Some(12_500_000.0)));
+}
+
+/// The pictures of a message are asked for without waiting for each other,
+/// after choosing the folder once, and a mail that is opened comes before them.
+/// A connection that is lost meanwhile costs none of them, and a server that
+/// sends the content of several before it completes the first loses none.
+#[tokio::test]
+async fn pictures_asked_for_together_wait_for_the_server_once() {
+    for lost in [false, true] {
+        let (f, session) = fixture(Behavior::Pictures { lost }).await;
+        let message_id = f.ids[0];
+        let mut session = Some(session.unwrap());
+        fetch_bodies_batch(&f.ctx, &f.config, &mut session, &[message_id])
+            .await
+            .unwrap();
+        drop(session);
+        let pictures = f.ctx.db.read(move |conn| {
+            let mut pictures = conn.prepare(
+                "SELECT id, imap_section FROM attachments WHERE message_id = ?1 ORDER BY id",
+            )?;
+            let pictures = pictures
+                .query_map([message_id], |row| {
+                    Ok((row.get(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+            Ok(pictures)
+        });
+        let pictures = pictures.await.unwrap();
+        assert_eq!(pictures.len(), 4);
+        let before = f.commands.lock().unwrap().len();
+
+        let (tx, rx) = mpsc::channel(8);
+        let mut answers = Vec::new();
+        let left = pictures[0].0;
+        for (attachment_id, section) in pictures {
+            let (complete, answer) = oneshot::channel();
+            tx.send(PriorityFetchCmd::Attachment {
+                attachment_id,
+                complete,
+            })
+            .await
+            .unwrap();
+            answers.push((section.parse::<u8>().unwrap(), answer));
+        }
+        // Nobody waits for this one any more.
+        let (complete, _) = oneshot::channel();
+        tx.send(PriorityFetchCmd::Attachment {
+            attachment_id: left,
+            complete,
+        })
+        .await
+        .unwrap();
+        tx.send(PriorityFetchCmd::Body(f.ids[1])).await.unwrap();
+        drop(tx);
+        let reader = run_body_fetcher(f.ctx.clone(), f.config.clone(), rx);
+        let reader = tokio::time::timeout(std::time::Duration::from_secs(20), reader);
+        reader.await.expect("they wait for each other");
+        for (n, answer) in answers {
+            let fetched = answer.await.unwrap().unwrap();
+            assert_eq!(fetched.into_bytes(), [n; 3000], "lost {lost}");
+        }
+        let commands = f.commands.lock().unwrap()[before..].to_vec();
+        let first = |what| commands.iter().position(|(_, line)| line.contains(what));
+        assert!(
+            first("UID FETCH 2 ") < first("BODY.PEEK[2]"),
+            "{commands:?}"
+        );
+        let selects = commands.iter().filter(|(_, line)| line.contains("SELECT"));
+        assert_eq!(selects.count(), 2 + usize::from(lost), "{commands:?}");
+        let pictures = commands
+            .iter()
+            .filter(|(_, line)| line.contains("UID FETCH 1 ") && line.contains(".MIME]"));
+        assert!(lost || pictures.count() == 4, "{commands:?}");
+    }
 }

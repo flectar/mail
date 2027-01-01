@@ -13,6 +13,7 @@
 
 use crate::mail::{CoreMailSource, ListedFor, MailConversation, MailMessage};
 use crate::renderer::render_timings_enabled;
+use flectar_mail_core::tasks::SpawnTask as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -144,7 +145,7 @@ fn size(conversation: &MailConversation) -> usize {
         .messages
         .iter()
         .map(|message| {
-            message.html.as_ref().map_or(0, String::len)
+            message.html.as_ref().map_or(0, |page| page.short().len())
                 + message.text.as_ref().map_or(0, String::len)
         })
         .sum()
@@ -163,7 +164,7 @@ pub(crate) fn load(core: &CoreMailSource, runtime: &tokio::runtime::Handle, rows
             continue;
         };
         let core = core.clone();
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let result = core
                 .load_stored_conversation(&row, crate::mail::REPEATED_END_WAIT)
                 .await;
@@ -315,7 +316,7 @@ mod tests {
         let read_too_big = || {
             let token = start_read(&row(1)).unwrap();
             let mut message = row(1);
-            message.html = Some("a".repeat(BUDGET + 1));
+            message.html = Some("a".repeat(BUDGET + 1).into());
             let messages = vec![message];
             finish_read(
                 &row(1),
@@ -348,7 +349,7 @@ mod tests {
     #[test]
     fn a_conversation_is_measured_by_what_it_holds() {
         let mut message = row(1);
-        message.html = Some("a".repeat(10));
+        message.html = Some("a".repeat(10).into());
         message.text = Some("b".repeat(5));
         let conversation = MailConversation {
             messages: vec![message.clone(), message],

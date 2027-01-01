@@ -658,3 +658,129 @@ fn the_country_is_the_last_label_of_the_senders_domain() {
         assert_eq!(country_of(address), None, "{address}");
     }
 }
+
+/// The encoding a section with the header fields `fields` and the text `text`
+/// is read in as it names it and in a repair, each with the name it goes by.
+fn section_read_in(fields: &str, text: &[u8], country: Option<&str>) -> [String; 2] {
+    let raw = [fields.as_bytes(), b"\r\n\r\n", text].concat();
+    [Reading::AsNamed, Reading::Repaired].map(|reading| {
+        let part = ReadPart::Section { country };
+        let read = parsed(&raw, reading, part, |message| {
+            message.body_text(0).unwrap_or_default().into_owned()
+        })
+        .unwrap();
+        match read.section.map(|section| section.of(&read.value)) {
+            Some(encoding) => format!(
+                "{} for {}{}",
+                encoding.read,
+                encoding.named.as_deref().unwrap_or("no name"),
+                if encoding.shown { "" } else { ", not shown" }
+            ),
+            None => "none".to_owned(),
+        }
+    })
+}
+
+/// A section's header, its bytes, its sender's country, and what is told of it
+/// by its own name and by another.
+type Section<'a> = (&'a str, &'a [u8], Option<&'a str>, [&'a str; 2]);
+
+/// The encoding a section is said to be read in is worked out from the bytes
+/// that came, also when it is read by another name than its own.
+#[test]
+fn a_section_tells_the_encoding_it_came_in() {
+    let polish = SAMPLES[0].text;
+    let japanese = encoded("iso-2022-jp", SAMPLES[7].text);
+    let quoted: String = encoded("windows-1250", polish)
+        .iter()
+        .map(|byte| format!("={byte:02X}"))
+        .collect();
+    let marked = ["\u{feff}", polish].concat();
+    let cases: [Section; 14] = [
+        ("Content-Type: text/plain", b"Hello", None, ["none", "none"]),
+        (
+            "Content-Type: text/plain; charset=utf-8",
+            b"Hello",
+            None,
+            ["UTF-8 for UTF-8, not shown", "none"],
+        ),
+        (
+            "Content-Type: text/plain; charset=utf-8",
+            polish.as_bytes(),
+            None,
+            ["UTF-8 for UTF-8", "UTF-8 for UTF-8"],
+        ),
+        (
+            "Content-Type: text/plain",
+            polish.as_bytes(),
+            None,
+            ["UTF-8 for no name", "UTF-8 for no name"],
+        ),
+        (
+            "Content-Type: text/plain",
+            &encoded("windows-1250", polish),
+            Some("pl"),
+            ["windows-1250 for no name", "windows-1250 for no name"],
+        ),
+        (
+            "Content-Type: text/plain; charset=us-ascii",
+            &encoded("windows-1250", polish),
+            Some("pl"),
+            ["windows-1250 for no name", "windows-1250 for no name"],
+        ),
+        (
+            "Content-Type: text/plain; charset=x-nothing",
+            &encoded("windows-1250", polish),
+            Some("pl"),
+            ["windows-1250 for no name", "windows-1250 for no name"],
+        ),
+        (
+            "Content-Type: text/plain; charset=iso-8859-1",
+            &encoded("windows-1250", polish),
+            Some("pl"),
+            [
+                "windows-1252 for windows-1252",
+                "windows-1250 for windows-1252",
+            ],
+        ),
+        (
+            "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable",
+            quoted.as_bytes(),
+            Some("pl"),
+            ["UTF-8 for UTF-8", "windows-1250 for UTF-8"],
+        ),
+        (
+            "Content-Type: text/plain; charset=iso-8859-1",
+            marked.as_bytes(),
+            None,
+            ["UTF-8 for windows-1252", "UTF-8 for windows-1252"],
+        ),
+        (
+            "Content-Type: text/plain; charset=utf-7",
+            b"Za+AXw-",
+            None,
+            ["utf-7 for utf-7", "none"],
+        ),
+        (
+            "Content-Type: text/plain",
+            &japanese,
+            None,
+            ["ISO-2022-JP for no name", "ISO-2022-JP for no name"],
+        ),
+        (
+            "Content-Type: text/html; charset=utf-8",
+            &japanese,
+            Some("jp"),
+            ["UTF-8 for UTF-8, not shown", "ISO-2022-JP for UTF-8"],
+        ),
+        (
+            "Content-Type: application/octet-stream",
+            polish.as_bytes(),
+            None,
+            ["none", "none"],
+        ),
+    ];
+    for (fields, text, country, expected) in cases {
+        assert_eq!(section_read_in(fields, text, country), expected, "{fields}");
+    }
+}

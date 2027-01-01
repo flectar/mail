@@ -13,7 +13,9 @@ executable="$project_dir/target/release/flectar-mail"
 # these releases, checked against the SHA-256 checksums below, as PDFium is
 # (scripts/stage-pdfium.py). Update a release and its checksums together.
 # LINUXDEPLOY, PATCHELF, APPIMAGETOOL and APPIMAGE_RUNTIME can name local
-# files to use instead, unchecked, to try other versions.
+# files to use instead, unchecked, to try other versions. The packages of CI and
+# of releases start with a runtime of our own, which
+# scripts/build-appimage-runtime.sh builds.
 linuxdeploy_release=1-alpha-20251107-1
 patchelf_release=0.19.3
 appimagetool_release=1.9.1
@@ -67,6 +69,11 @@ if [[ "${FLECTAR_SKIP_BUILD:-0}" == "1" ]]; then
     exit 1
   fi
 else
+  # On x86-64, Rust calls functions of other crates through a table of
+  # addresses when it links with full RELRO itself. With partial RELRO it calls
+  # them directly, which saves 0.2 MB of memory and 1.7 MB of the program, and
+  # the linker's options complete the protection. scripts/linux-elf.py checks it.
+  export RUSTFLAGS="-C relro-level=partial -C link-arg=-Wl,-z,relro,-z,now"
   cargo rustc "${build_args[@]}" -- -C linker="$project_dir/scripts/link-in-order.py"
 fi
 # Name the package and its tools after the executable's architecture.
@@ -213,6 +220,11 @@ chmod +x "$app_dir/AppRun"
 python3 "$project_dir/scripts/test-pdf-preview.py" "$app_dir/usr/bin/flectar-mail"
 # Deployment rewrites ELF files; they must still load on 16 and 64 KiB pages.
 python3 "$project_dir/scripts/linux-elf.py" verify "$app_dir"
+
+# Our runtime (scripts/build-appimage-runtime.sh) reads these parts of the app
+# while it starts. Others don't look at the list.
+python3 "$project_dir/scripts/linux-elf.py" read-ahead \
+  "$app_dir/usr/bin/flectar-mail" usr/bin/flectar-mail >"$app_dir/.read-ahead"
 
 # AppDir specifies a PNG .DirIcon for file-manager thumbnails. linuxdeploy
 # prefers the scalable icon for the root entry, so restore the PNG thumbnail

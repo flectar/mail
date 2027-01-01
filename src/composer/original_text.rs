@@ -141,7 +141,7 @@ impl ComposeSession {
         let (mut fetched, original) = oneshot::channel();
         *self.original_coming.borrow_mut() = Some(original);
         let core = core.clone();
-        let fetch = composers.runtime.spawn(async move {
+        let fetch = composers.runtime.spawn_task(async move {
             let whole = tokio::select! {
                 whole = core.whole_compose_source(&missing, again) => whole,
                 // The message went without it, or is gone.
@@ -447,7 +447,7 @@ impl ComposeSession {
                 .unwrap_or(ComposeQuote {
                     forward,
                     plain: String::new(),
-                    html: String::new(),
+                    html: "".into(),
                 });
             let written = {
                 let document = self.document.borrow();

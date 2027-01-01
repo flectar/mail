@@ -56,6 +56,8 @@ impl BaseDocument {
     ) -> DocumentConfig {
         DocumentConfig {
             image_decode_limits: self.image_decode_limits,
+            // The embedder asks only the root document to decode its images.
+            decode_images_as_shown: false,
             viewport: None,
             base_url,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],

@@ -17,27 +17,33 @@ use crate::{
     theme::CustomPalette,
     ui_dispatch::UiWake,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     config::Paths,
     db::StoreKind,
     events::{CoreEvent, TransferReport},
     models::{
         Account, AccountConfig, Archivable, CalendarConnection, CardDavConnection, Favorite,
-        InTrash, JmapContacts, ListOrder, MailGrouping, MailRights, MessageCursor, RowRights,
-        Settings, ThreadCursor, normalized_workspace_list_pane_width,
+        InTrash, JmapContacts, Label, ListOrder, MailGrouping, MailRights, MessageCursor,
+        RowRights, Settings, ThreadCursor, normalized_workspace_list_pane_width,
         normalized_workspace_sidebar_width,
     },
 };
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hasher as _},
+    io::Read as _,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
-use tokio::io::AsyncReadExt;
 
 // Version 4 keys account mailboxes by id instead of display name. Version 5
 // stores the provider and mail protocol names of the current account model.
@@ -50,6 +56,7 @@ const MAX_WARM_START_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_WARM_START_ACCOUNTS: usize = 64;
 const MAX_WARM_START_MESSAGES: usize = 25;
 const MAX_WARM_START_MAILBOXES: usize = 512;
+const MAX_WARM_START_LABELS: usize = 512;
 /// Each account's built-in mailboxes that hold mail.
 const MAX_WARM_START_NON_EMPTY: usize =
     MAX_WARM_START_ACCOUNTS * flectar_mail_core::models::SidebarView::ALL.len();
@@ -148,7 +155,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
 
 impl From<WarmStartMessage> for mail::MailMessage {
     fn from(message: WarmStartMessage) -> Self {
-        Self {
+        Self::from(mail::MailContent {
             id: message.id,
             thread_id: message.thread_id,
             message_id: message.message_id,
@@ -218,7 +225,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             attachment_total: 0,
             details: None,
             detached: false,
-        }
+        })
     }
 }
 
@@ -383,6 +390,9 @@ pub(crate) struct WarmStartSnapshot {
     /// The folders and labels kept at the top of the sidebar, in their order.
     #[serde(default)]
     pub(crate) favorites: Vec<Favorite>,
+    /// What the labels of the rows and of the sidebar are called.
+    #[serde(default)]
+    pub(crate) labels: Vec<Label>,
 }
 
 pub(crate) struct WarmStartProjection<'a> {
@@ -399,6 +409,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) unified_mailboxes: &'a [mail::MailboxEntry],
     pub(crate) non_empty_views: &'a crate::sidebar_views::NonEmptyViews,
     pub(crate) favorites: &'a [Favorite],
+    pub(crate) labels: &'a [Label],
 }
 
 impl WarmStartSnapshot {
@@ -461,6 +472,13 @@ impl WarmStartSnapshot {
                 .copied()
                 .take(MAX_WARM_START_MAILBOXES)
                 .collect(),
+            labels: projection
+                .labels
+                .iter()
+                .filter(|label| label.owner_account_id.is_none_or(connected))
+                .take(MAX_WARM_START_LABELS)
+                .cloned()
+                .collect(),
         }
     }
 
@@ -473,6 +491,7 @@ impl WarmStartSnapshot {
             && self.unified_mailboxes.len() <= MAX_WARM_START_MAILBOXES
             && self.non_empty_views.len() <= MAX_WARM_START_NON_EMPTY
             && self.favorites.len() <= MAX_WARM_START_MAILBOXES
+            && self.labels.len() <= MAX_WARM_START_LABELS
     }
 }
 
@@ -542,6 +561,7 @@ pub(crate) fn apply_warm_start_snapshot(
         state.non_empty_views =
             crate::sidebar_views::NonEmptyViews::from_saved(&snapshot.non_empty_views);
         state.favorites = snapshot.favorites;
+        state.labels = Rc::new(snapshot.labels);
         state.preview_closed = true;
     }
     // The mailbox is a conditional element keyed on Slint's account model.
@@ -559,79 +579,228 @@ pub(crate) fn apply_warm_start_snapshot(
     app.set_startup_hydrated(true);
 }
 
-#[derive(Clone)]
-enum WarmStartCacheCommand {
-    Save(Arc<WarmStartSnapshot>),
-    Clear,
+/// How long a change to the list waits to be saved for the next start, for
+/// others to come with it.
+const WARM_START_DELAY: Duration = Duration::from_secs(2);
+
+/// What the list shown has changed since it was last saved for the next start.
+#[derive(Default)]
+pub(crate) struct WarmStartChange {
+    /// The mailbox whose list changed. Once another one is chosen, its own
+    /// list says when there is something to save.
+    scope: Cell<Option<Scope>>,
+    /// The accounts at the last change, to notice one that was removed.
+    accounts: RefCell<Vec<i64>>,
+    timer: slint::Timer,
 }
 
+/// The list shown changed, or may have: save it a moment later for the next
+/// start, once for all changes until then.
+pub(crate) fn warm_start_changed(state: &Rc<RefCell<InboxState>>) {
+    // A warm projection loaded before Core exists is not authoritative and
+    // must never overwrite a newer cache if startup subsequently fails.
+    if state.borrow().core.is_some() {
+        note_warm_start_change(state);
+    }
+}
+
+fn note_warm_start_change(state: &Rc<RefCell<InboxState>>) {
+    let now = state.borrow();
+    let change = &now.warm_start_change;
+    let accounts: Vec<i64> = now.connected_accounts.iter().map(|a| a.id).collect();
+    let removed = (change.accounts.borrow().iter()).any(|id| !accounts.contains(id));
+    let kept = now.is_warm_start_list();
+    // An account that was removed must not show again, so what was saved of
+    // it goes at once.
+    if accounts.is_empty() || removed && !kept {
+        change.scope.set(None);
+        now.warm_start_cache.clear();
+    }
+    let any = !accounts.is_empty();
+    change.accounts.replace(accounts);
+    if !any || !kept {
+        return;
+    }
+    change.scope.set(Some(now.scope));
+    if removed {
+        now.save_warm_start(false);
+    } else if !change.timer.running() {
+        let state = Rc::downgrade(state);
+        change
+            .timer
+            .start(slint::TimerMode::SingleShot, WARM_START_DELAY, move || {
+                if let Some(state) = state.upgrade()
+                    && let Ok(state) = state.try_borrow()
+                {
+                    state.save_warm_start(false);
+                }
+            });
+    }
+}
+
+impl InboxState {
+    /// Whether the next start may show this list. Search results and
+    /// temporary filters are intentionally session-only; the last ordinary
+    /// mailbox page stays the repeat-launch surface. A list opened further
+    /// down starts at its start next time.
+    fn is_warm_start_list(&self) -> bool {
+        self.query.trim().is_empty()
+            && self.search_filter == "All mail"
+            && self.window_start.is_none()
+    }
+
+    /// Saves the list for the next start if a change of it waits; `blocking`
+    /// writes before returning, for an application that is about to exit.
+    pub(crate) fn save_warm_start(&self, blocking: bool) {
+        let changed = self.warm_start_change.scope.take();
+        if changed != Some(self.scope) || !self.is_warm_start_list() {
+            return;
+        }
+        let snapshot = WarmStartSnapshot::capture(WarmStartProjection {
+            scope: self.scope,
+            inbox_count: self.inbox_count,
+            grouping: self.grouping,
+            order: self.list_order,
+            columns: (self.core.as_ref())
+                .map(|core| core.columns(self.scope).to_string())
+                .unwrap_or_default(),
+            next_cursor: self.next_cursor.and_then(WarmStartCursor::of),
+            accounts: &self.connected_accounts,
+            profile_accounts: self.profile_accounts.as_deref(),
+            messages: &self.messages,
+            mailboxes: &self.mailboxes,
+            unified_mailboxes: &self.unified_mailboxes,
+            non_empty_views: &self.non_empty_views,
+            favorites: &self.favorites,
+            labels: &self.labels,
+        });
+        self.warm_start_cache.save(snapshot, blocking);
+    }
+}
+
+/// Writes the list that the next start shows first. Writes run one at a time,
+/// and one that finds a newer one done skips, so an older list never replaces
+/// a newer one or comes back after it was cleared.
 #[derive(Clone)]
 pub(crate) struct WarmStartCacheWriter {
-    tx: tokio::sync::watch::Sender<Option<WarmStartCacheCommand>>,
+    runtime: tokio::runtime::Handle,
+    path: PathBuf,
+    asked: Arc<AtomicU64>,
+    file: Arc<Mutex<WarmStartFile>>,
+}
+
+#[derive(Default)]
+struct WarmStartFile {
+    /// The number of the newest save or clearing that was carried out.
+    newest: u64,
+    holds: Option<Holds>,
+}
+
+/// What this session left in the file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Nothing,
+    /// A list, by the hash of its bytes without the time it was saved.
+    List(u64),
 }
 
 impl WarmStartCacheWriter {
-    pub(crate) fn spawn(runtime: &tokio::runtime::Handle, path: PathBuf) -> Self {
-        // A cache file is a projection, not a journal. `watch` retains exactly
-        // the newest command while a slow disk write is in flight, placing a
-        // hard one-snapshot bound on queued memory.
-        let (tx, mut rx) = tokio::sync::watch::channel(None);
-        runtime.spawn(async move {
-            while rx.changed().await.is_ok() {
-                let Some(command) = rx.borrow_and_update().clone() else {
-                    continue;
-                };
-                let result = match command {
-                    WarmStartCacheCommand::Save(snapshot) => {
-                        write_warm_start_snapshot(&path, &snapshot).await
-                    }
-                    WarmStartCacheCommand::Clear => clear_warm_start_snapshot(&path).await,
-                };
-                if let Err(error) = result {
-                    tracing::warn!(error = %error, "warm-start mailbox cache update failed");
+    pub(crate) fn new(runtime: &tokio::runtime::Handle, path: PathBuf) -> Self {
+        Self {
+            runtime: runtime.clone(),
+            path,
+            asked: Arc::default(),
+            file: Arc::default(),
+        }
+    }
+
+    fn save(&self, snapshot: WarmStartSnapshot, blocking: bool) {
+        let number = self.asked.fetch_add(1, Ordering::Relaxed) + 1;
+        let (path, file) = (self.path.clone(), Arc::clone(&self.file));
+        let write = move || {
+            let mut file = file.lock().unwrap_or_else(|error| error.into_inner());
+            if file.newest > number {
+                return;
+            }
+            file.newest = number;
+            match write_changed_warm_start(&path, snapshot, file.holds) {
+                Ok(holds) => file.holds = Some(holds),
+                Err(error) => {
+                    file.holds = None;
+                    tracing::warn!(%error, "warm-start mailbox cache update failed");
                 }
             }
-        });
-        Self { tx }
+        };
+        if blocking {
+            write();
+        } else {
+            self.runtime.spawn_blocking_task(write);
+        }
     }
 
-    pub(crate) fn save(&self, snapshot: WarmStartSnapshot) {
-        self.tx
-            .send_replace(Some(WarmStartCacheCommand::Save(Arc::new(snapshot))));
-    }
-
-    pub(crate) fn clear(&self) {
-        self.tx.send_replace(Some(WarmStartCacheCommand::Clear));
-    }
-}
-
-pub(crate) async fn load_warm_start_snapshot(path: &Path) -> Option<WarmStartSnapshot> {
-    let file = tokio::fs::File::open(path).await.ok()?;
-    let mut bytes = Vec::with_capacity(MAX_WARM_START_BYTES as usize);
-    if file
-        .take(MAX_WARM_START_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .is_err()
-        || bytes.len() as u64 > MAX_WARM_START_BYTES
-    {
-        let _ = clear_warm_start_snapshot(path).await;
-        return None;
-    }
-    let snapshot = serde_json::from_slice::<WarmStartSnapshot>(&bytes).ok();
-    match snapshot.filter(WarmStartSnapshot::is_valid) {
-        Some(snapshot) => Some(snapshot),
-        None => {
-            let _ = clear_warm_start_snapshot(path).await;
-            None
+    /// Deletes the saved list, and drops one still on its way to the file.
+    fn clear(&self) {
+        let number = self.asked.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut file = self.file.lock().unwrap_or_else(|error| error.into_inner());
+        file.newest = number;
+        if file.holds == Some(Holds::Nothing) {
+            return;
+        }
+        match clear_warm_start_snapshot(&self.path) {
+            Ok(()) => file.holds = Some(Holds::Nothing),
+            Err(error) => {
+                file.holds = None;
+                tracing::warn!(%error, "could not delete the warm-start mailbox cache");
+            }
         }
     }
 }
 
-async fn write_warm_start_snapshot(
+/// The list of mail the last run saved.
+#[derive(Default)]
+pub(crate) struct SavedList {
+    pub(crate) snapshot: Option<Box<WarmStartSnapshot>>,
+    /// There is a file, but nothing in it that this version can show.
+    pub(crate) broken: bool,
+}
+
+/// Reads the list and leaves the file as it is.
+pub(crate) fn read_saved_list(path: &Path) -> SavedList {
+    let Ok(file) = std::fs::File::open(path) else {
+        return SavedList::default();
+    };
+    let mut bytes = Vec::new();
+    let read = file.take(MAX_WARM_START_BYTES + 1).read_to_end(&mut bytes);
+    let snapshot = (read.is_ok() && bytes.len() as u64 <= MAX_WARM_START_BYTES)
+        .then(|| serde_json::from_slice::<WarmStartSnapshot>(&bytes).ok())
+        .flatten()
+        .filter(WarmStartSnapshot::is_valid)
+        .map(Box::new);
+    SavedList {
+        broken: snapshot.is_none(),
+        snapshot,
+    }
+}
+
+/// Writes `snapshot` unless the file `holds` the same list already.
+fn write_changed_warm_start(
     path: &Path,
-    snapshot: &WarmStartSnapshot,
-) -> Result<(), String> {
+    mut snapshot: WarmStartSnapshot,
+    holds: Option<Holds>,
+) -> Result<Holds, String> {
+    let saved_at_ms = std::mem::take(&mut snapshot.saved_at_ms);
+    let list = serde_json::to_vec(&snapshot).map_err(|error| error.to_string())?;
+    let mut hash = DefaultHasher::new();
+    hash.write(&list);
+    let list = Holds::List(hash.finish());
+    if holds != Some(list) {
+        snapshot.saved_at_ms = saved_at_ms;
+        write_warm_start_snapshot(path, &snapshot)?;
+    }
+    Ok(list)
+}
+
+fn write_warm_start_snapshot(path: &Path, snapshot: &WarmStartSnapshot) -> Result<(), String> {
     let bytes = serde_json::to_vec(snapshot).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_WARM_START_BYTES {
         return Err("warm-start mailbox cache exceeded its size limit".into());
@@ -639,33 +808,24 @@ async fn write_warm_start_snapshot(
     let parent = path
         .parent()
         .ok_or_else(|| "warm-start mailbox cache has no parent directory".to_owned())?;
-    tokio::fs::create_dir_all(parent)
-        .await
-        .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    tokio::fs::write(&temporary, bytes)
-        .await
-        .map_err(|error| error.to_string())?;
+    std::fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
-            .await
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
             .map_err(|error| error.to_string())?;
     }
     #[cfg(windows)]
-    if tokio::fs::try_exists(path).await.unwrap_or(false) {
-        tokio::fs::remove_file(path)
-            .await
-            .map_err(|error| error.to_string())?;
+    if path.exists() {
+        std::fs::remove_file(path).map_err(|error| error.to_string())?;
     }
-    tokio::fs::rename(&temporary, path)
-        .await
-        .map_err(|error| error.to_string())
+    std::fs::rename(&temporary, path).map_err(|error| error.to_string())
 }
 
-async fn clear_warm_start_snapshot(path: &Path) -> Result<(), String> {
-    match tokio::fs::remove_file(path).await {
+pub(crate) fn clear_warm_start_snapshot(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.to_string()),
@@ -684,6 +844,51 @@ pub(crate) struct StartupSnapshot {
     /// What a start over of the mail database kept, where the user has not
     /// been told yet (#948).
     pub(crate) started_over: Option<flectar_mail_core::start_over::MailKept>,
+    /// The message the active tab had open, with its row, where it was read
+    /// before the list shows.
+    pub(crate) opens: Option<OpenMessage>,
+}
+
+/// A row, with the conversation it opens.
+pub(crate) type OpenMessage = (MailMessage, mail::MailConversation);
+
+/// The message that opens beside the first list, and the colors it shows in.
+pub(crate) struct FirstMessage {
+    pub(crate) row: i32,
+    pub(crate) message: Option<i32>,
+    pub(crate) colors: crate::message_appearance::EmailAppearance,
+}
+
+impl FirstMessage {
+    /// Reads it from this device beside whatever else the start does, so that
+    /// it shows together with its list. One that isn't stored yet loads the
+    /// usual way.
+    pub(crate) fn read(
+        self,
+        core: &CoreMailSource,
+        page: &mail::MailPage,
+    ) -> Option<tokio::task::JoinHandle<Option<OpenMessage>>> {
+        let row = page.messages.iter().find(|row| row.id == self.row)?.clone();
+        let core = core.clone();
+        core.repeated_ends.set_appearance(self.colors);
+        Some(flectar_mail_core::tasks::spawn(async move {
+            let message = self.message.map(i64::from);
+            let conversation = core
+                .load_stored_message(&row, message, mail::REPEATED_END_WAIT)
+                .await
+                .ok()??;
+            Some((row, conversation))
+        }))
+    }
+
+    /// The message if it is there by now. Its list doesn't wait for one that
+    /// takes longer, which then loads the usual way.
+    pub(crate) async fn if_read(
+        reading: Option<tokio::task::JoinHandle<Option<OpenMessage>>>,
+    ) -> Option<OpenMessage> {
+        let read = reading.filter(tokio::task::JoinHandle::is_finished)?;
+        read.await.ok().flatten()
+    }
 }
 
 pub(crate) struct StartupCalendarSnapshot {
@@ -714,6 +919,8 @@ pub(crate) enum StartupUpdate {
         calendar: Vec<CalendarConnection>,
         contacts: Vec<CardDavConnection>,
         jmap_contacts: Vec<JmapContacts>,
+        /// The user chose something in Settings that these answer.
+        answers_choice: bool,
     },
 }
 
@@ -728,6 +935,8 @@ pub(crate) struct AccountSyncState {
     /// When a check waiting for the server goes ahead, in milliseconds since
     /// the Unix epoch.
     pub(crate) retry_at: Option<i64>,
+    /// When the check began that shows as syncing.
+    pub(crate) checking_since: Option<std::time::Instant>,
 }
 
 /// Changes to mail that won't be made on the server, with why the last of
@@ -886,6 +1095,7 @@ pub(crate) async fn load_startup_snapshot(
         local_mail: local_mail.ok().flatten(),
         settings,
         started_over,
+        opens: None,
     })
 }
 
@@ -946,7 +1156,7 @@ enum Release {
 /// mostly bring nothing.
 #[derive(Default)]
 struct Checks {
-    /// The accounts syncing now.
+    /// The accounts that show as syncing now.
     under_way: std::collections::HashSet<i64>,
 }
 
@@ -969,7 +1179,8 @@ impl Checks {
                     true
                 }
             }
-            // A pass that doesn't show as a sync tells only of this.
+            // A pass that doesn't show as a sync, as most checks, tells only
+            // of this.
             CoreEvent::AccountCaughtUp { account_id, .. } => !self.tells_later(*account_id),
             CoreEvent::NetworkState { online: true } => false,
             _ => return Release::WhenQuiet,
@@ -1017,7 +1228,7 @@ pub(crate) fn spawn_core_event_listener(
     // Weak, so the loop still ends when the core and its event bus are gone.
     let stores = Arc::downgrade(&core.file_core());
     let accounts_changed = core.account_change_notice();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         use tokio::sync::broadcast::error::RecvError;
 
         // Subscribe first, then recover requests from before startup. A burst
@@ -1093,7 +1304,7 @@ pub(crate) fn spawn_core_event_listener(
                     // On its own task: the release waits behind any job
                     // still queued on a database thread.
                     let stores = stores.clone();
-                    tokio::spawn(async move {
+                    flectar_mail_core::tasks::spawn(async move {
                         if let Some(core) = stores.upgrade() {
                             let _ = core.release_cache_memory().await;
                         }
@@ -1123,7 +1334,12 @@ pub(crate) fn spawn_core_event_listener(
                     sync_state,
                     sync_error,
                     sync_retry_at,
+                    checked_for_ms,
                 }) => {
+                    let now = std::time::Instant::now();
+                    let ran = std::time::Duration::from_millis(checked_for_ms.into());
+                    let began = now.checked_sub(ran).unwrap_or(now);
+                    let checking_since = (sync_state == "syncing").then_some(began);
                     pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1134,6 +1350,7 @@ pub(crate) fn spawn_core_event_listener(
                                 state: sync_state,
                                 error: sync_error,
                                 retry_at: sync_retry_at,
+                                checking_since,
                             },
                         );
                     true
@@ -1300,6 +1517,7 @@ pub(crate) fn spawn_core_event_listener(
                 }
                 Err(RecvError::Lagged(_)) => {
                     permissions().await;
+                    moved_drafts().await;
                     // Settings and accounts may have changed by sync, and
                     // the status it reported is lost: read them again.
                     accounts_changed.note();
@@ -1315,6 +1533,10 @@ pub(crate) fn spawn_core_event_listener(
                     pending.all_mail_changed = true;
                     pending.calendar_changed = true;
                     pending.contacts_changed = true;
+                    // The window asks the store which sends may be out, and
+                    // shows nothing without any.
+                    pending.send_uncertain = true;
+                    pending.send_tried = true;
                     if status.is_some() {
                         pending.device_sync.status = status;
                     }
@@ -1660,6 +1882,7 @@ mod check_tests {
             sync_state: state.into(),
             sync_error: None,
             sync_retry_at: None,
+            checked_for_ms: 0,
         }
     }
 
@@ -1701,7 +1924,7 @@ mod check_tests {
 }
 
 #[cfg(test)]
-mod warm_start_tests {
+pub(crate) mod warm_start_tests {
     use super::*;
     use flectar_mail_core::models::{AuthKind, MailProtocol, Provider};
     use slint::platform::{
@@ -1761,9 +1984,8 @@ mod warm_start_tests {
                 crate::UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
                 false,
                 false,
-                WarmStartCacheWriter::spawn(runtime.handle(), cache.path().join("warm.json")),
+                WarmStartCacheWriter::new(runtime.handle(), cache.path().join("warm.json")),
             );
-            app.set_emails(state.email_rows.clone().into());
             app.set_mail_list_entries(state.mail_list_entries.clone().into());
             app.set_sidebar_rows(state.sidebar_rows.clone().into());
             Self {
@@ -1795,15 +2017,31 @@ mod warm_start_tests {
             );
         }
 
+        /// The next frame at the time it is now.
+        fn render_once(&self) -> Vec<Rgb8Pixel> {
+            let size = self.app.window().size();
+            let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+            slint::platform::update_timers_and_animations();
+            self.window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, size.width as usize);
+            });
+            pixels
+        }
+
         /// Paint a settled frame, saved as `<name>.png` when
         /// `FLECTAR_STARTUP_REVIEW_DIR` is set.
         fn render(&self, name: &str) -> Vec<Rgb8Pixel> {
+            self.render_after(Duration::from_secs(1), name)
+        }
+
+        /// [`Self::render`], with the frame `later` than now.
+        fn render_after(&self, later: Duration, name: &str) -> Vec<Rgb8Pixel> {
             let size = self.app.window().size();
             let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
             // Evaluate bindings before advancing the clock: the compact drawer
             // starts its animation on the first frame. Clicks and snapshots
             // must see the settled layout even when PNG output is disabled.
-            for elapsed in [Duration::ZERO, Duration::from_secs(1)] {
+            for elapsed in [Duration::ZERO, later] {
                 self.clock.set(self.clock.get() + elapsed);
                 slint::platform::update_timers_and_animations();
                 self.app.window().request_redraw();
@@ -1933,7 +2171,95 @@ mod warm_start_tests {
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
             favorites: &[],
+            labels: &[],
         })
+    }
+
+    /// The saved list as the last run left it.
+    pub(crate) fn write_saved_list(paths: &Paths, grouping: MailGrouping) {
+        let mut snapshot = single_account_snapshot();
+        snapshot.grouping = grouping;
+        std::fs::write(
+            paths.warm_start_file(),
+            serde_json::to_vec(&snapshot).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// A list that is there before the event loop runs is in the window's
+    /// first picture as it stays, with nothing of the loading view.
+    #[test]
+    fn the_first_picture_has_the_saved_list() {
+        let harness = Harness::new();
+        harness.apply_single_account_snapshot();
+        let first = harness.render_once();
+        // After a second the window says that the launch takes long.
+        let later = harness.render_after(Duration::from_millis(900), "saved-list-first");
+        let differs = first.iter().zip(&later).position(|(a, b)| a != b);
+        assert_eq!(differs, None, "the first pixel that differs");
+    }
+
+    /// The tags of the rows and the labels in the sidebar come with the saved
+    /// list, so that neither moves the text of a row once the store answers.
+    #[test]
+    fn the_saved_list_has_its_labels() {
+        let label = |id: i64, owner_account_id, name: &str| Label {
+            id,
+            name: name.into(),
+            color: "#2563eb".into(),
+            keyword: String::new(),
+            position: id,
+            owner_account_id,
+            is_auto: owner_account_id.is_none(),
+            list_visibility: Default::default(),
+        };
+        let mut row = message();
+        row.labels = vec![3, 4];
+        let labels = [
+            label(3, None, "News"),
+            label(4, Some(7), "Travel"),
+            label(5, Some(8), "Of an account that is gone"),
+        ];
+        let saved = WarmStartSnapshot::capture(WarmStartProjection {
+            scope: PERSON_INBOX,
+            inbox_count: 3,
+            grouping: MailGrouping::Conversations,
+            order: ListOrder::NewestFirst,
+            columns: String::new(),
+            next_cursor: None,
+            accounts: &[account()],
+            profile_accounts: None,
+            messages: &[row],
+            mailboxes: &[mailbox()],
+            unified_mailboxes: &[],
+            non_empty_views: &Default::default(),
+            favorites: &[],
+            labels: &labels,
+        });
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(!json.contains("Of an account that is gone"));
+
+        let harness = Harness::new();
+        apply_warm_start_snapshot(
+            &harness.app,
+            &harness.state,
+            harness.runtime.handle(),
+            serde_json::from_str(&json).unwrap(),
+        );
+        assert!(harness.state.borrow().core.is_none());
+        let rows = harness.app.get_mail_list_entries();
+        let row = rows.iter().find(|entry| !entry.is_header).unwrap();
+        let names: Vec<_> = row.email.labels.iter().map(|label| label.name).collect();
+        assert_eq!(names, ["News", "Travel"]);
+    }
+
+    /// A list saved before it had labels still shows.
+    #[test]
+    fn a_saved_list_without_labels_still_shows() {
+        let mut json = serde_json::to_value(single_account_snapshot()).unwrap();
+        json.as_object_mut().unwrap().remove("labels").unwrap();
+        let saved: WarmStartSnapshot = serde_json::from_value(json).unwrap();
+        assert!(saved.is_valid() && saved.labels.is_empty());
     }
 
     #[test]
@@ -1960,11 +2286,14 @@ mod warm_start_tests {
         assert!(state.borrow().messages[0].html.is_none());
         assert_eq!(app.get_connected_accounts().row_count(), 1);
         assert_eq!(app.get_connected_accounts().row_data(0).unwrap().id, 7);
-        assert_eq!(app.get_emails().row_count(), 1);
-        assert_eq!(
-            app.get_emails().row_data(0).unwrap().subject,
-            "Cached subject"
-        );
+        assert_eq!(app.get_email_count(), 1);
+        let listed = app
+            .get_mail_list_entries()
+            .iter()
+            .filter(|entry| !entry.is_header)
+            .map(|entry| entry.email.subject)
+            .collect::<Vec<_>>();
+        assert_eq!(listed, ["Cached subject"]);
         // The cached unified selection resolves to the only account's inbox,
         // which the sidebar lists first, without a unified section.
         assert_eq!(state.borrow().scope, PERSON_INBOX);
@@ -2274,7 +2603,7 @@ mod warm_start_tests {
     }
 
     fn message() -> mail::MailMessage {
-        mail::MailMessage {
+        mail::MailMessage::from(mail::MailContent {
             id: 9,
             thread_id: Some(19),
             message_id: None,
@@ -2352,7 +2681,7 @@ mod warm_start_tests {
             from_trash: false,
             archivable: Default::default(),
             archive_list: Default::default(),
-        }
+        })
     }
 
     fn mailbox() -> mail::MailboxEntry {
@@ -2404,9 +2733,10 @@ mod warm_start_tests {
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
             favorites: &[],
+            labels: &[],
         });
 
-        write_warm_start_snapshot(&path, &snapshot).await.unwrap();
+        write_warm_start_snapshot(&path, &snapshot).unwrap();
         let bytes = tokio::fs::read(&path).await.unwrap();
         let json = String::from_utf8(bytes).unwrap();
         assert!(!json.contains("body must not enter"));
@@ -2414,7 +2744,7 @@ mod warm_start_tests {
         assert!(!json.contains("48291375"));
         assert!(!json.contains("cached-file-name"));
 
-        let restored = load_warm_start_snapshot(&path).await.unwrap();
+        let restored = read_saved_list(&path).snapshot.unwrap();
         assert_eq!(restored.scope, PERSON_INBOX);
         assert_eq!(restored.grouping, MailGrouping::Messages);
         assert_eq!(
@@ -2435,31 +2765,160 @@ mod warm_start_tests {
         assert!(restored_message.account_uses_labels);
     }
 
-    #[tokio::test]
-    async fn invalid_warm_start_is_ignored_and_removed() {
-        let temporary = tempfile::tempdir().unwrap();
-        let path = temporary.path().join("warm.json");
-        tokio::fs::write(&path, br#"{"format_version":999}"#)
-            .await
-            .unwrap();
+    impl Harness {
+        /// With an account and its inbox, as they are once the core is open.
+        fn with_mail() -> Self {
+            let harness = Self::new();
+            {
+                let mut state = harness.state.borrow_mut();
+                state.connected_accounts = vec![account()];
+                state.messages = vec![message()];
+                state.scope = PERSON_INBOX;
+            }
+            harness
+        }
 
-        assert!(load_warm_start_snapshot(&path).await.is_none());
+        fn after(&self, time: Duration) {
+            self.clock.set(self.clock.get() + time);
+            slint::platform::update_timers_and_animations();
+        }
+
+        /// What is saved for the next start, once every write asked for so
+        /// far is done.
+        fn saved(&self) -> Option<Box<WarmStartSnapshot>> {
+            let writer = self.state.borrow().warm_start_cache.clone();
+            for _ in 0..10_000 {
+                let file = writer.file.lock().unwrap();
+                if file.newest == writer.asked.load(Ordering::Relaxed) {
+                    return read_saved_list(&writer.path).snapshot;
+                }
+                drop(file);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            panic!("the list was not written");
+        }
+
+        fn writes(&self) -> u64 {
+            let writer = self.state.borrow().warm_start_cache.clone();
+            writer.asked.load(Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn many_changes_save_the_newest_list_once() {
+        let harness = Harness::with_mail();
+        for count in 1..=5 {
+            harness.state.borrow_mut().inbox_count = count;
+            note_warm_start_change(&harness.state);
+            harness.after(Duration::from_millis(300));
+        }
+        assert_eq!(harness.writes(), 0);
+        assert!(harness.saved().is_none());
+        harness.after(Duration::from_millis(500));
+        assert_eq!(harness.saved().unwrap().inbox_count, 5);
+        harness.after(Duration::from_secs(60));
+        assert_eq!(harness.writes(), 1);
+    }
+
+    #[test]
+    fn an_unchanged_list_is_not_written_again() {
+        let harness = Harness::with_mail();
+        note_warm_start_change(&harness.state);
+        harness.after(WARM_START_DELAY);
+        assert!(harness.saved().is_some());
+        let path = harness.state.borrow().warm_start_cache.path.clone();
+        std::fs::remove_file(&path).unwrap();
+
+        note_warm_start_change(&harness.state);
+        harness.after(WARM_START_DELAY);
+        assert!(harness.saved().is_none());
+
+        harness.state.borrow_mut().messages[0].unread ^= true;
+        note_warm_start_change(&harness.state);
+        harness.after(WARM_START_DELAY);
+        assert!(harness.saved().is_some());
+    }
+
+    #[test]
+    fn closing_saves_the_list_that_waits() {
+        let harness = Harness::with_mail();
+        let path = harness.state.borrow().warm_start_cache.path.clone();
+        harness.state.borrow().save_warm_start(true);
         assert!(!path.exists());
+        note_warm_start_change(&harness.state);
+        harness.state.borrow().save_warm_start(true);
+        assert!(path.exists());
+        harness.after(WARM_START_DELAY);
+        assert_eq!(harness.writes(), 1);
+    }
+
+    #[test]
+    fn only_a_list_that_belongs_to_its_mailbox_is_saved() {
+        let harness = Harness::with_mail();
+        note_warm_start_change(&harness.state);
+        // Another mailbox is chosen, and its messages aren't here yet.
+        harness.state.borrow_mut().scope = Scope::UNIFIED_INBOX;
+        harness.after(WARM_START_DELAY);
+        assert_eq!(harness.writes(), 0);
+        note_warm_start_change(&harness.state);
+        harness.state.borrow_mut().query = "invoice".into();
+        harness.after(WARM_START_DELAY);
+        assert_eq!(harness.writes(), 0);
+    }
+
+    #[test]
+    fn a_removed_account_leaves_the_saved_list_at_once() {
+        let harness = Harness::with_mail();
+        let mut other = account();
+        other.id = 8;
+        harness.state.borrow_mut().connected_accounts.push(other);
+        note_warm_start_change(&harness.state);
+        harness.after(WARM_START_DELAY);
+        assert_eq!(harness.saved().unwrap().accounts.len(), 2);
+
+        // Of two accounts one goes: the list without it is saved.
+        harness.state.borrow_mut().connected_accounts.pop();
+        note_warm_start_change(&harness.state);
+        assert_eq!(harness.saved().unwrap().accounts.len(), 1);
+
+        // The last one goes, also with a change still waiting.
+        harness.state.borrow_mut().inbox_count = 9;
+        note_warm_start_change(&harness.state);
+        harness.state.borrow_mut().connected_accounts.clear();
+        note_warm_start_change(&harness.state);
+        assert!(harness.saved().is_none());
+        harness.after(WARM_START_DELAY);
+        assert!(harness.saved().is_none());
+    }
+
+    #[test]
+    fn an_account_removed_during_a_search_clears_the_saved_list() {
+        let harness = Harness::with_mail();
+        let mut other = account();
+        other.id = 8;
+        harness.state.borrow_mut().connected_accounts.push(other);
+        note_warm_start_change(&harness.state);
+        harness.after(WARM_START_DELAY);
+        assert!(harness.saved().is_some());
+        harness.state.borrow_mut().query = "invoice".into();
+        harness.state.borrow_mut().connected_accounts.pop();
+        note_warm_start_change(&harness.state);
+        assert!(harness.saved().is_none());
     }
 
     /// Version 3 keyed account mailboxes by display name; such a cache is a
     /// miss rather than a selection of the wrong mailbox.
-    #[tokio::test]
-    async fn previous_format_warm_start_is_ignored_and_removed() {
+    #[test]
+    fn a_list_in_the_previous_format_is_not_shown() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("warm.json");
         let mut json = serde_json::to_value(single_account_snapshot()).unwrap();
         json["format_version"] = 3.into();
         json["scope"] = "Person / Inbox".into();
-        tokio::fs::write(&path, json.to_string()).await.unwrap();
+        std::fs::write(&path, json.to_string()).unwrap();
 
-        assert!(load_warm_start_snapshot(&path).await.is_none());
-        assert!(!path.exists());
+        let list = read_saved_list(&path);
+        assert!(list.snapshot.is_none() && list.broken);
     }
 
     #[tokio::test]
@@ -2487,6 +2946,7 @@ mod warm_start_tests {
             unified_mailboxes: &[],
             non_empty_views: &Default::default(),
             favorites: &[],
+            labels: &[],
         });
 
         assert_eq!(snapshot.messages.len(), MAX_WARM_START_MESSAGES);

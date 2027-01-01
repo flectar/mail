@@ -5,6 +5,7 @@
 use super::*;
 use crate::theme::{color_to_hex, parse_hex_color};
 use flectar_mail_core::calendar_colors::{ON_THIS_DEVICE, PALETTE};
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::Color;
 use std::collections::HashSet;
 
@@ -68,7 +69,7 @@ fn change(
     }
     ui.set_saving(calendar_id);
     let app = app.as_weak();
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let color = color.map(color_to_hex);
         let saved = core
             .set_calendar_color(i64::from(calendar_id), color.as_deref())

@@ -180,7 +180,10 @@ mod badge {
                 .connection
                 .get_or_init(|| async {
                     let connection = session_bus().await?;
-                    tokio::spawn(tell_new_docks(connection.clone(), Arc::clone(&self.count)));
+                    flectar_mail_core::tasks::spawn(tell_new_docks(
+                        connection.clone(),
+                        Arc::clone(&self.count),
+                    ));
                     Some(connection)
                 })
                 .await;
@@ -577,7 +580,7 @@ mod imp {
         let mut signals = zbus::MessageStream::for_match_rule(rule, connection, None)
             .await
             .ok()?;
-        tokio::spawn(async move {
+        flectar_mail_core::tasks::spawn(async move {
             while let Some(Ok(message)) = signals.next().await {
                 let response = shown
                     .lock()
@@ -732,7 +735,7 @@ mod imp {
             let _ = connection.object_server().at(APP_PATH, Application).await;
             let _ = connection.request_name(APP_ID).await;
             if let Ok(mut invoked) = proxy.receive_action_invoked().await {
-                tokio::spawn(async move {
+                flectar_mail_core::tasks::spawn(async move {
                     while let Some(action) = invoked.next().await {
                         if action.name() != format!("app.{ACTION}") {
                             continue;

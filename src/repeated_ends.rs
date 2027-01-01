@@ -13,10 +13,10 @@
 //! again after the message, or one that shows all of it, was on the screen.
 
 use crate::kept_messages::body_number;
-use crate::mail::readable_message_html;
 use crate::message_appearance::EmailAppearance;
 use crate::renderer::shows_alike;
 use flectar_mail_core::Core;
+use flectar_mail_core::message_page::MessagePage;
 use flectar_mail_core::models::MessageDetail;
 use flectar_mail_core::repeated_text::{RepeatedEnd, ReplyBody};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -146,7 +146,7 @@ fn bytes(end: &RepeatedEnd) -> usize {
 
 impl RepeatedEnds {
     /// The reader shows messages in these colors from now on.
-    fn set_appearance(&self, appearance: EmailAppearance) {
+    pub(crate) fn set_appearance(&self, appearance: EmailAppearance) {
         *self
             .appearance
             .lock()
@@ -248,25 +248,26 @@ impl RepeatedEnds {
     }
 
     /// Starts to look for what `message` repeats, beside what else loads with
-    /// it. What can't wait at all isn't searched for, as the search would hold
-    /// up the database that it reads from.
+    /// it. `page` is what the reader keeps of its HTML. What can't wait at all
+    /// isn't searched for, as the search would hold up the database that it
+    /// reads from.
     pub(crate) async fn search(
         self: &Arc<Self>,
         core: &Arc<Core>,
         message: &MessageDetail,
+        page: Option<&MessagePage>,
         wait: Duration,
     ) -> Search {
-        let Some(reply) = ReplyBody::of(message) else {
+        let html_len = page
+            .filter(|page| !page.files().is_empty())
+            .map(MessagePage::whole_len)
+            .or(message.html_body.as_ref().map(String::len));
+        let Some(reply) = ReplyBody::of_page(message, html_len.unwrap_or(0)) else {
             return Search::Found(RepeatedEnd::default());
         };
         let body = reply.number();
-        // It changes with the settings for plain text, too.
-        let html = readable_message_html(
-            message.html_body.as_deref(),
-            message.text_body.as_deref(),
-            &message.snippet,
-        );
-        let shown = body_number(Some(&html), message.text_body.as_deref());
+        let html = page.map(|page| &**page.short());
+        let shown = body_number(html, message.text_body.as_deref());
         let found = self
             .found_for(message.id, Some(body))
             .filter(|found| found.shown == shown);
@@ -285,7 +286,7 @@ impl RepeatedEnds {
             return Search::Found(RepeatedEnd::default());
         }
         let (ends, core, id) = (Arc::clone(self), Arc::clone(core), message.id);
-        Search::Runs(tokio::spawn(async move {
+        Search::Runs(flectar_mail_core::tasks::spawn(async move {
             let _turn = ends.turn.lock().await;
             let candidates = core.quoted_messages(reply).await;
             let appearance = ends.appearance();

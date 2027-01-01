@@ -134,6 +134,9 @@ pub enum CoreEvent {
         /// When sync asks the server again, while it waits because the
         /// server asked it to (#251).
         sync_retry_at: Option<i64>,
+        /// How long the check had run already that the account shows as
+        /// "syncing" from now on.
+        checked_for_ms: u32,
     },
     /// What the app knows of an account's automatic replies changed, read
     /// from its server or saved to it, or the account's address did, or the
@@ -240,7 +243,8 @@ pub enum CoreEvent {
 /// Events the bus keeps for subscribers that fall behind. The channel
 /// allocates a slot for each of them up front, so large payloads go in a `Box`.
 /// Who falls further behind is told and reads the state again. The window then
-/// loses only the notices about a refused change and a finished transfer.
+/// loses only the notices about a refused change and a finished transfer, and a
+/// step while a device is being added to Flectar Mail Sync.
 pub(crate) const EVENT_BUS_CAPACITY: usize = 256;
 const _: () = assert!(
     std::mem::size_of::<CoreEvent>() <= 80,

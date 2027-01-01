@@ -717,6 +717,27 @@ impl<T: 'static> Clone for EventLoopProxy<T> {
     }
 }
 
+fn names_wayland() -> bool {
+    env::var("WAYLAND_DISPLAY")
+        .ok()
+        .filter(|var| !var.is_empty())
+        .or_else(|| env::var("WAYLAND_SOCKET").ok())
+        .filter(|var| !var.is_empty())
+        .is_some()
+}
+
+fn names_x11() -> bool {
+    env::var("DISPLAY").map(|var| !var.is_empty()).unwrap_or(false)
+}
+
+/// The event loop takes this connection, or its error, as it is made.
+#[cfg(x11_platform)]
+pub(crate) fn connect_to_x11() {
+    if names_x11() && !(cfg!(wayland_platform) && names_wayland()) {
+        let _ = &*X11_BACKEND;
+    }
+}
+
 impl<T: 'static> EventLoop<T> {
     pub(crate) fn new(
         attributes: &PlatformSpecificEventLoopAttributes,
@@ -733,16 +754,7 @@ impl<T: 'static> EventLoop<T> {
 
         // NOTE: Wayland first because of X11 could be present under Wayland as well. Empty
         // variables are also treated as not set.
-        let backend = match (
-            attributes.forced_backend,
-            env::var("WAYLAND_DISPLAY")
-                .ok()
-                .filter(|var| !var.is_empty())
-                .or_else(|| env::var("WAYLAND_SOCKET").ok())
-                .filter(|var| !var.is_empty())
-                .is_some(),
-            env::var("DISPLAY").map(|var| !var.is_empty()).unwrap_or(false),
-        ) {
+        let backend = match (attributes.forced_backend, names_wayland(), names_x11()) {
             // User is forcing a backend.
             (Some(backend), ..) => backend,
             // Wayland is present.

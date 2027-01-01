@@ -37,6 +37,22 @@ pub(crate) fn stamped_request(url: Url, signal: Option<&AbortSignal>) -> Request
     req
 }
 
+/// The header by which a request says how wide its image is decoded.
+const DECODED_WIDTH: &str = "decoded-width";
+
+/// Note on a request for an image how many pixels wide it's decoded, 0 if only
+/// its size is asked for as long as it's a large one. It's for the embedder's
+/// provider, which takes it off.
+pub(crate) fn note_decoded_width(request: &mut Request, width: u32) {
+    request.headers.insert(DECODED_WIDTH, width.into());
+}
+
+/// Take that off a request, which must not go to a server with it.
+pub fn take_decoded_width(request: &mut Request) -> Option<u32> {
+    let width = request.headers.remove(DECODED_WIDTH)?;
+    width.to_str().ok()?.parse().ok()
+}
+
 /// Carries `@font-face` descriptors from CSS parsing through to font
 /// registration so `parley::Collection::register_fonts` can alias the bytes
 /// under the `font-family` declared in CSS rather than whatever family name
@@ -60,6 +76,9 @@ pub struct FontFaceOverrides {
 #[derive(Clone, Debug)]
 pub enum Resource {
     Raster(ImageType, crate::node::RasterImageData),
+    /// An image of which only the size was read, and its bytes, to decode it
+    /// once its place is known.
+    ImageSize(ImageType, crate::node::RasterImageData, Bytes),
     Image(ImageType, u32, u32, Arc<Vec<u8>>),
     #[cfg(feature = "svg")]
     Svg(ImageType, crate::node::SvgImageData),
@@ -563,6 +582,7 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
 pub struct ImageHandler {
     kind: ImageType,
     limits: Option<ImageDecodeLimits>,
+    size_first: bool,
     signal: Option<AbortSignal>,
 }
 impl ImageHandler {
@@ -570,11 +590,17 @@ impl ImageHandler {
         Self {
             kind,
             limits: None,
+            size_first: false,
             signal: None,
         }
     }
     pub fn with_limits(mut self, limits: Option<ImageDecodeLimits>) -> Self {
         self.limits = limits;
+        self
+    }
+    /// Whether to deliver only the size of a large image.
+    pub fn size_first(mut self, size_first: bool) -> Self {
+        self.size_first = size_first;
         self
     }
     /// The signal of the document's requests, which stops a long decode too.
@@ -598,6 +624,11 @@ impl ImageHandler {
             // still be an SVG, which is parsed below as without limits.
             match image::guess_format(&bytes) {
                 Ok(_) => {
+                    if self.size_first
+                        && let Some(image) = limits.measure_large(&bytes)?
+                    {
+                        return Ok(Resource::ImageSize(self.kind, image, bytes));
+                    }
                     return limits
                         .decode_unless(&bytes, || {
                             self.signal.as_ref().is_some_and(AbortSignal::aborted)

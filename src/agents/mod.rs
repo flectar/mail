@@ -29,6 +29,7 @@ pub use bridge::run_bridge_if_requested;
 pub(crate) use settings::register as register_settings;
 
 use self::protocol::{Request, Response};
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{Core, models::MailRule};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -146,8 +147,8 @@ pub(crate) fn core_ready(runtime: &Handle, data_dir: &Path, core: Arc<Core>) {
         });
     }
     let copies = settings_core.agent_file_copies_dir();
-    runtime.spawn_blocking(move || server::remove_left_copies(&copies));
-    runtime.spawn(async move {
+    runtime.spawn_blocking_task(move || server::remove_left_copies(&copies));
+    runtime.spawn_task(async move {
         match settings_core.get_settings().await {
             Ok(settings) => set_enabled(settings.agent_access.enabled),
             Err(error) => tracing::warn!(%error, "could not read AI agent access at startup"),

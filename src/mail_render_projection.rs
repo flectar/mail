@@ -1,7 +1,8 @@
 //! Slint projection for mailbox fixtures and rendered message frames.
 
 use super::*;
-use crate::email_document::ScannedHtml;
+use crate::email_document::{ScannedHtml, pictures::PictureFile};
+use flectar_mail_core::tasks::SpawnTask as _;
 
 /// Account headings and standard mailboxes for fixture rows. Fixtures carry
 /// folder names rather than folder ids, so custom folders are not projected.
@@ -137,7 +138,7 @@ pub(super) fn text_shown(host: &ReaderRef, html: &str) -> Option<String> {
         .prepare_email_html(html, false)
         .inspect_err(|error| tracing::warn!(%error, "a message's own text could not be read"))
         .ok()
-        .map(|email| email.plain_text.clone())
+        .map(|email| email.plain_text())
 }
 
 /// Remove every actionable part of the previous body on empty/error transitions.
@@ -186,6 +187,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
+    ui.set_remote_images_shown(false);
 }
 
 /// Ask again for a body that couldn't be downloaded. The reader shows it
@@ -200,7 +202,7 @@ pub(super) fn retry_body(
         return;
     };
     host.email().set_body_failure("".into());
-    runtime.spawn(async move { core.retry_body(i64::from(message_id)).await });
+    runtime.spawn_task(async move { core.retry_body(i64::from(message_id)).await });
 }
 
 /// `address` shortened for a menu (flectar_mail_core::link_safety).
@@ -340,6 +342,39 @@ pub(super) fn shown_sender(sender: &str) -> String {
     }
 }
 
+/// The HTML of a message: its own, a page of its text, or one of its preview
+/// while its body isn't here.
+pub(super) fn html_source(email: &MailMessage) -> MessagePage {
+    let text = || email.text.as_deref().filter(|text| !text.trim().is_empty());
+    email
+        .html
+        .clone()
+        .or_else(|| text().map(|text| mail::text_page(text).into()))
+        .unwrap_or_else(|| preview_document(&email.preview).into())
+}
+
+/// `page` read to be laid out, with where its pictures are.
+pub(super) fn scanned(page: &MessagePage) -> ScannedHtml {
+    let file = |file: &flectar_mail_core::message_page::PictureFile| PictureFile {
+        path: file.path.clone(),
+        len: file.len,
+        address_len: file.whole_len(),
+        coming: file.coming.clone().map(crate::remote::once_here),
+    };
+    let files = page.files().iter();
+    let files = files.map(|(address, picture)| (address.clone(), file(picture)));
+    ScannedHtml::with_files(
+        Arc::clone(page.short()),
+        page.whole_len(),
+        Arc::new(files.collect()),
+    )
+}
+
+/// Whatever holds the text of the message shown asks for it again.
+fn text_changed(ui: &ReaderUi) {
+    ui.set_plain_text_version(ui.get_plain_text_version().wrapping_add(1));
+}
+
 pub(super) fn apply_email(
     host: &ReaderRef,
     email: MailMessage,
@@ -386,7 +421,6 @@ pub(super) fn apply_email(
     let reader = host.email();
     reader.set_body_pending(email.body_pending);
     reader.set_body_failure(email.body_failure.as_str().into());
-    reader.set_authored_text(email.text.clone().unwrap_or_default().into());
     let same_message = reader.get_message_id() == email.id;
     crate::remote_images::project(host, &email, same_message && !allow_remote_images);
     let mut scroll = if same_message {
@@ -409,34 +443,56 @@ pub(super) fn apply_email(
     crate::attachment_controller::project(host, &email, same_message);
     ui.set_email_scroll_y(scroll);
 
-    let fallback_html = preview_document(&email.preview);
     // A message the user translated shows its translation (#240), and plain
     // text shows laid out for reading (#544).
-    let translation = crate::translation::shown_html(i64::from(email.id));
-    let plain = translation
-        .is_none()
-        .then(|| crate::plain_text_view::shown_html(&email))
-        .flatten();
-    reader.set_plain_text(translation.is_none() && crate::plain_text_view::shows_plain(&email));
-    reader.set_html_part(email.html_part);
-    // Once its body is in, the message opens the way messages show.
-    if email.html.is_some() && !email.body_pending && !reader.get_default_view_applied() {
-        reader.set_default_view_applied(true);
-        reader.set_reader_mode(crate::plain_text_view::opens_in_reader_mode(&email));
-    }
-    let html = translation
-        .as_deref()
-        .or(plain.as_deref())
-        .or(email.html.as_deref())
-        .unwrap_or(&fallback_html);
+    let translation = crate::translation::shown_html(i64::from(email.id)).map(MessagePage::from);
     email_renderer
         .borrow_mut()
         .set_appearance(crate::message_appearance::EmailAppearance::of(
             &host.colors(),
         ));
+    // An earlier message can arrive while this one is read. What shows by then
+    // stays where it is.
+    let repeated_end = email_renderer
+        .borrow()
+        .repeated_end
+        .clone()
+        .filter(|_| same_message);
+    let look = email_renderer.borrow().appearance();
+    let left_end = email_renderer
+        .borrow()
+        .left_end
+        .clone()
+        .filter(|(id, _)| *id == email.id)
+        .map(|(_, end)| end)
+        .filter(|end| {
+            let compared = end.messages.is_empty() || end.look == look.number();
+            if !compared {
+                // Other colors open what is folded, as in a message that shows.
+                renderer::set_quote_opened(email.id, true);
+            }
+            compared
+        });
+    let repeated_end = left_end
+        .or(repeated_end)
+        .unwrap_or_else(|| email.repeated_end.clone());
+    let plain = translation
+        .is_none()
+        .then(|| crate::plain_text_view::shown_html(&email, repeated_end.text.as_deref()))
+        .flatten()
+        .map(MessagePage::from);
+    reader.set_plain_text(translation.is_none() && crate::plain_text_view::shows_plain(&email));
+    reader.set_html_part(email.html_part);
+    reader.set_opens_in_reader_mode(crate::plain_text_view::opens_in_reader_mode(&email));
+    // Once its body is in, the message opens the way messages show.
+    if email.has_body() && !email.body_pending && !reader.get_default_view_applied() {
+        reader.set_default_view_applied(true);
+        reader.set_reader_mode(reader.get_opens_in_reader_mode());
+    }
+    let page = translation.or(plain).unwrap_or_else(|| html_source(&email));
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    html.hash(&mut hash);
+    page.short().hash(&mut hash);
     let key = (hash.finish(), allow_remote_images);
     if same_message && email_renderer.borrow().loaded_key == Some(key) {
         // Reader mode came on just now if the body reads as its preview did.
@@ -445,7 +501,7 @@ pub(super) fn apply_email(
         }
         return Ok(());
     }
-    let scanned = ScannedHtml::new(html);
+    let scanned = scanned(&page);
     let blocked =
         cfg!(feature = "remote-content") && !allow_remote_images && scanned.has_remote_images();
     if same_message && scroll < 0.0 && ui.get_remote_images_blocked() != blocked {
@@ -456,29 +512,40 @@ pub(super) fn apply_email(
         scroll = (scroll + if blocked { -banner } else { banner }).min(0.0);
     }
     // The source is the message's own, translated or not.
-    ui.set_selected_source(email.html.as_deref().unwrap_or(&fallback_html).into());
+    if ui.get_source_mode() {
+        let page = html_source(&email);
+        if page.files().is_empty() {
+            ui.set_selected_source(page.short().as_ref().into());
+        } else {
+            // Its pictures are read once the reader's state has the message.
+            let reader = host.host();
+            let _ = slint::spawn_local(async move {
+                if let Some(reader) = reader.upgrade() {
+                    reader.ui().invoke_html_source();
+                }
+            });
+        }
+    }
     ui.set_remote_images_blocked(blocked);
+    ui.set_remote_images_shown(allow_remote_images && scanned.has_remote_images());
     ui.set_email_scroll_y(scroll);
     let (viewport_width, viewport_height) = email_viewport_size(host);
     let scale = host.window().scale_factor();
     email_renderer
         .borrow_mut()
         .prepare_for(viewport_width, viewport_height, scale);
-    // An earlier message can arrive while this one is read. What shows by then
-    // stays where it is.
-    let loaded = email.html.is_some() && !email.body_pending;
-    let repeated_end = email_renderer
-        .borrow()
-        .repeated_end
-        .clone()
-        .filter(|_| same_message)
-        .unwrap_or_else(|| email.repeated_end.clone());
-    let look = email_renderer.borrow().appearance();
+    let loaded = email.has_body() && !email.body_pending;
     let repeated = renderer::Repeated {
         end: kept_messages::shown_end(&email, &repeated_end, look),
         open: renderer::quote_is_opened(email.id),
     };
-    email_renderer.borrow_mut().repeated_end = loaded.then_some(repeated_end);
+    {
+        let mut renderer = email_renderer.borrow_mut();
+        renderer.repeated_end = loaded.then_some(repeated_end);
+        if loaded {
+            renderer.left_end = None;
+        }
+    }
     let bookmark = if same_message {
         email_renderer.borrow().selection_bookmark()
     } else {
@@ -511,15 +578,16 @@ pub(super) fn apply_email(
         Err(error) => {
             email_renderer.borrow_mut().clear();
             clear_reader_projection(host);
-            ui.set_selected_plain_text(scanned.text().into());
+            ui.set_has_plain_text(!scanned.text().is_empty());
+            text_changed(&ui);
             reader.set_notice(error.into());
             ui.set_text_mode(true);
             return Ok(());
         }
     };
     reader.set_available(true);
-    // Publish readable text before it is painted, for a message that can't be.
-    ui.set_selected_plain_text(prepared.plain_text.as_str().into());
+    ui.set_has_plain_text(prepared.has_text());
+    text_changed(&ui);
 
     if !use_wgpu {
         let mut renderer = email_renderer.borrow_mut();
@@ -545,7 +613,7 @@ pub(super) fn apply_email(
         // Fitting it to the reader can bring in the sender's styles for
         // another width, which may hide or show text.
         if renderer.layout_count != layouts {
-            ui.set_selected_plain_text(renderer.plain_text().into());
+            text_changed(&ui);
         }
         publish_reader_items(host, &renderer);
         publish_quote(host, &renderer);
@@ -707,9 +775,15 @@ fn publish_quote(host: &ReaderRef, renderer: &GpuEmailRenderer) {
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
     let ui = host.ui();
     let renderer = renderer.borrow();
+    let moved = renderer.view_moved.take();
+    if moved != 0.0 {
+        ui.set_email_scroll_carried(ui.get_email_scroll_carried() - moved);
+        ui.set_email_scroll_y(ui.get_email_scroll_y() - moved);
+    }
     let reader = host.email();
     reader.set_zoom(renderer.zoom);
     reader.set_auto_fit(renderer.auto_fit);
+    reader.set_sections_changed(renderer.sections_changed());
     reader.set_available(renderer.has_document());
     if !renderer.has_document() {
         clear_reader_projection(host);
@@ -745,15 +819,14 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     if let Some(notice) = &renderer.notice {
         reader.set_notice(notice.clone().into());
     }
-    let plain = renderer.plain_text();
-    if !plain.is_empty() {
-        ui.set_selected_plain_text(plain.into());
-    }
+    text_changed(&ui);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuEmailRenderer, MailMessage, apply_email, mailbox_text, release_email_tiles};
+    use super::{
+        GpuEmailRenderer, MailContent, MailMessage, apply_email, mailbox_text, release_email_tiles,
+    };
     use crate::{AppWindow, EmailTile, ReaderRef, ReaderUi};
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -808,12 +881,12 @@ mod tests {
             .unwrap();
             (ui.get_remote_images_blocked(), ui.get_email_scroll_y())
         };
-        let mut email = MailMessage {
+        let mut email = MailMessage::from(MailContent {
             id: 1,
             preview: "Hello".into(),
             body_pending: true,
             ..Default::default()
-        };
+        });
         assert_eq!(show(&email, false), (false, 0.0));
         email.body_pending = false;
         email.html = Some("<p>Hello</p><img src='https://images.invalid/a.png'>".into());

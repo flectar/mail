@@ -9,6 +9,7 @@ use super::{
     Act, NotificationHost, Response, Window, Words, parse_payload, reminders, words::Speech,
 };
 use crate::date_format::{DateFormats, HourCycle};
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::{
     Core, EventReminder, accounts::credentials::CredentialStoreHandle, config::Paths,
     models::MailGrouping, oauth::redirect::OAuthRedirectBrokerHandle,
@@ -130,7 +131,7 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
         .build()
         .map_err(|error| error.to_string())?;
     let handle = runtime.handle().clone();
-    runtime.spawn(async move {
+    runtime.handle().spawn_task(async move {
         let core =
             match Core::start_mail_ui_with_platform(paths, credentials, oauth_redirects).await {
                 Ok(core) => core,
@@ -321,7 +322,7 @@ pub fn remind(services: impl FnOnce() -> Result<EngineServices, String>) {
     reminders::alarm_lost();
     let (sender, looked) = mpsc::channel();
     super::with_core(move |runtime, _| {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let _ = tokio::time::timeout(reminders::LOOK_LIMIT, reminders::look_now()).await;
             let _ = sender.send(());
         });
@@ -354,7 +355,7 @@ pub fn join_meeting(
     let (sender, joined) = mpsc::channel();
     super::with_core(move |runtime, core| {
         let core = Arc::clone(core);
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             let _ = sender.send(reminders::join(&core, event).await);
         });
     });

@@ -4,13 +4,16 @@
 //! main window free to read mail or start another message.
 
 use super::*;
+use crate::email_document::ScannedHtml;
 use crate::mail::{DraftRefused, NotQueued, NotSent};
+use crate::renderer::Repeated;
 use crate::rich_compose::{EditMark, EditState, PastedLayout};
 use flectar_mail_core::missing_files::WhyMissing;
 use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
     SenderIdentity, Settings, Signature,
 };
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::SharedString;
 #[cfg(desktop)]
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -181,7 +184,7 @@ pub(super) struct ComposeSession {
     touch_down: Cell<Option<(f32, f32)>>,
     /// Whether the system's magnifier shows the text under a finger.
     magnifying: Cell<bool>,
-    contacts: RefCell<Vec<Address>>,
+    suggestions: RefCell<suggestions::Suggestions>,
     contact_lookup: company_directory::Lookup,
     /// The translation the Translate dialog waits for.
     translation: RefCell<Option<tokio::task::AbortHandle>>,
@@ -1438,7 +1441,7 @@ impl Composers {
             editor: Rc::default(),
             touch_down: Cell::new(None),
             magnifying: Cell::new(false),
-            contacts: RefCell::default(),
+            suggestions: RefCell::default(),
             contact_lookup: company_directory::Lookup::default(),
             translation: RefCell::default(),
             google_translates: Cell::new(false),
@@ -1824,12 +1827,16 @@ impl Composers {
                 host.email().get_body_pending() || !as_written
             })
             .filter(|_| !source.shows_messages)
-            .map(|host| {
+            .and_then(|host| {
                 if host.email().get_body_pending() {
-                    return original_text::quoted_as_shown(&host, &source);
+                    return Some(original_text::quoted_as_shown(&host, &source));
                 }
                 if crate::translation::shown_html(source.message_id).is_none() {
-                    return host.ui().get_selected_plain_text().to_string();
+                    let ui = host.ui();
+                    return ui.get_has_plain_text().then(|| {
+                        ui.invoke_plain_text(ui.get_plain_text_version())
+                            .to_string()
+                    });
                 }
                 // A translation isn't what the sender wrote, so their HTML
                 // is read as the reader would show it.
@@ -1838,7 +1845,6 @@ impl Composers {
                     .as_deref()
                     .filter(|_| host.email().get_html_part())
                     .and_then(|html| text_shown(&host, html))
-                    .unwrap_or_default()
             })
             .unwrap_or_default();
         let prepared =
@@ -2226,7 +2232,7 @@ impl Composers {
         let (core, row) = (core.clone(), row.clone());
         let mut loading = self
             .runtime
-            .spawn(async move { core.load_draft(&row).await });
+            .spawn_task(async move { core.load_draft(&row).await });
         let soon = self
             .runtime
             .block_on(async { tokio::time::timeout(OPENS_AT_ONCE, &mut loading).await });
@@ -2897,17 +2903,18 @@ impl ComposeSession {
             // the reader's 16px default. A plain-text message shows the
             // original as the text that goes out.
             let html = if self.plain_text.get() {
-                plain_text::plain_quote_html(&quote.plain)
+                ScannedHtml::new(&plain_text::plain_quote_html(&quote.plain))
             } else {
-                format!(
-                    "<body style=\"margin:8px 0;font-size:{}px\">{}</body>",
-                    crate::compose_editor::FONT_SIZE_LOGICAL,
-                    quote.html
-                )
+                let body = format!(
+                    "<body style=\"margin:8px 0;font-size:{}px\">",
+                    crate::compose_editor::FONT_SIZE_LOGICAL
+                );
+                ScannedHtml::between(&body, &quote.html, "</body>")
             };
             // An original the renderer can't lay out shows as its text, as
             // the reader shows such a message; what is sent stays the same.
-            let prepared = renderer.prepare_email_html(&html, false).or_else(|error| {
+            let prepared = renderer.prepare_scanned_html(&html, false, &Repeated::default());
+            let prepared = prepared.or_else(|error| {
                 tracing::warn!(%error, "quoted message shown as text");
                 renderer.prepare_email_html(&plain_text::plain_quote_html(&quote.plain), false)
             });
@@ -3199,12 +3206,11 @@ impl ComposeSession {
         }
         self.watch_window(handle);
         window_controller::window_opened();
-        match handle.show() {
-            Ok(()) => crate::window_places::shown(crate::window_places::Kind::Composer, handle),
-            Err(error) => host.ui().set_notice(
+        if let Err(error) = handle.show() {
+            host.ui().set_notice(
                 UiMessage::detail("Could not open composer: {}", error),
                 true,
-            ),
+            );
         }
     }
 
@@ -3220,7 +3226,9 @@ impl ComposeSession {
         let modifiers = std::cell::Cell::new(winit::keyboard::ModifiersState::empty());
         window.window().on_winit_window_event(move |native, event| {
             use winit::event::WindowEvent;
-            if !matches!(event, WindowEvent::RedrawRequested) {
+            if matches!(event, WindowEvent::RedrawRequested) {
+                crate::spare_frames::drawn();
+            } else {
                 crate::memory::window_used();
             }
             if let WindowEvent::KeyboardInput { event, .. } = event
@@ -3347,7 +3355,7 @@ impl ComposeSession {
         self.document.borrow_mut().reset();
         self.editor.borrow_mut().release();
         self.contact_lookup.cancel();
-        self.contacts.borrow_mut().clear();
+        *self.suggestions.borrow_mut() = suggestions::Suggestions::default();
         *self.intent.borrow_mut() = ComposeIntent::default();
         *self.draft_hold.borrow_mut() = None;
         *self.quote.borrow_mut() = None;
@@ -3372,7 +3380,7 @@ impl ComposeSession {
         }
         // What the composer held is freed; return it once the app goes
         // still, even when nothing is touched in the main window.
-        crate::memory::release_free_heap_when_idle();
+        crate::memory::window_used();
         let Some(composers) = self.composers() else {
             return;
         };
@@ -4363,7 +4371,7 @@ impl ComposeSession {
         );
         let download =
             crate::signature_pictures::embed(html.to_owned(), crate::remote::load_picture);
-        let task = composers.runtime.spawn(download);
+        let task = composers.runtime.spawn_task(download);
         let weak = self.this.clone();
         let abort = task.abort_handle();
         let spawned = slint::spawn_local(async move {
@@ -4533,7 +4541,7 @@ impl ComposeSession {
             return;
         };
         let answered = self.intent.borrow().in_reply_to_message_id;
-        let task = composers.runtime.spawn(async move {
+        let task = composers.runtime.spawn_task(async move {
             let settings = core.translation_settings().await?;
             let targets = core.translation_targets().await?;
             let language = match answered {
@@ -4634,7 +4642,7 @@ impl ComposeSession {
         self.google_translates
             .set(crate::translation::with_google());
         let html = crate::rich_compose::without_copied_mark(&html).to_owned();
-        let task = composers.runtime.spawn(async move {
+        let task = composers.runtime.spawn_task(async move {
             if plain {
                 core.translate_draft_text(text, target).await
             } else {
@@ -4822,7 +4830,7 @@ impl ComposeSession {
         ui.set_notice(UiMessage::plain("Asking the AI server…"), false);
         let task = composers
             .runtime
-            .spawn(async move { core.ai_rewrite(text, instruction).await });
+            .spawn_task(async move { core.ai_rewrite(text, instruction).await });
         let weak = self.this.clone();
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
@@ -5086,6 +5094,9 @@ impl ComposeSession {
         };
         let dragged =
             self.select_from_surface(&host, |editor, document, width, scale, style, preedit| {
+                editor.set_press_time(
+                    i_slint_core::window::WindowInner::from_pub(host.window()).last_press(),
+                );
                 editor.handle_pointer(
                     document,
                     document.selection(),
@@ -5800,7 +5811,7 @@ impl ComposeSession {
         let Ok(index) = usize::try_from(index) else {
             return current_recipients;
         };
-        let Some(contact) = self.contacts.borrow().get(index).cloned() else {
+        let Some(contact) = self.suggested_contact(index, &current_recipients) else {
             return current_recipients;
         };
         let recipients = complete_compose_recipient(current_recipients.as_str(), &contact);
@@ -6145,7 +6156,7 @@ impl ComposeSession {
                     let monitor = core.clone();
                     let updates = composers.send_updates.clone();
                     let action_id = queued.action_id;
-                    composers.runtime.spawn(async move {
+                    composers.runtime.spawn_task(async move {
                         let result = monitor.wait_for_send(action_id).await;
                         let _ = updates.send(ComposeSendUpdate { action_id, result }).await;
                     });
@@ -6480,7 +6491,7 @@ impl ComposeSession {
             .set(self.preferences_generation.get().wrapping_add(1));
         let expected = self.preferences_generation.get();
         self.preferences_loading.set(true);
-        let task = composers.runtime.spawn(async move {
+        let task = composers.runtime.spawn_task(async move {
             account_mail_preferences::cached_preferences(&core, i64::from(account_id)).await
         });
         let abort = task.abort_handle();
@@ -6805,7 +6816,7 @@ impl ComposeSession {
         };
         // Saving holds the composer, as sending does, so it saves once.
         ui.set_sending(true);
-        let task = composers.runtime.spawn(async move {
+        let task = composers.runtime.spawn_task(async move {
             let saved = core
                 .save_signature(signature)
                 .await
@@ -7172,6 +7183,14 @@ mod tests {
         setup_on(current_thread())
     }
 
+    /// [`setup`], with what wakes the interface handed over for the test to run.
+    pub(super) fn setup_with_events() -> (Setup, std::sync::mpsc::Receiver<Event>) {
+        let (events, received) = std::sync::mpsc::channel();
+        let documents = documents::default_provider();
+        let setup = setup_with(Windows(Some(events)), documents, current_thread());
+        (setup, received)
+    }
+
     fn current_thread() -> tokio::runtime::Runtime {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -7209,7 +7228,7 @@ mod tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         );
         state.connected_accounts = vec![Account {
             id: 1,

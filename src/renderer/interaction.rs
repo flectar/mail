@@ -17,6 +17,18 @@ pub(crate) struct SelectionBookmark {
 /// selection extension begins (matches Android's 8dp touch slop).
 const LONG_PRESS_TOUCH_SLOP: f32 = 8.0;
 
+impl super::PreparedEmail {
+    /// `section` opens or closes. Whether the end that repeats an earlier
+    /// message is open is remembered by itself (renderer/quotes.rs).
+    fn section_changes(&mut self, section: NodeId) {
+        let repeated = self
+            .document
+            .get_node(section)
+            .is_some_and(super::quotes::is_repeated);
+        self.sections_changed |= !repeated;
+    }
+}
+
 impl GpuEmailRenderer {
     pub(super) fn pointer_input(
         &mut self,
@@ -44,9 +56,9 @@ impl GpuEmailRenderer {
                     .then(|| details::clicked_section(&email.document, x, y))
                     .flatten()
                     .map(|section| (x, y, section));
-                let now = Instant::now();
-                self.click_count = if self.last_pointer_down.is_some_and(|(time, px, py)| {
-                    now.duration_since(time) < Duration::from_millis(500)
+                let press = self.press_time;
+                self.click_count = if self.last_pointer_down.is_some_and(|(last, px, py)| {
+                    press.since(last) < Duration::from_millis(500)
                         && (px - x).abs() < 4.0
                         && (py - y).abs() < 4.0
                 }) {
@@ -54,7 +66,7 @@ impl GpuEmailRenderer {
                 } else {
                     1
                 };
-                self.last_pointer_down = Some((now, x, y));
+                self.last_pointer_down = Some((press, x, y));
                 if kind == "long-press" {
                     self.click_count = 2;
                 }
@@ -70,7 +82,13 @@ impl GpuEmailRenderer {
                     self.selection_focus = Some((id, offset));
                     if self.click_count >= 2 {
                         self.press_link = None;
-                        let range = text::unit_at(inline, cursor, self.click_count == 3);
+                        let range = text::unit_at(
+                            &email.document,
+                            id,
+                            inline,
+                            cursor,
+                            self.click_count == 3,
+                        );
                         self.selection_anchor = Some((id, range.start));
                         self.selection_focus = Some((id, range.end));
                         self.focus_affinity = Affinity::Upstream;
@@ -110,7 +128,13 @@ impl GpuEmailRenderer {
                             // grows a word (or paragraph) at a time and keeps the
                             // first one, so a finger that shifts a little while it
                             // lifts doesn't cut the word short.
-                            let here = text::unit_at(inline, cursor, self.click_count == 3);
+                            let here = text::unit_at(
+                                &email.document,
+                                id,
+                                inline,
+                                cursor,
+                                self.click_count == 3,
+                            );
                             let rank = |pos| position_rank(&self.unit_order, pos);
                             if rank((id, here.start)) < rank((unit, start)) {
                                 self.selection_anchor = Some((unit, end));
@@ -214,6 +238,13 @@ impl GpuEmailRenderer {
         self.toggle_section_node(section);
         true
     }
+    /// Whether the user, find in page or a link followed opened or closed a
+    /// section. The message prepared again has them as it was sent.
+    pub(crate) fn sections_changed(&self) -> bool {
+        self.email
+            .as_ref()
+            .is_some_and(|email| email.sections_changed)
+    }
     fn toggle_section_node(&mut self, section: NodeId) {
         let Some(email) = self.email.as_mut() else {
             return;
@@ -226,6 +257,7 @@ impl GpuEmailRenderer {
         self.long_press_origin = None;
         self.handle_drags_anchor = None;
         details::toggle(&mut email.document, section);
+        email.section_changes(section);
         self.relayout_now();
     }
     pub fn take_activation(&mut self) -> Option<String> {
@@ -324,6 +356,7 @@ impl GpuEmailRenderer {
             let Some(email) = self.email.as_mut() else {
                 break;
             };
+            email.section_changes(section);
             details::open_section(&mut email.document, section);
             if !self.relayout_now() {
                 break;

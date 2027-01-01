@@ -21,10 +21,15 @@ const PASTE_LIMIT: usize = 60_000;
 /// subject.
 const FILE_NAME: &str = "email.html";
 
+/// What goes on once a message's HTML is there.
+type Then = Box<dyn FnOnce(slint::SharedString)>;
+
 /// What a report needs from the app: the open mail data, whose settings
-/// choose the folder a saved file starts in, and where files and links go.
+/// choose the folder a saved file starts in, the HTML source of the message a
+/// reader shows, and where files and links go.
 struct Reporter {
     core: Box<dyn Fn() -> Option<Arc<Core>>>,
+    source: Box<dyn Fn(ReaderKey, Then)>,
     runtime: tokio::runtime::Handle,
     documents: Arc<dyn DocumentProvider>,
     temp_dir: PathBuf,
@@ -36,10 +41,12 @@ thread_local! {
     static REPORTER: RefCell<Option<Rc<Reporter>>> = const { RefCell::new(None) };
 }
 
-/// `core` returns the open mail data.
+/// `core` returns the open mail data, and `source` hands on the HTML a reader
+/// shows.
 pub(super) fn register(
     app: &AppWindow,
     core: impl Fn() -> Option<Arc<Core>> + 'static,
+    source: impl Fn(ReaderKey, Then) + 'static,
     runtime: &tokio::runtime::Handle,
     documents: Arc<dyn DocumentProvider>,
     temp_dir: PathBuf,
@@ -47,6 +54,7 @@ pub(super) fn register(
 ) {
     REPORTER.set(Some(Rc::new(Reporter {
         core: Box::new(core),
+        source: Box::new(source),
         runtime: runtime.clone(),
         documents,
         temp_dir,
@@ -68,9 +76,21 @@ pub(super) fn report(reader: &ReaderRef) {
     let Some(reporter) = REPORTER.with_borrow(Clone::clone) else {
         return;
     };
-    let app = reader.app();
     let url = issue_url(&Environment::from_reader(reader).describe());
-    let html = reader.ui().get_selected_source();
+    let host = reader.host();
+    let source = Rc::clone(&reporter);
+    (source.source)(
+        reader.key(),
+        Box::new(move |html| {
+            if let Some(reader) = host.upgrade() {
+                report_with(&reporter, &reader, &url, html);
+            }
+        }),
+    );
+}
+
+fn report_with(reporter: &Rc<Reporter>, reader: &ReaderRef, url: &str, html: slint::SharedString) {
+    let app = reader.app();
     if fits_in_issue(&html) {
         if !html.is_empty() {
             crate::renderer_input_controller::copy_text(reader, html.into());
@@ -78,7 +98,7 @@ pub(super) fn report(reader: &ReaderRef) {
                 "Copied HTML source. Paste it into the issue.",
             ));
         }
-        open_form(app, &reporter.opener, &url);
+        open_form(app, &reporter.opener, url);
         return;
     }
     // The browser would cover a save dialog opened after it, so the form
@@ -93,7 +113,8 @@ pub(super) fn report(reader: &ReaderRef) {
         html.into(),
     );
     let weak = app.as_weak();
-    let finished = Rc::clone(&reporter);
+    let finished = Rc::clone(reporter);
+    let url = url.to_owned();
     crate::documents::run_request(&reporter.runtime, request, move |result| {
         finished.saving.set(false);
         if let Some(app) = weak.upgrade() {
@@ -120,7 +141,7 @@ fn save_html(
     html: String,
 ) -> DocumentFuture<bool> {
     Box::pin(async move {
-        let file = tokio::task::spawn_blocking(move || stage(&temp_dir, &html))
+        let file = flectar_mail_core::tasks::spawn_blocking(move || stage(&temp_dir, &html))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
@@ -552,7 +573,6 @@ mod tests {
             clock.set(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
         }
-        app.global::<ReaderUi>().set_selected_source(SOURCE.into());
         app.global::<ReaderUi>().set_remote_images_blocked(true);
         app.global::<RendererSettings>().set_active("gpu".into());
         app.global::<EmailReader>().set_zoom(0.85);
@@ -568,6 +588,7 @@ mod tests {
         register(
             &app,
             || None,
+            |_, then| then(SOURCE.into()),
             runtime.handle(),
             Arc::new(Exports::default()),
             std::env::temp_dir(),

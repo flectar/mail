@@ -36,6 +36,10 @@ struct Server {
     drop_at_delete: Option<usize>,
     /// The connection drops instead of answering this RETR of a session.
     drop_at_retrieve: Option<usize>,
+    /// The RETR of this UIDL is answered only once the test says so.
+    held: Option<(String, Arc<tokio::sync::Notify>)>,
+    /// How many RETR were followed by another command before their answer.
+    asked_ahead: usize,
     sessions: Vec<Vec<String>>,
 }
 
@@ -50,6 +54,8 @@ impl Server {
             kept: HashSet::new(),
             drop_at_delete: None,
             drop_at_retrieve: None,
+            held: None,
+            asked_ahead: 0,
             sessions: Vec::new(),
         }
     }
@@ -176,6 +182,22 @@ async fn session(tcp: tokio::net::TcpStream, server: Shared) {
             .last_mut()
             .unwrap()
             .push(line.clone());
+        if line.starts_with("RETR") {
+            // A client that asks ahead has sent its next command by now.
+            let next = tokio::time::timeout(Duration::from_millis(20), reader.fill_buf()).await;
+            let ahead = matches!(next, Ok(Ok(next)) if !next.is_empty());
+            let held = {
+                let mut server = server.lock().unwrap();
+                server.asked_ahead += usize::from(ahead);
+                server.held.clone()
+            };
+            let number = line.split(' ').nth(1).and_then(|word| word.parse().ok());
+            if let Some((uidl, release)) = held
+                && number.is_some_and(|number: usize| maildrop[number - 1].uidl == uidl)
+            {
+                release.notified().await;
+            }
+        }
         let mut words = line.split(' ');
         let command = words.next().unwrap_or_default().to_ascii_uppercase();
         let index = |word: Option<&str>| {
@@ -200,6 +222,18 @@ async fn session(tcp: tokio::net::TcpStream, server: Shared) {
             }
             "USER" => b"+OK\r\n".to_vec(),
             "PASS" => pass_reply.unwrap_or("+OK\r\n").as_bytes().to_vec(),
+            "STAT" => {
+                let sizes = maildrop.iter().zip(&deleted);
+                let sizes = sizes.filter(|(_, deleted)| !**deleted);
+                let sizes = sizes.map(|(message, _)| message.raw.len());
+                format!("+OK {} {}\r\n", sizes.clone().count(), sizes.sum::<usize>()).into_bytes()
+            }
+            "UIDL" if line.contains(' ') => match index(words.next()) {
+                Some(index) if !deleted[index] => {
+                    format!("+OK {} {}\r\n", index + 1, maildrop[index].uidl).into_bytes()
+                }
+                _ => b"-ERR no such message\r\n".to_vec(),
+            },
             "UIDL" => {
                 let mut reply = String::from("+OK\r\n");
                 for (index, message) in maildrop.iter().enumerate() {
@@ -288,7 +322,7 @@ struct Fixture {
     config: AccountConfig,
     server: Shared,
     /// What the account's worker keeps between sessions.
-    catch_up: Mutex<Option<CatchUp>>,
+    seen: Mutex<Seen>,
 }
 
 async fn fixture(maildrop: Vec<Stored>) -> Fixture {
@@ -349,21 +383,21 @@ async fn fixture(maildrop: Vec<Stored>) -> Fixture {
         ctx,
         config,
         server,
-        catch_up: Mutex::new(None),
+        seen: Mutex::new(Seen::default()),
     }
 }
 
 impl Fixture {
     async fn sync(&self) -> std::result::Result<Synced, Failure> {
-        let mut catch_up = self.catch_up.lock().unwrap().take();
-        let synced = sync(&self.ctx, &self.config, &mut catch_up).await;
-        *self.catch_up.lock().unwrap() = catch_up;
+        let mut seen = std::mem::take(&mut *self.seen.lock().unwrap());
+        let synced = sync(&self.ctx, &self.config, &mut seen).await;
+        *self.seen.lock().unwrap() = seen;
         synced
     }
 
     /// Start the account's worker again, as a new launch of the app does.
     fn restart(&self) {
-        *self.catch_up.lock().unwrap() = None;
+        *self.seen.lock().unwrap() = Seen::default();
     }
 
     async fn queued_notifications(&self) -> i64 {
@@ -645,10 +679,207 @@ async fn a_message_downloaded_but_never_committed_is_imported_once_later() {
         })
         .await
         .unwrap();
+    fixture.restart();
     fixture.sync().await.unwrap();
     assert_eq!(fixture.inbox().await, ["Lost commit"]);
     fixture.sync().await.unwrap();
     assert_eq!(fixture.inbox().await, ["Lost commit"]);
+}
+
+#[tokio::test]
+async fn many_messages_come_in_groups_asked_for_ahead() {
+    let count = GROUP_MESSAGES * 2 + 5;
+    let mut mail: Vec<Stored> = (0..count)
+        .map(|index| recent(&index.to_string(), &format!("Number {index}")))
+        .collect();
+    // Dot-stuffed, larger than a group, and one the account has twice.
+    mail[3]
+        .raw
+        .extend(b".a line\r\n".repeat(GROUP_BYTES as usize / 8));
+    mail[9].raw = mail[10].raw.clone();
+    let fixture = fixture(mail.clone()).await;
+    fixture
+        .server
+        .lock()
+        .unwrap()
+        .refused
+        .insert("uidl-20".into());
+    assert!(matches!(fixture.sync().await, Ok(Synced::Complete)));
+    assert!(fixture.server.lock().unwrap().asked_ahead > GROUP_MESSAGES);
+    // Newest first, each once, and what one group didn't get is not lost.
+    let expected: Vec<String> = (1..=count)
+        .rev()
+        .map(|number| format!("RETR {number}"))
+        .collect();
+    assert_eq!(fixture.retrieved(), expected);
+    let subjects: Vec<String> = (0..count)
+        .rev()
+        .filter(|index| ![9, 20].contains(index))
+        .map(|index| format!("Number {index}"))
+        .collect();
+    assert_eq!(fixture.inbox().await, subjects);
+    let mut originals = Vec::new();
+    for path in fixture.originals().await {
+        originals.push(std::fs::read(path).unwrap());
+    }
+    originals.sort();
+    let mut sent: Vec<Vec<u8>> = mail
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| ![9, 20].contains(index))
+        .map(|(_, message)| message.raw.clone())
+        .collect();
+    sent.sort();
+    assert!(originals == sent);
+    assert!(fixture.scratch().await.is_empty());
+    let known = fixture.known().await;
+    assert_eq!(known["uidl-9"].state, UidlState::Matched);
+    assert_eq!(known["uidl-20"].state, UidlState::Failed);
+}
+
+#[tokio::test]
+async fn a_server_without_pipelining_is_asked_for_one_message_at_a_time() {
+    let fixture = fixture((0..5).map(|id| recent(&id.to_string(), "Mail")).collect()).await;
+    fixture.server.lock().unwrap().capabilities = vec!["USER", "UIDL", "TOP"];
+    assert!(matches!(fixture.sync().await, Ok(Synced::Complete)));
+    assert_eq!(fixture.inbox().await.len(), 5);
+    assert_eq!(fixture.server.lock().unwrap().asked_ahead, 0);
+}
+
+#[tokio::test]
+async fn new_mail_does_not_wait_for_a_large_message_behind_it() {
+    let fixture = fixture(vec![recent("a", "Backlog")]).await;
+    fixture.sync().await.unwrap();
+    let mut large = recent("b", "Large");
+    large
+        .raw
+        .extend(b"A line.\r\n".repeat(LARGE_MESSAGE as usize / 8));
+    assert!((large.raw.len() as u64) < GROUP_BYTES);
+    let release = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut server = fixture.server.lock().unwrap();
+        server.maildrop.extend([large, recent("c", "Small")]);
+        server.held = Some(("uidl-b".into(), release.clone()));
+    }
+    let (synced, shown) = tokio::join!(fixture.sync(), async {
+        let shown = tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.inbox().await != ["Backlog", "Small"] {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        release.notify_one();
+        shown
+    });
+    assert!(shown.is_ok());
+    assert!(matches!(synced, Ok(Synced::Complete)));
+    assert_eq!(fixture.inbox().await, ["Backlog", "Small", "Large"]);
+}
+
+#[tokio::test]
+async fn what_arrived_before_the_connection_dropped_is_kept() {
+    let mail = (0..40).map(|id| recent(&id.to_string(), "Mail")).collect();
+    let fixture = fixture(mail).await;
+    fixture.server.lock().unwrap().drop_at_retrieve = Some(36);
+    assert!(fixture.sync().await.is_err());
+    assert_eq!(fixture.inbox().await.len(), 35);
+    assert_eq!(fixture.originals().await.len(), 35);
+    let session = fixture.last_session();
+    assert!(!session.iter().any(|command| command == "QUIT"));
+
+    fixture.server.lock().unwrap().drop_at_retrieve = None;
+    assert!(matches!(fixture.sync().await, Ok(Synced::Complete)));
+    assert_eq!(fixture.retrieved().len(), 5);
+    assert_eq!(fixture.inbox().await.len(), 40);
+}
+
+#[tokio::test]
+async fn one_message_the_store_refuses_does_not_hold_up_its_group() {
+    let mail = (0..6)
+        .map(|id| recent(&id.to_string(), &format!("Number {id}")))
+        .collect();
+    let fixture = fixture(mail).await;
+    fixture
+        .ctx
+        .db
+        .write(|conn| {
+            Ok(conn.execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN new.subject = 'Number 2'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )?)
+        })
+        .await
+        .unwrap();
+    assert!(fixture.sync().await.is_err());
+    // Those before it are here, with their files and no others.
+    assert_eq!(fixture.inbox().await, ["Number 5", "Number 4", "Number 3"]);
+    assert_eq!(fixture.originals().await.len(), 3);
+    assert!(fixture.scratch().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_unchanged_mailbox_is_not_listed_again() {
+    let mut fixture = fixture(vec![recent("a", "First"), recent("b", "Second")]).await;
+    let listed = |fixture: &Fixture| fixture.last_session().iter().any(|line| line == "LIST");
+    fixture.sync().await.unwrap();
+    assert!(listed(&fixture));
+    assert!(matches!(fixture.sync().await, Ok(Synced::Complete)));
+    assert!(!listed(&fixture));
+    assert_eq!(fixture.last_session().last().unwrap(), "QUIT");
+
+    // Mail that came in place of another of the same size.
+    let twin = recent("c", "Second");
+    fixture.server.lock().unwrap().maildrop[1] = twin;
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.retrieved(), ["RETR 2"]);
+    fixture.sync().await.unwrap();
+    assert!(!listed(&fixture));
+
+    // A setting that decides what to do there, and what it then finds due.
+    fixture.config.settings.keep_on_server = KeepOnServer::UntilDeleted;
+    fixture.sync().await.unwrap();
+    assert!(listed(&fixture));
+    fixture.sync().await.unwrap();
+    assert!(!listed(&fixture));
+    fixture.delete_here("First").await;
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.removed(), ["DELE 1"]);
+    // Its numbers are from before that.
+    fixture.sync().await.unwrap();
+    assert!(listed(&fixture));
+
+    // A message to be tried again, once it is time.
+    {
+        let mut server = fixture.server.lock().unwrap();
+        server.maildrop.push(recent("d", "Refused"));
+        server.refused.insert("uidl-d".into());
+    }
+    fixture.sync().await.unwrap();
+    fixture.sync().await.unwrap();
+    assert!(!listed(&fixture));
+    fixture
+        .ctx
+        .db
+        .write(|conn| {
+            Ok(conn.execute(
+                "UPDATE pop3_uidls SET retry_at = 1 WHERE state = 'failed'",
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.retrieved(), ["RETR 2"]);
+}
+
+#[tokio::test]
+async fn a_server_that_keeps_no_mail_is_always_listed() {
+    let fixture = fixture(vec![recent("a", "First")]).await;
+    hand_over_oldest_first(&fixture, 250);
+    for _ in 0..3 {
+        fixture.sync().await.unwrap();
+        assert!(fixture.last_session().iter().any(|line| line == "LIST"));
+    }
 }
 
 #[tokio::test]
@@ -765,9 +996,7 @@ async fn a_session_uses_the_stored_mail_history() {
     ));
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let CoreEvent::AccountState { sync_state, .. } = events.recv().await.unwrap()
-                && sync_state == "idle"
-            {
+            if let CoreEvent::NetworkState { online: true } = events.recv().await.unwrap() {
                 break;
             }
         }
@@ -1088,9 +1317,7 @@ async fn the_networks_return_waits_for_the_server_login_delay() {
     let worker = tokio::spawn(run(fixture.ctx.clone(), fixture.config.clone(), inputs));
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            if let Ok(CoreEvent::AccountState { sync_state, .. }) = events.recv().await
-                && sync_state == "idle"
-            {
+            if let Ok(CoreEvent::NetworkState { online: true }) = events.recv().await {
                 return;
             }
         }

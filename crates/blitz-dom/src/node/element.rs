@@ -69,7 +69,8 @@ pub struct ElementData {
 
     pub mask_images: ThinVec<Option<ImageResourceData>>,
 
-    pub content_image: Option<ImageResourceData>,
+    /// The image that `content: url()` shows instead of what the element holds.
+    pub content_image: Option<Box<ImageResourceData>>,
 
     /// Parley text layout (elements with inline inner display mode only)
     pub inline_layout_data: Option<Box<TextLayout>>,
@@ -133,6 +134,9 @@ pub struct LayoutData {
     /// Temporary table-cell style used only during layout; authored paint styles stay intact.
     pub(crate) style_override: Option<style::servo_arc::Arc<style::properties::ComputedValues>>,
     pub cache: Cache,
+    /// Whether a box inside was laid out since for another size, so that the
+    /// layout in `cache` no longer says where the boxes inside are.
+    pub(crate) layout_outdated: bool,
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
     pub scroll_offset: crate::Point<f64>,
@@ -151,6 +155,7 @@ impl LayoutData {
         Self {
             style_override: None,
             cache: Cache::new(),
+            layout_outdated: false,
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             scroll_offset: crate::Point::ZERO,
@@ -171,6 +176,17 @@ impl Default for LayoutData {
 /// Shared read-only default returned by accessors for nodes whose
 /// [`LayoutData`] has never been allocated.
 pub(crate) static DEFAULT_LAYOUT_DATA: LayoutData = LayoutData::new();
+
+/// Parse the text of a style attribute.
+pub(crate) fn parse_style(css: &str, url: &UrlExtraData) -> PropertyDeclarationBlock {
+    parse_style_attribute(
+        &crate::util::rewrite_legacy_word_break(css),
+        url,
+        None,
+        QuirksMode::NoQuirks,
+        CssRuleType::Style,
+    )
+}
 
 impl ElementData {
     /// This element's layout output state, or a shared default if layout has
@@ -716,15 +732,9 @@ impl ElementData {
     }
 
     pub fn flush_style_attribute(&mut self, guard: &SharedRwLock, url_extra_data: &UrlExtraData) {
-        self.style_attribute = self.attr(local_name!("style")).map(|style_str| {
-            ServoArc::new(guard.wrap(parse_style_attribute(
-                &crate::util::rewrite_legacy_word_break(style_str),
-                url_extra_data,
-                None,
-                QuirksMode::NoQuirks,
-                CssRuleType::Style,
-            )))
-        });
+        self.style_attribute = self
+            .attr(local_name!("style"))
+            .map(|style_str| ServoArc::new(guard.wrap(parse_style(style_str, url_extra_data))));
     }
 
     pub fn set_style_property(
@@ -911,7 +921,7 @@ pub struct RasterImageData {
     pub width: u32,
     /// The height of the image
     pub height: u32,
-    /// The pixels, from top to bottom.
+    /// The pixels, from top to bottom. None while only the size is known.
     pub strips: Arc<[RasterImageStrip]>,
     /// Whether an image in several strips is known to have no transparent
     /// pixel.
@@ -973,6 +983,23 @@ impl RasterImageData {
             strips,
             opaque: rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
         }
+    }
+
+    /// An image of which only the size is known, so that it can be laid out.
+    pub fn of_size(width: u32, height: u32) -> Self {
+        Self {
+            pixel_width: 0,
+            pixel_height: 0,
+            width,
+            height,
+            strips: Arc::new([]),
+            opaque: false,
+        }
+    }
+
+    /// Whether only its size is known yet.
+    pub fn is_only_size(&self) -> bool {
+        self.strips.is_empty()
     }
 
     /// The bytes its pixels take.

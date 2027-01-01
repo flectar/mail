@@ -22,7 +22,7 @@ impl TouchHandler for WinitState {
         _: &QueueHandle<Self>,
         touch: &WlTouch,
         _: u32,
-        _: u32,
+        time: u32,
         surface: WlSurface,
         id: i32,
         position: (f64, f64),
@@ -54,6 +54,7 @@ impl TouchHandler for WinitState {
                 location: location.to_physical(scale_factor),
                 force: None,
                 id: id as u64,
+                time: Some(time),
             }),
             window_id,
         );
@@ -65,7 +66,7 @@ impl TouchHandler for WinitState {
         _: &QueueHandle<Self>,
         touch: &WlTouch,
         _: u32,
-        _: u32,
+        time: u32,
         id: i32,
     ) {
         let seat_state = match self.seats.get_mut(&touch.seat().id()) {
@@ -97,6 +98,7 @@ impl TouchHandler for WinitState {
                 location: touch_point.location.to_physical(scale_factor),
                 force: None,
                 id: id as u64,
+                time: Some(time),
             }),
             window_id,
         );
@@ -107,7 +109,7 @@ impl TouchHandler for WinitState {
         _: &Connection,
         _: &QueueHandle<Self>,
         touch: &WlTouch,
-        _: u32,
+        time: u32,
         id: i32,
         position: (f64, f64),
     ) {
@@ -142,6 +144,7 @@ impl TouchHandler for WinitState {
                 location: touch_point.location.to_physical(scale_factor),
                 force: None,
                 id: id as u64,
+                time: Some(time),
             }),
             window_id,
         );
@@ -174,6 +177,7 @@ impl TouchHandler for WinitState {
                     location,
                     force: None,
                     id: id as u64,
+                    time: None,
                 }),
                 window_id,
             );

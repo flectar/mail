@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::raw::{c_char, c_int, c_long, c_ulong};
 use std::slice;
 use std::sync::{Arc, Mutex};
@@ -27,7 +27,7 @@ use crate::event::{
 };
 use crate::event_loop::ActiveEventLoop as RootAEL;
 use crate::keyboard::ModifiersState;
-use crate::platform_impl::common::xkb::{self, XkbState};
+use crate::platform_impl::common::xkb::{self, reset_dead_keys, XkbState};
 use crate::platform_impl::platform::common::xkb::Context;
 use crate::platform_impl::platform::x11::ime::{
     ImeEvent, ImeEventReceiver, ImeRequest, ImeSpots, QuietSpot,
@@ -76,6 +76,8 @@ pub struct EventProcessor {
     pub xmodmap: util::ModifierKeymap,
     pub is_composing: bool,
     pub ime_spots: ImeSpots,
+    /// The windows that allow IME, as they do while a text has the focus.
+    pub text_windows: HashSet<XWindow>,
 }
 
 impl EventProcessor {
@@ -119,8 +121,19 @@ impl EventProcessor {
         let window_target = Self::window_target_mut(&mut self.target);
 
         while let Ok(request) = self.ime_receiver.try_recv() {
-            if matches!(request, ImeRequest::Allow(_, true)) {
-                window_target.open_ime();
+            if let ImeRequest::Allow(window_id, allowed) = request {
+                if allowed {
+                    window_target.open_ime();
+                }
+                let changed = if allowed {
+                    self.text_windows.insert(window_id)
+                } else {
+                    self.text_windows.remove(&window_id)
+                };
+                // An accent that waits for its letter belongs to the text that was left.
+                if changed {
+                    reset_dead_keys();
+                }
             }
             let ime = match window_target.ime.as_mut() {
                 Some(ime) => ime,
@@ -854,7 +867,7 @@ impl EventProcessor {
         callback(&self.target, event);
     }
 
-    fn destroy_notify<T: 'static, F>(&self, xev: &XDestroyWindowEvent, mut callback: F)
+    fn destroy_notify<T: 'static, F>(&mut self, xev: &XDestroyWindowEvent, mut callback: F)
     where
         F: FnMut(&RootAEL, Event<T>),
     {
@@ -874,6 +887,7 @@ impl EventProcessor {
                 .remove_context(window as XWindow)
                 .expect("Failed to destroy input context");
         }
+        self.text_windows.remove(&(window as XWindow));
 
         callback(&self.target, Event::WindowEvent { window_id, event: WindowEvent::Destroyed });
     }
@@ -890,6 +904,17 @@ impl EventProcessor {
             || atom == atoms[_XSETTINGS_SETTINGS]
         {
             self.process_dpi_change(&mut callback);
+        } else if atom == atoms[_NET_WM_STATE] || atom == atoms[WM_STATE] {
+            let window = xev.window as xproto::Window;
+
+            // The window's `Expose` can come before this, while it still counted as minimized.
+            if self.with_window(window, |window| window.minimized_changed()) == Some(true) {
+                let event = Event::WindowEvent {
+                    window_id: mkwid(window),
+                    event: WindowEvent::RedrawRequested,
+                };
+                callback(&self.target, event);
+            }
         }
     }
 
@@ -1005,13 +1030,28 @@ impl EventProcessor {
                 self.send_synthic_modifier_from_core(window_id, xev.state as u16, &mut callback);
             }
 
+            // Without an input method, xkbcommon composes what is typed into a text as Xlib does,
+            // which goes by each press of a held key and keeps the key that breaks a sequence. So
+            // Backspace after an accent only takes the accent back.
+            let composes = self.text_windows.contains(&(window as XWindow))
+                && !Self::window_target(&self.target)
+                    .ime
+                    .as_ref()
+                    .is_some_and(|ime| ime.borrow().is_ime_allowed(window as XWindow));
+
             if let Some(mut key_processor) = self.xkb_context.key_context() {
-                let event = key_processor.process_key_event(keycode, state, repeat);
-                let event = Event::WindowEvent {
-                    window_id,
-                    event: WindowEvent::KeyboardInput { device_id, event, is_synthetic: false },
-                };
-                callback(&self.target, event);
+                let in_sequence = key_processor.is_composing();
+                let mut event =
+                    key_processor.process_key_event(keycode, state, repeat && !composes);
+                event.repeat = repeat;
+                let breaks_sequence = in_sequence && key_processor.has_cancelled_sequence();
+                if !(composes && breaks_sequence) {
+                    let event = Event::WindowEvent {
+                        window_id,
+                        event: WindowEvent::KeyboardInput { device_id, event, is_synthetic: false },
+                    };
+                    callback(&self.target, event);
+                }
             }
 
             // Restore the client's modifiers state after replay.
@@ -1097,16 +1137,17 @@ impl EventProcessor {
             return;
         }
 
+        let time = Some(event.time as u32);
         let event = match event.detail as u32 {
             xlib::Button1 => {
-                WindowEvent::MouseInput { device_id, state, button: MouseButton::Left }
+                WindowEvent::MouseInput { device_id, state, button: MouseButton::Left, time }
             },
             xlib::Button2 => {
-                WindowEvent::MouseInput { device_id, state, button: MouseButton::Middle }
+                WindowEvent::MouseInput { device_id, state, button: MouseButton::Middle, time }
             },
 
             xlib::Button3 => {
-                WindowEvent::MouseInput { device_id, state, button: MouseButton::Right }
+                WindowEvent::MouseInput { device_id, state, button: MouseButton::Right, time }
             },
 
             // Suppress emulated scroll wheel clicks, since we handle the real motion events for
@@ -1128,10 +1169,10 @@ impl EventProcessor {
                 },
                 ElementState::Released => return,
             },
-            8 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Back },
+            8 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Back, time },
 
-            9 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Forward },
-            x => WindowEvent::MouseInput { device_id, state, button: MouseButton::Other(x as u16) },
+            9 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Forward, time },
+            x => WindowEvent::MouseInput { device_id, state, button: MouseButton::Other(x as u16), time },
         };
 
         let event = Event::WindowEvent { window_id, event };
@@ -1435,6 +1476,7 @@ impl EventProcessor {
                     location,
                     force: None, // TODO
                     id,
+                    time: Some(xev.time as u32),
                 }),
             };
             callback(&self.target, event)

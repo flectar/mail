@@ -15,7 +15,7 @@ pub use crate::target_pixel_buffer::{
 pub use i_slint_core::partial_renderer::RepaintBufferType;
 
 use crate::{
-    DirtyRegionAlignment, PhysicalRect, TargetPixelSlice, region_line_ranges,
+    DirtyRegionAlignment, PhysicalRect, ShownPicture, TargetPixelSlice, region_line_ranges,
     render_window_frame_by_line,
 };
 use alloc::rc::{Rc, Weak};
@@ -27,6 +27,36 @@ use i_slint_core::partial_renderer::{DirtyRegion, PartialRenderingState};
 #[cfg(feature = "systemfonts")]
 use i_slint_core::textlayout::sharedparley;
 use i_slint_core::window::WindowInner;
+
+/// Frees the glyphs and SVG renderings that the renderer keeps for the frames
+/// that follow. The next frame renders those it shows again.
+///
+/// Call it on the thread that draws, while its windows stay hidden.
+pub fn clear_rendering_caches() {
+    #[cfg(feature = "systemfonts")]
+    crate::fonts::vectorfont::clear_glyph_cache();
+    #[cfg(feature = "std")]
+    crate::svg_cache::clear();
+    clear_shape_cache();
+}
+
+/// Frees the small gradients and shadows that the renderer keeps for the frames that follow, and
+/// leaves the glyphs and SVG renderings.
+///
+/// Call it on the thread that draws, once its windows rest.
+pub fn clear_shape_cache() {
+    #[cfg(feature = "std")]
+    crate::kept_shapes::clear();
+}
+
+/// Frees glyphs that the last frame didn't show, the least recently used first, until 100 kB are
+/// left. A frame that shows them again renders them again.
+///
+/// Call it on the thread that draws, once its windows rest.
+pub fn drop_old_glyphs() {
+    #[cfg(feature = "systemfonts")]
+    crate::fonts::vectorfont::drop_old_glyphs();
+}
 
 /// This enum describes the rotation that should be applied to the contents rendered by the software renderer.
 ///
@@ -195,7 +225,7 @@ pub struct SoftwareRenderer {
     pub(crate) repaint_buffer_type: Cell<RepaintBufferType>,
     pub(crate) dirty_region_alignment: Cell<DirtyRegionAlignment>,
     /// This is the area which was dirty on the previous frame.
-    /// Only used if repaint_buffer_type == RepaintBufferType::SwappedBuffers
+    /// Only read if repaint_buffer_type == RepaintBufferType::SwappedBuffers
     pub(crate) prev_frame_dirty: Cell<DirtyRegion>,
     pub(crate) partial_rendering_state: PartialRenderingState,
     pub(crate) maybe_window_adapter: RefCell<Option<Weak<dyn i_slint_core::window::WindowAdapter>>>,
@@ -248,7 +278,13 @@ impl SoftwareRenderer {
     ///
     /// This may clear the internal caches
     pub fn set_repaint_buffer_type(&self, repaint_buffer_type: RepaintBufferType) {
-        if self.repaint_buffer_type.replace(repaint_buffer_type) != repaint_buffer_type {
+        let old = self.repaint_buffer_type.replace(repaint_buffer_type);
+        // The buffer may hold the last frame one time and the one before it another time. What
+        // changed since is known in both cases.
+        if old != repaint_buffer_type
+            && (old == RepaintBufferType::NewBuffer
+                || repaint_buffer_type == RepaintBufferType::NewBuffer)
+        {
             self.partial_rendering_state.clear_cache();
         }
     }
@@ -305,7 +341,31 @@ impl SoftwareRenderer {
     /// Returns the physical dirty region for this frame, excluding the extra_draw_region,
     /// in the window frame of reference. It is affected by the screen rotation.
     pub fn render(&self, buffer: &mut [impl TargetPixel], pixel_stride: usize) -> PhysicalRegion {
-        self.render_buffer_impl(&mut TargetPixelSlice { data: buffer, pixel_stride })
+        self.render_buffer_impl(&mut TargetPixelSlice { data: buffer, pixel_stride, shown: None })
+    }
+
+    /// Render the window to a buffer that holds an older picture than `shown`, the last one
+    /// drawn, which another buffer has.
+    ///
+    /// `changed` says where the two differ, each as x, y, width and height in pixels. What this
+    /// frame doesn't draw anyway is copied from `shown`, so it costs less than drawing it again
+    /// with [`RepaintBufferType::SwappedBuffers`], and it isn't in the region returned, which is
+    /// what this frame changes on screen. The buffer has all of the picture then, also when the
+    /// region is empty. Set [`RepaintBufferType::ReusedBuffer`] before.
+    #[doc(hidden)]
+    pub fn render_after<P: TargetPixel>(
+        &self,
+        (shown, shown_stride): (&[P], usize),
+        changed: &[[usize; 4]],
+        buffer: &mut [P],
+        pixel_stride: usize,
+    ) -> PhysicalRegion {
+        let shown = ShownPicture { data: shown, pixel_stride: shown_stride, changed };
+        self.render_buffer_impl(&mut TargetPixelSlice {
+            data: buffer,
+            pixel_stride,
+            shown: Some(shown),
+        })
     }
 
     /// Render the window to the given frame buffer.

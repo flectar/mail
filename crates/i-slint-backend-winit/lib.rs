@@ -11,13 +11,13 @@
 extern crate alloc;
 
 use event_loop::{CustomEvent, EventLoopState};
+use i_slint_core::animations::Instant;
 use i_slint_core::api::EventLoopError;
 use i_slint_core::graphics::RequestedGraphicsAPI;
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::{EventLoopProxy, PlatformError};
 use i_slint_core::window::WindowAdapter;
 use renderer::WinitCompatibleRenderer;
-use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -25,6 +25,7 @@ use std::rc::Rc;
 use std::rc::Weak;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 
@@ -47,6 +48,7 @@ mod macos;
 mod macos_click;
 #[cfg(target_os = "macos")]
 mod macos_ime;
+mod pointer_moves;
 mod surrounding_deletion;
 mod swipe_clock;
 mod touch_finger_id;
@@ -99,6 +101,26 @@ mod renderer {
         // Got WindowEvent::Occluded
         fn occluded(&self, _: bool) {}
 
+        // The window system has discarded what was presented, as when a window is mapped. Returns
+        // whether the renderer sees to it that the next frame shows the whole window. Otherwise
+        // the whole window has to be marked as changed.
+        fn present_again(&self) -> bool {
+            false
+        }
+
+        // Draws the next frame without presenting it, so that present_again() can show it. Returns
+        // false when the renderer can't.
+        #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+        fn draw_unseen(&self) -> bool {
+            false
+        }
+
+        // The application took the window off the screen a while ago. Unlike a covered or minimized
+        // one, no window list shows its picture, and the next frame is drawn before the window is
+        // shown.
+        #[cfg(target_os = "macos")]
+        fn hidden(&self) {}
+
         #[cfg(any(
             target_os = "windows",
             all(target_os = "macos", feature = "renderer-software-transparency")
@@ -108,6 +130,11 @@ mod renderer {
         }
 
         fn suspend(&self) -> Result<(), PlatformError>;
+
+        // See `WinitWindowAccessor::release_spare_frames`.
+        fn release_spare_frames(&self) -> bool {
+            false
+        }
 
         // The window's transparency changed after the window was created. Renderers that pick
         // their surface's alpha mode up front have to reconfigure it to match.
@@ -142,6 +169,8 @@ mod accesskit;
 mod accesskit_pace;
 #[cfg(muda)]
 mod muda;
+#[cfg(xdg_desktop_settings)]
+mod portal_settings;
 #[cfg(xdg_desktop_settings)]
 mod xdg_desktop_settings;
 
@@ -280,6 +309,9 @@ pub trait CustomApplicationHandler {
     }
 
     /// Re-implement to intercept the [`ApplicationHandler::device_event()`](winit::application::ApplicationHandler::device_event()) event.
+    ///
+    /// The backend turns raw mouse and keyboard reports off. To get them, call
+    /// [`ActiveEventLoop::listen_device_events()`] in [`Self::resumed()`].
     fn device_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -481,8 +513,7 @@ pub(crate) struct SharedBackendData {
     inactive_windows: RefCell<Vec<Weak<WinitWindowAdapter>>>,
     /// Buffered mouse move event pending dispatch. Consecutive `CursorMoved` events are coalesced,
     /// as winit sends them so frequently that it can cause performance issues (see #9038 and #10912).
-    /// At most one window buffers a move at a time.
-    pending_mouse_move: Cell<Option<(Weak<WinitWindowAdapter>, LogicalPoint)>>,
+    pending_mouse_move: pointer_moves::PointerMoves<Weak<WinitWindowAdapter>, LogicalPoint>,
     /// Hidden windows, checked by [`SharedBackendData::warn_about_windows_kept_alive`].
     hidden_winit_windows: RefCell<Vec<std::sync::Weak<winit::window::Window>>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -553,6 +584,10 @@ impl SharedBackendData {
 
         let event_loop =
             builder.build().map_err(|e| format!("Error initializing winit event loop: {e}"))?;
+
+        // Nothing in Slint reads raw mouse and keyboard reports, and each one wakes
+        // the application, on X11 also while another application is in use.
+        event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
 
         #[cfg(target_os = "macos")]
         Self::disable_macos_automatic_shortcut_localization();
@@ -731,8 +766,7 @@ impl SharedBackendData {
         position: LogicalPoint,
     ) {
         if let Some((pending_window, pending_position)) =
-            self.pending_mouse_move.replace(Some((window.clone(), position)))
-            && !Weak::ptr_eq(&pending_window, window)
+            self.pending_mouse_move.keep(window.clone(), position, Weak::ptr_eq)
         {
             dispatch_mouse_move(&pending_window, pending_position);
         }
@@ -740,8 +774,23 @@ impl SharedBackendData {
 
     /// Dispatch the buffered mouse move event, if any.
     pub(crate) fn flush_pending_mouse_move(&self) {
-        if let Some((window, position)) = self.pending_mouse_move.take() {
+        let now = Instant::now(&self.context());
+        if let Some((window, position)) = self.pending_mouse_move.take(now) {
             dispatch_mouse_move(&window, position);
+        }
+    }
+
+    /// Dispatch the buffered mouse move event if the last one was long enough ago.
+    /// Returns how long it still has to wait otherwise.
+    pub(crate) fn flush_due_mouse_move(&self) -> Option<Duration> {
+        match self.pending_mouse_move.take_due(Instant::now(&self.context())) {
+            Ok(due) => {
+                if let Some((window, position)) = due {
+                    dispatch_mouse_move(&window, position);
+                }
+                None
+            }
+            Err(rest) => Some(rest),
         }
     }
 
@@ -1295,6 +1344,16 @@ pub trait WinitWindowAccessor: private::WinitWindowAccessorSealed {
         event: &WindowEvent,
     ) -> Result<(), PlatformError>;
 
+    /// Gives back the memory that the renderers of all windows only need for their next frames.
+    /// What the windows show stays. Call it when nothing was drawn for a while.
+    ///
+    /// Returns true if the next frame takes such memory again, so that another call after it is
+    /// worthwhile. The software renderer has a second buffer to give back on Wayland, up to
+    /// two surfaces on macOS, and what it draws into on X11 and Windows.
+    ///
+    /// Returns false if this window [isn't backed by winit](Self::has_winit_window).
+    fn release_spare_frames(&self) -> bool;
+
     /// Returns true if this window's renderer presents its frames with their alpha, so that
     /// what is behind the window shows through the pixels that aren't opaque. A window whose
     /// ground is a material the system draws behind it, such as Mica, needs that. The software
@@ -1384,6 +1443,21 @@ impl WinitWindowAccessor for i_slint_core::api::Window {
                 "Slint window is not backed by a Winit window adapter".to_string().into(),
             ))
         }
+    }
+
+    fn release_spare_frames(&self) -> bool {
+        let adapter = i_slint_core::window::WindowInner::from_pub(self).window_adapter();
+        let Some(adapter) = adapter
+            .internal(i_slint_core::InternalToken)
+            .and_then(|wa| (wa as &dyn core::any::Any).downcast_ref::<WinitWindowAdapter>())
+        else {
+            return false;
+        };
+        let windows = adapter.shared_backend_data.active_windows.borrow().clone();
+        windows
+            .values()
+            .filter_map(Weak::upgrade)
+            .fold(false, |again, window| window.renderer().release_spare_frames() || again)
     }
 
     #[cfg(all(

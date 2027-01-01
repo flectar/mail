@@ -8,6 +8,8 @@ is the master itself and is not generated. Outputs:
 - resources/app-icon/variants: masked SVGs, the tray and 512 px PNGs used on
   the desktop, 512 px renderings for the macOS Dock, and the icons the
   Windows executable embeds for its shortcuts and taskbar pins;
+- resources/app-icon/flectar-mail-window.svg and variants/<name>-window.svg:
+  the window's icon as a finished picture of 256 px, for the master too;
 - resources/app-icon/flectar-mail.iconset: the master icon at every size of
   the macOS .icns;
 - platform/ios/Assets.xcassets/AppIcon<Name>.appiconset: opaque 1024 px
@@ -26,6 +28,7 @@ project and OpenHarmony's app.json5 declare every icon.
 """
 
 import argparse
+import base64
 from pathlib import Path
 import re
 import struct
@@ -60,9 +63,18 @@ VARIANTS = {
 ICONS = ["orange", *VARIANTS]
 
 # Logical name, pixel size. The tray size matches the master's
-# flectar-mail-tray.png; 512 px feeds the Dock and the Linux icon theme. Window
-# icons are drawn from the masked SVGs (ui/app-icon.slint).
+# flectar-mail-tray.png; 512 px feeds the Dock and the Linux icon theme.
 RASTERS = (("512", 512), ("tray", 64))
+
+# The window gives its icon to the system at every start, and drawing the
+# shapes of the masked SVG takes a good part of the time until the window
+# shows. These have the drawn picture in them, at the size window switchers
+# show. They are SVGs all the same, as Slint keeps the decoded pixels of a
+# PNG for the life of the process.
+WINDOW_SIZE = 256
+WINDOW_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="%(size)d" height="%(size)d" viewBox="0 0 %(size)d %(size)d">'
+    '<image width="%(size)d" height="%(size)d" href="data:image/png;base64,%(png)s"/></svg>\n')
 
 # The sizes of flectar-mail.ico, the executable's own icon. Each variant's
 # icon has the same sizes, as PNG images, which Windows reads at every size.
@@ -273,8 +285,8 @@ IOS_CONTENTS = """{
 """
 
 
-def png_header(path):
-    header = path.read_bytes()[:26]
+def png_header(path, data=None):
+    header = (path.read_bytes() if data is None else data)[:26]
     if header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
         raise ValueError(f"Not a PNG file: {path}")
     width, height, depth, color = struct.unpack(">IIBB", header[16:26])
@@ -402,6 +414,26 @@ def expected_rasters():
     return rasters
 
 
+def window_icons():
+    """The window's icon in each color, with the SVG it is drawn from."""
+    icons = {VARIANTS_DIR / f"{name}-window.svg": VARIANTS_DIR / f"{name}.svg" for name in VARIANTS}
+    return {ROOT / "flectar-mail-window.svg": ROOT / "flectar-mail-masked.svg", **icons}
+
+
+def window_svg(png):
+    return WINDOW_SVG % {"size": WINDOW_SIZE, "png": base64.b64encode(png).decode("ascii")}
+
+
+def window_png(path):
+    """The picture in a window's icon."""
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"base64,([^\"]*)", text)
+    png = base64.b64decode(match.group(1), validate=True) if match else b""
+    if window_svg(png) != text:
+        raise ValueError(f"{path.relative_to(PROJECT)} is not a window icon this script writes")
+    return png
+
+
 def expected_icons():
     return [VARIANTS_DIR / f"{name}.ico" for name in VARIANTS]
 
@@ -515,7 +547,7 @@ def main():
         icons = expected_icons()
         for directory in (VARIANTS_DIR, MACOS_ICONSET, WINDOWS_ASSETS, OHOS_MEDIA):
             unexpected = {path.name for path in directory.glob("*")} - {
-                path.name for path in [*texts, *rasters, *icons] if path.parent == directory}
+                path.name for path in [*texts, *rasters, *icons, *window_icons()] if path.parent == directory}
             if unexpected:
                 raise ValueError(f"Unexpected files in {directory.relative_to(PROJECT)}: "
                                  + ", ".join(sorted(unexpected)))
@@ -533,6 +565,11 @@ def main():
                 if (width, height, actual) != (size, size, color):
                     raise ValueError(f"{path.relative_to(PROJECT)} is {width}x{height} "
                                      f"(color type {actual}), expected {size}x{size} (color type {color})")
+            for path in window_icons():
+                if not path.is_file():
+                    raise ValueError(f"Missing window icon: {path.relative_to(PROJECT)}")
+                if png_header(path, window_png(path)) != (WINDOW_SIZE, WINDOW_SIZE, 8, 6):
+                    raise ValueError(f"{path.relative_to(PROJECT)} holds a picture of another kind or size")
             for path in icons:
                 if not path.is_file():
                     raise ValueError(f"Missing Windows icon: {path.relative_to(PROJECT)}")
@@ -591,6 +628,10 @@ def main():
                 svg = Path(directory) / f"windows-{scale}.svg"
                 svg.write_text(scaled_svg(masked, scale, "flectar-mail-masked.svg"), encoding="utf-8")
                 rasterize(svg, WINDOWS_ASSETS / name, size)
+            for icon, svg in window_icons().items():
+                png = Path(directory) / f"{icon.stem}.png"
+                rasterize(svg, png, WINDOW_SIZE)
+                icon.write_text(window_svg(png.read_bytes()), encoding="utf-8")
             for icon in icons:
                 pngs = []
                 for size in ICO_SIZES:

@@ -1,7 +1,6 @@
 //! Shared bounded file decoding used by Mail attachment dialogs and Files.
 use crate::{file_kinds::media_essence, ui_message::UiMessage};
 use image::{ImageDecoder, metadata::Orientation};
-use std::sync::Arc;
 // Cancelling spawn_blocking does not stop an active decoder. Keep admission
 // inside the worker until decoding really ends, and never queue more images.
 static IMAGE_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -12,7 +11,7 @@ pub(crate) enum Preview {
     /// What is shown instead of a preview, written out on the UI thread.
     Notice(UiMessage),
     Image(Vec<u8>, u32, u32),
-    Pdf(Arc<Vec<u8>>, crate::pdf_preview::Page),
+    Pdf(crate::pdf_preview::Page),
 }
 /// Media types that say nothing about a file's content, so its name decides.
 const GENERIC_TYPES: [&str; 4] = [
@@ -88,24 +87,34 @@ fn says_nothing(media: &str) -> bool {
     media.is_empty() || GENERIC_TYPES.contains(&media)
 }
 
-pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Preview> {
+/// Previews an opened file. A PDF is only handed on to its renderer, so the
+/// app never holds one.
+/// `shown` is how the first page of one will be shown.
+pub(crate) async fn preview(
+    file: tokio::fs::File,
+    media: &str,
+    name: &str,
+    shown: crate::pdf_preview::Shown,
+) -> Result<Preview> {
     let kind = preview_kind(media, name);
     if kind == Some(PreviewKind::Pdf) {
         // PDFium only parses files that are declared as PDFs and start like one.
-        if !data.starts_with(b"%PDF-") {
-            return Err("This file does not look like a PDF. Download it to view locally.".into());
-        }
-        let data = Arc::new(data);
-        return crate::pdf_preview::render(data.clone(), 0, 200)
+        return crate::pdf_preview::render(file, 0, shown)
             .await
-            .map(|page| Preview::Pdf(data, page));
+            .map(Preview::Pdf);
     }
-    if kind == Some(PreviewKind::Image) {
-        if data.len() > 16 * 1024 * 1024 {
-            return Ok(Preview::Notice(UiMessage::plain(
-                "This image is too large to preview. Download it to view locally.",
-            )));
-        }
+    let limit = crate::pdf_preview::MAX_DOCUMENT_BYTES;
+    let data = read_at_most(file, limit + 1).await?;
+    let picture = kind == Some(PreviewKind::Image);
+    if data.len() > limit {
+        let words = if picture {
+            UiMessage::plain("This image is too large to preview. Download it to view locally.")
+        } else {
+            UiMessage::plain("This file is too large to preview. Download it to view locally.")
+        };
+        return Ok(Preview::Notice(words));
+    }
+    if picture {
         return decode_image(move || {
             let image = decode_within(
                 data,
@@ -131,6 +140,31 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
     Ok(Preview::Notice(UiMessage::plain(
         "Preview is available for PDF, images and text files. Download this file to view it in a local application.",
     )))
+}
+
+/// The start of a file, up to `max_bytes`, in a buffer no larger than that.
+pub(crate) async fn read_at_most(file: tokio::fs::File, max_bytes: usize) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut reader = file.take(max_bytes as u64);
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; 8 * 1024];
+    loop {
+        let count = reader
+            .read(&mut chunk)
+            .await
+            .map_err(|error| error.to_string())?;
+        if count == 0 {
+            return Ok(bytes);
+        }
+        let required = bytes.len() + count;
+        if required > bytes.capacity() {
+            let target = required
+                .max(bytes.capacity().saturating_mul(2))
+                .min(max_bytes);
+            bytes.reserve_exact(target - bytes.len());
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
 }
 
 /// A picture preview holds at most as many pixels as one of 1800 by 1400, about
@@ -201,7 +235,7 @@ async fn decode_image(work: impl FnOnce() -> Result<Preview> + Send + 'static) -
     let permit = IMAGE_SLOT
         .try_acquire()
         .map_err(|_| "Another image is still being decoded. Try again shortly.".to_string())?;
-    tokio::task::spawn_blocking(move || {
+    flectar_mail_core::tasks::spawn_blocking(move || {
         let _permit = permit;
         work()
     })
@@ -217,7 +251,7 @@ pub(crate) async fn image_thumbnail(data: Vec<u8>) -> Result<(Vec<u8>, u32, u32)
         return Err("Image is too large for an attachment thumbnail".into());
     }
     let permit = THUMBNAIL_SLOT.acquire().await.map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || {
+    flectar_mail_core::tasks::spawn_blocking(move || {
         let _permit = permit;
         let image = decode_within(data, 4096, "Could not decode attachment thumbnail")?
             .thumbnail(96, 96)
@@ -234,6 +268,37 @@ mod tests {
     use super::*;
     // Tests that decode images share IMAGE_SLOT, so they take turns.
     static IMAGE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const SHOWN: crate::pdf_preview::Shown = crate::pdf_preview::Shown {
+        zoom: crate::pdf_preview::Zoom::Set(1.0),
+        scale: 1.0,
+    };
+
+    /// An opened file with this content.
+    fn opened(content: &[u8]) -> tokio::fs::File {
+        use std::io::{Seek, Write};
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(content).unwrap();
+        file.rewind().unwrap();
+        tokio::fs::File::from_std(file)
+    }
+
+    #[tokio::test]
+    async fn preview_reads_bound_capacity_and_keep_the_over_limit_sentinel() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("attachment.bin");
+        let source = (0..200_000)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        tokio::fs::write(&path, &source).await.unwrap();
+        for limit in [0, 1, 8191, 8192, 8193, 65_537, 200_001] {
+            let bytes = read_at_most(tokio::fs::File::open(&path).await.unwrap(), limit)
+                .await
+                .unwrap();
+            assert_eq!(bytes, source[..source.len().min(limit)]);
+            assert!(bytes.capacity() <= limit);
+        }
+    }
 
     #[test]
     fn only_files_declared_as_pdfs_count_as_pdfs() {
@@ -338,20 +403,20 @@ mod tests {
         let photo = photo.into_inner();
         runtime.block_on(async {
             for media in ["application/octet-stream", "", "application/x-jpg"] {
-                let shown = preview(photo.clone(), media, "photo.jpg").await;
+                let shown = preview(opened(&photo), media, "photo.jpg", SHOWN).await;
                 assert!(matches!(shown, Ok(Preview::Image(_, 4, 2))), "{media}");
             }
-            let notes = preview(b"Bring cake".to_vec(), "application/octet-stream", "n.txt").await;
+            let notes = preview(opened(b"Bring cake"), "application/octet-stream", "n.txt", SHOWN).await;
             assert!(matches!(notes, Ok(Preview::Text(text)) if text == "Bring cake"));
 
             // The name says one thing and the content another.
-            let zip = b"PK\x03\x04\x14\0\0\0".to_vec();
-            let refused = preview(zip.clone(), "application/octet-stream", "photo.jpg").await;
+            let zip = b"PK\x03\x04\x14\0\0\0";
+            let refused = preview(opened(zip), "application/octet-stream", "photo.jpg", SHOWN).await;
             assert_eq!(
                 refused.err().as_deref(),
                 Some("Could not decode this image safely. Download it to view locally.")
             );
-            let refused = preview(zip, "application/octet-stream", "notes.txt").await;
+            let refused = preview(opened(zip), "application/octet-stream", "notes.txt", SHOWN).await;
             assert!(matches!(
                 refused,
                 Ok(Preview::Notice(message)) if message.key().starts_with("Preview is available for PDF")
@@ -379,13 +444,13 @@ mod tests {
         };
         runtime.block_on(async {
             // An image decoder, not PDFium, rejects it.
-            let image = preview(pdf.clone(), "image/png", "photo.png").await;
+            let image = preview(opened(&pdf), "image/png", "photo.png", SHOWN).await;
             assert_eq!(
                 image.err().as_deref(),
                 Some("Could not decode this image safely. Download it to view locally.")
             );
             // Text is shown as text.
-            let shown = text(preview(pdf.clone(), "text/plain", "notes.txt").await);
+            let shown = text(preview(opened(&pdf), "text/plain", "notes.txt", SHOWN).await);
             assert!(shown.starts_with("%PDF-1.7"));
             // Other types, and generic types without a PDF name, are not previewed.
             for (media, name) in [
@@ -393,20 +458,43 @@ mod tests {
                 ("application/octet-stream", "report.bin"),
                 ("application/octet-stream", ""),
             ] {
-                let shown = notice(preview(pdf.clone(), media, name).await);
+                let shown = notice(preview(opened(&pdf), media, name, SHOWN).await);
                 assert!(
                     shown.starts_with("Preview is available for PDF"),
                     "{media} {name}"
                 );
             }
             // A declared PDF must also start like one before PDFium sees it.
-            let html = b"<html>not a PDF</html>".to_vec();
-            let disguised = preview(html, "application/pdf", "report.pdf").await;
+            let html = b"<html>not a PDF</html>";
+            let disguised = preview(opened(html), "application/pdf", "report.pdf", SHOWN).await;
             assert_eq!(
                 disguised.err().as_deref(),
                 Some("This file does not look like a PDF. Download it to view locally.")
             );
         });
+    }
+
+    #[tokio::test]
+    async fn a_file_above_the_limit_is_not_previewed() {
+        let limit = crate::pdf_preview::MAX_DOCUMENT_BYTES as u64;
+        for (media, said) in [
+            (
+                "image/png",
+                "This image is too large to preview. Download it to view locally.",
+            ),
+            (
+                "text/plain",
+                "This file is too large to preview. Download it to view locally.",
+            ),
+        ] {
+            let file = tempfile::tempfile().unwrap();
+            file.set_len(limit + 1).unwrap();
+            let shown = preview(tokio::fs::File::from_std(file), media, "file", SHOWN).await;
+            let Ok(Preview::Notice(message)) = shown else {
+                panic!("{media} was previewed");
+            };
+            assert_eq!(message.key(), said);
+        }
     }
 
     #[test]
@@ -433,7 +521,9 @@ mod tests {
                 .write_to(&mut encoded, image::ImageFormat::Png)
                 .unwrap();
             let result = runtime
-                .block_on(preview(encoded.into_inner(), "image/png", "fixture.png"))
+                .block_on(async {
+                    preview(opened(encoded.get_ref()), "image/png", "fixture.png", SHOWN).await
+                })
                 .unwrap();
             let Preview::Image(pixels, w, h) = result else {
                 panic!("expected an image preview");
@@ -512,7 +602,9 @@ mod tests {
                 .unwrap();
             let stored = image::load_from_memory(&encoded).unwrap().into_rgba8();
             let result = runtime
-                .block_on(preview(encoded.clone(), "image/jpeg", "fixture.jpg"))
+                .block_on(async {
+                    preview(opened(&encoded), "image/jpeg", "fixture.jpg", SHOWN).await
+                })
                 .unwrap();
             let Preview::Image(pixels, width, height) = result else {
                 panic!("expected an image preview");

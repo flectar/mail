@@ -1,0 +1,645 @@
+diff --git a/crates/winit/src/platform_impl/linux/common/xkb/mod.rs b/crates/winit/src/platform_impl/linux/common/xkb/mod.rs
+index 10b7160315..2d9fc6be09 100644
+--- a/crates/winit/src/platform_impl/linux/common/xkb/mod.rs
++++ b/crates/winit/src/platform_impl/linux/common/xkb/mod.rs
+@@ -198,6 +198,23 @@ pub struct KeyContext<'a> {
+ }
+ 
+ impl KeyContext<'_> {
++    /// Whether a dead key or the Compose key waits for the rest of its sequence.
++    #[cfg(x11_platform)]
++    pub fn is_composing(&mut self) -> bool {
++        self.compose_status() == Some(xkb_compose_status::XKB_COMPOSE_COMPOSING)
++    }
++
++    /// Whether the last key that isn't a modifier didn't fit into the sequence before it.
++    #[cfg(x11_platform)]
++    pub fn has_cancelled_sequence(&mut self) -> bool {
++        self.compose_status() == Some(xkb_compose_status::XKB_COMPOSE_CANCELLED)
++    }
++
++    #[cfg(x11_platform)]
++    fn compose_status(&mut self) -> Option<xkb_compose_status> {
++        self.compose_state1.as_mut().map(|state| state.status())
++    }
++
+     pub fn process_key_event(
+         &mut self,
+         keycode: u32,
+diff --git a/crates/winit/src/platform_impl/linux/x11/event_processor.rs b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+index ca6b01a2f..31c9b3733 100644
+--- a/crates/winit/src/platform_impl/linux/x11/event_processor.rs
++++ b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+@@ -1,5 +1,5 @@
+ use std::cell::{Cell, RefCell};
+-use std::collections::{HashMap, VecDeque};
++use std::collections::{HashMap, HashSet, VecDeque};
+ use std::os::raw::{c_char, c_int, c_long, c_ulong};
+ use std::slice;
+ use std::sync::{Arc, Mutex};
+@@ -27,7 +27,7 @@ use crate::event::{
+ };
+ use crate::event_loop::ActiveEventLoop as RootAEL;
+ use crate::keyboard::ModifiersState;
+-use crate::platform_impl::common::xkb::{self, XkbState};
++use crate::platform_impl::common::xkb::{self, reset_dead_keys, XkbState};
+ use crate::platform_impl::platform::common::xkb::Context;
+ use crate::platform_impl::platform::x11::ime::{
+     ImeEvent, ImeEventReceiver, ImeRequest, ImeSpots, QuietSpot,
+@@ -76,6 +76,8 @@ pub struct EventProcessor {
+     pub xmodmap: util::ModifierKeymap,
+     pub is_composing: bool,
+     pub ime_spots: ImeSpots,
++    /// The windows that allow IME, as they do while a text has the focus.
++    pub text_windows: HashSet<XWindow>,
+ }
+ 
+ impl EventProcessor {
+@@ -119,8 +121,19 @@ impl EventProcessor {
+         let window_target = Self::window_target_mut(&mut self.target);
+ 
+         while let Ok(request) = self.ime_receiver.try_recv() {
+-            if matches!(request, ImeRequest::Allow(_, true)) {
+-                window_target.open_ime();
++            if let ImeRequest::Allow(window_id, allowed) = request {
++                if allowed {
++                    window_target.open_ime();
++                }
++                let changed = if allowed {
++                    self.text_windows.insert(window_id)
++                } else {
++                    self.text_windows.remove(&window_id)
++                };
++                // An accent that waits for its letter belongs to the text that was left.
++                if changed {
++                    reset_dead_keys();
++                }
+             }
+             let ime = match window_target.ime.as_mut() {
+                 Some(ime) => ime,
+@@ -854,7 +867,7 @@ impl EventProcessor {
+         callback(&self.target, event);
+     }
+ 
+-    fn destroy_notify<T: 'static, F>(&self, xev: &XDestroyWindowEvent, mut callback: F)
++    fn destroy_notify<T: 'static, F>(&mut self, xev: &XDestroyWindowEvent, mut callback: F)
+     where
+         F: FnMut(&RootAEL, Event<T>),
+     {
+@@ -874,6 +887,7 @@ impl EventProcessor {
+                 .remove_context(window as XWindow)
+                 .expect("Failed to destroy input context");
+         }
++        self.text_windows.remove(&(window as XWindow));
+ 
+         callback(&self.target, Event::WindowEvent { window_id, event: WindowEvent::Destroyed });
+     }
+@@ -1005,13 +1019,28 @@ impl EventProcessor {
+                 self.send_synthic_modifier_from_core(window_id, xev.state as u16, &mut callback);
+             }
+ 
++            // Without an input method, xkbcommon composes what is typed into a text as Xlib does,
++            // which goes by each press of a held key and keeps the key that breaks a sequence. So
++            // Backspace after an accent only takes the accent back.
++            let composes = self.text_windows.contains(&(window as XWindow))
++                && !Self::window_target(&self.target)
++                    .ime
++                    .as_ref()
++                    .is_some_and(|ime| ime.borrow().is_ime_allowed(window as XWindow));
++
+             if let Some(mut key_processor) = self.xkb_context.key_context() {
+-                let event = key_processor.process_key_event(keycode, state, repeat);
+-                let event = Event::WindowEvent {
+-                    window_id,
+-                    event: WindowEvent::KeyboardInput { device_id, event, is_synthetic: false },
+-                };
+-                callback(&self.target, event);
++                let in_sequence = key_processor.is_composing();
++                let mut event =
++                    key_processor.process_key_event(keycode, state, repeat && !composes);
++                event.repeat = repeat;
++                let breaks_sequence = in_sequence && key_processor.has_cancelled_sequence();
++                if !(composes && breaks_sequence) {
++                    let event = Event::WindowEvent {
++                        window_id,
++                        event: WindowEvent::KeyboardInput { device_id, event, is_synthetic: false },
++                    };
++                    callback(&self.target, event);
++                }
+             }
+ 
+             // Restore the client's modifiers state after replay.
+diff --git a/crates/winit/src/platform_impl/linux/x11/ime/callbacks.rs b/crates/winit/src/platform_impl/linux/x11/ime/callbacks.rs
+index fa0fa5c6fc..ff5eb201be 100644
+--- a/crates/winit/src/platform_impl/linux/x11/ime/callbacks.rs
++++ b/crates/winit/src/platform_impl/linux/x11/ime/callbacks.rs
+@@ -3,7 +3,7 @@ use std::os::raw::c_char;
+ use std::ptr;
+ use std::sync::Arc;
+ 
+-use super::{ffi, XConnection, XError};
++use super::{ffi, ImeEvent, XConnection, XError};
+ 
+ use super::context::{ImeContext, ImeContextCreationError};
+ use super::inner::{close_im, ImeInner};
+@@ -91,18 +91,11 @@ enum ReplaceImError {
+ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
+     let xconn = unsafe { &(*inner).xconn };
+ 
+-    let (new_im, is_fallback) = {
+-        let new_im = unsafe { (*inner).potential_input_methods.open_im(xconn, None) };
+-        let is_fallback = new_im.is_fallback();
+-        (
+-            new_im.ok().ok_or_else(|| {
+-                ReplaceImError::MethodOpenFailed(Box::new(unsafe {
+-                    (*inner).potential_input_methods.clone()
+-                }))
+-            })?,
+-            is_fallback,
+-        )
+-    };
++    let new_im = unsafe { (*inner).potential_input_methods.open_im(xconn) }.ok_or_else(|| {
++        ReplaceImError::MethodOpenFailed(Box::new(unsafe {
++            (*inner).potential_input_methods.clone()
++        }))
++    })?;
+ 
+     // It's important to always set a destroy callback, since there's otherwise potential for us
+     // to try to use or free a resource that's already been destroyed on the server.
+@@ -116,12 +109,8 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
+     .map_err(ReplaceImError::SetDestroyCallbackFailed)?;
+ 
+     let mut new_contexts = HashMap::new();
+-    for (window, old_context) in unsafe { (*inner).contexts.iter() } {
+-        let spot = old_context.as_ref().map(|old_context| old_context.ic_spot);
+-
+-        // Check if the IME was allowed on that context.
+-        let is_allowed =
+-            old_context.as_ref().map(|old_context| old_context.is_allowed()).unwrap_or_default();
++    for window in unsafe { (*inner).contexts.keys() } {
++        let wish = unsafe { (*inner).wishes.get(window) }.copied().unwrap_or_default();
+ 
+         let new_context = {
+             let result = unsafe {
+@@ -129,9 +118,9 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
+                     xconn,
+                     &new_im,
+                     *window,
+-                    spot,
++                    wish.spot,
+                     (*inner).event_sender.clone(),
+-                    is_allowed,
++                    wish.allowed,
+                 )
+             };
+             if result.is_err() {
+@@ -149,7 +138,6 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
+         (*inner).im = Some(new_im);
+         (*inner).contexts = new_contexts;
+         (*inner).is_destroyed = false;
+-        (*inner).is_fallback = is_fallback;
+     }
+     Ok(())
+ }
+@@ -166,14 +154,9 @@ pub unsafe extern "C" fn xim_instantiate_callback(
+         match unsafe { replace_im(inner) } {
+             Ok(()) => unsafe {
+                 let _ = unset_instantiate_callback(xconn, client_data);
+-                (*inner).is_fallback = false;
+-            },
+-            Err(err) => unsafe {
+-                if (*inner).is_destroyed {
+-                    // We have no usable input methods!
+-                    panic!("Failed to reopen input method: {err:?}");
+-                }
+             },
++            // Until it can be opened, xkbcommon composes the keys.
++            Err(err) => tracing::warn!("Failed to open input method: {err:?}"),
+         }
+     }
+ }
+@@ -190,17 +173,15 @@ pub unsafe extern "C" fn xim_destroy_callback(
+     let inner: *mut ImeInner = client_data as _;
+     if !inner.is_null() {
+         unsafe { (*inner).is_destroyed = true };
+-        let xconn = unsafe { &(*inner).xconn };
+-        if unsafe { !(*inner).is_fallback } {
+-            let _ = unsafe { set_instantiate_callback(xconn, client_data) };
+-            // Attempt to open fallback input method.
+-            match unsafe { replace_im(inner) } {
+-                Ok(()) => unsafe { (*inner).is_fallback = true },
+-                Err(err) => {
+-                    // We have no usable input methods!
+-                    panic!("Failed to open fallback input method: {err:?}");
+-                },
++        // Nobody else ends the word that was being composed, and the keys after it would be
++        // taken for a part of it.
++        for (window, context) in unsafe { (*inner).contexts.iter() } {
++            if context.as_ref().is_some_and(|context| context.is_allowed()) {
++                let _ = unsafe { (*inner).event_sender.send((*window, ImeEvent::End)) };
+             }
+         }
++        // xkbcommon composes the keys until the server is back.
++        let xconn = unsafe { &(*inner).xconn };
++        let _ = unsafe { set_instantiate_callback(xconn, client_data) };
+     }
+ }
+diff --git a/crates/winit/src/platform_impl/linux/x11/ime/inner.rs b/crates/winit/src/platform_impl/linux/x11/ime/inner.rs
+index da1ccf4016..7e2925d3b9 100644
+--- a/crates/winit/src/platform_impl/linux/x11/ime/inner.rs
++++ b/crates/winit/src/platform_impl/linux/x11/ime/inner.rs
+@@ -18,18 +18,25 @@ pub(crate) unsafe fn destroy_ic(xconn: &Arc<XConnection>, ic: ffi::XIC) -> Resul
+     xconn.check_errors()
+ }
+ 
++/// What a window asked for, which holds while no input method is there too.
++#[derive(Clone, Copy, Default)]
++pub(crate) struct ImeWish {
++    pub allowed: bool,
++    pub spot: Option<ffi::XPoint>,
++}
++
+ pub(crate) struct ImeInner {
+     pub xconn: Arc<XConnection>,
+     pub im: Option<InputMethod>,
+     pub potential_input_methods: PotentialInputMethods,
+     pub contexts: HashMap<ffi::Window, Option<ImeContext>>,
++    pub wishes: HashMap<ffi::Window, ImeWish>,
+     // WARNING: this is initially zeroed!
+     pub destroy_callback: ffi::XIMCallback,
+     pub event_sender: ImeEventSender,
+     // Indicates whether or not the input method was destroyed on the server end
+-    // (i.e. if ibus/fcitx/etc. was terminated/restarted)
++    // (i.e. if ibus/fcitx/etc. was terminated/restarted), or wasn't there yet
+     pub is_destroyed: bool,
+-    pub is_fallback: bool,
+ }
+ 
+ impl ImeInner {
+@@ -43,10 +50,10 @@ impl ImeInner {
+             im: None,
+             potential_input_methods,
+             contexts: HashMap::new(),
++            wishes: HashMap::new(),
+             destroy_callback: unsafe { mem::zeroed() },
+             event_sender,
+-            is_destroyed: false,
+-            is_fallback: false,
++            is_destroyed: true,
+         }
+     }
+ 
+diff --git a/crates/winit/src/platform_impl/linux/x11/ime/input_method.rs b/crates/winit/src/platform_impl/linux/x11/ime/input_method.rs
+index e1f2fbd2f6..2363ea1ed2 100644
+--- a/crates/winit/src/platform_impl/linux/x11/ime/input_method.rs
++++ b/crates/winit/src/platform_impl/linux/x11/ime/input_method.rs
+@@ -119,30 +119,6 @@ struct XIMStyles {
+ 
+ pub(crate) type XIMStyle = c_ulong;
+ 
+-#[derive(Debug)]
+-pub enum InputMethodResult {
+-    /// Input method used locale modifier from `XMODIFIERS` environment variable.
+-    XModifiers(InputMethod),
+-    /// Input method used internal fallback locale modifier.
+-    Fallback(InputMethod),
+-    /// Input method could not be opened using any locale modifier tried.
+-    Failure,
+-}
+-
+-impl InputMethodResult {
+-    pub fn is_fallback(&self) -> bool {
+-        matches!(self, InputMethodResult::Fallback(_))
+-    }
+-
+-    pub fn ok(self) -> Option<InputMethod> {
+-        use self::InputMethodResult::*;
+-        match self {
+-            XModifiers(im) | Fallback(im) => Some(im),
+-            Failure => None,
+-        }
+-    }
+-}
+-
+ #[derive(Debug, Clone)]
+ enum GetXimServersError {
+     XError(#[allow(dead_code)] XError),
+@@ -215,12 +191,6 @@ impl InputMethodName {
+             .expect("String used to construct CString contained null byte");
+         InputMethodName { c_string, string }
+     }
+-
+-    pub fn from_str(string: &str) -> Self {
+-        let c_string =
+-            CString::new(string).expect("String used to construct CString contained null byte");
+-        InputMethodName { c_string, string: string.to_owned() }
+-    }
+ }
+ 
+ impl fmt::Debug for InputMethodName {
+@@ -240,14 +210,6 @@ impl PotentialInputMethod {
+         PotentialInputMethod { name: InputMethodName::from_string(string), successful: None }
+     }
+ 
+-    pub fn from_str(string: &str) -> Self {
+-        PotentialInputMethod { name: InputMethodName::from_str(string), successful: None }
+-    }
+-
+-    pub fn reset(&mut self) {
+-        self.successful = None;
+-    }
+-
+     pub fn open_im(&mut self, xconn: &Arc<XConnection>) -> Option<InputMethod> {
+         let im = unsafe { open_im(xconn, &self.name.c_string) };
+         self.successful = Some(im.is_some());
+@@ -255,91 +217,59 @@ impl PotentialInputMethod {
+     }
+ }
+ 
+-// By logging this struct, you get a sequential listing of every locale modifier tried, where it
+-// came from, and if it succeeded.
++// By logging this struct, you see which input method was tried, and if it succeeded.
+ #[derive(Debug, Clone)]
+ pub(crate) struct PotentialInputMethods {
+-    // On correctly configured systems, the XMODIFIERS environment variable tells us everything we
+-    // need to know.
+-    xmodifiers: Option<PotentialInputMethod>,
+-    // We have some standard options at our disposal that should ostensibly always work. For users
+-    // who only need compose sequences, this ensures that the program launches without a hitch
+-    // For users who need more sophisticated IME features, this is more or less a silent failure.
+-    // Logging features should be added in the future to allow both audiences to be effectively
+-    // served.
+-    fallbacks: [PotentialInputMethod; 2],
++    // The server that the XMODIFIERS environment variable names. Without one, or while it doesn't
++    // run, nothing else is opened: Xlib's own input method only composes accents, from a table of
++    // its own of the locale's whole Compose file, and xkbcommon does the same with its table.
++    xmodifiers: PotentialInputMethod,
+     // For diagnostic purposes, we include the list of XIM servers that the server reports as
+     // being available.
++    //
++    // The XIM_SERVERS property can have surprising values. For instance, when I exited
++    // ibus to run fcitx, it retained the value denoting ibus. Even more surprising is
++    // that the fcitx input method could only be successfully opened using "@im=ibus".
++    // Presumably due to this quirk, it's actually possible to alternate between ibus and
++    // fcitx in a running application.
+     _xim_servers: Result<Vec<String>, GetXimServersError>,
+ }
+ 
+ impl PotentialInputMethods {
+-    pub fn new(xconn: &Arc<XConnection>) -> Self {
+-        let xmodifiers = env::var("XMODIFIERS").ok().map(PotentialInputMethod::from_string);
+-        PotentialInputMethods {
+-            // Since passing "" to XSetLocaleModifiers results in it defaulting to the value of
+-            // XMODIFIERS, it's worth noting what happens if XMODIFIERS is also "". If simply
+-            // running the program with `XMODIFIERS="" cargo run`, then assuming XMODIFIERS is
+-            // defined in the profile (or parent environment) then that parent XMODIFIERS is used.
+-            // If that XMODIFIERS value is also "" (i.e. if you ran `export XMODIFIERS=""`), then
+-            // XSetLocaleModifiers uses the default local input method. Note that defining
+-            // XMODIFIERS as "" is different from XMODIFIERS not being defined at all, since in
+-            // that case, we get `None` and end up skipping ahead to the next method.
+-            xmodifiers,
+-            fallbacks: [
+-                // This is a standard input method that supports compose sequences, which should
+-                // always be available. `@im=none` appears to mean the same thing.
+-                PotentialInputMethod::from_str("@im=local"),
+-                // This explicitly specifies to use the implementation-dependent default, though
+-                // that seems to be equivalent to just using the local input method.
+-                PotentialInputMethod::from_str("@im="),
+-            ],
+-            // The XIM_SERVERS property can have surprising values. For instance, when I exited
+-            // ibus to run fcitx, it retained the value denoting ibus. Even more surprising is
+-            // that the fcitx input method could only be successfully opened using "@im=ibus".
+-            // Presumably due to this quirk, it's actually possible to alternate between ibus and
+-            // fcitx in a running application.
++    /// Returns `None` if the user has no input method.
++    pub fn new(xconn: &Arc<XConnection>) -> Option<Self> {
++        let xmodifiers = env::var("XMODIFIERS").ok().filter(|value| names_server(value))?;
++        Some(PotentialInputMethods {
++            xmodifiers: PotentialInputMethod::from_string(xmodifiers),
+             _xim_servers: unsafe { get_xim_servers(xconn) },
+-        }
++        })
+     }
+ 
+-    // This resets the `successful` field of every potential input method, ensuring we have
+-    // accurate information when this struct is re-used by the destruction/instantiation callbacks.
+-    fn reset(&mut self) {
+-        if let Some(ref mut input_method) = self.xmodifiers {
+-            input_method.reset();
+-        }
+-
+-        for input_method in &mut self.fallbacks {
+-            input_method.reset();
+-        }
++    pub fn open_im(&mut self, xconn: &Arc<XConnection>) -> Option<InputMethod> {
++        self.xmodifiers.open_im(xconn)
+     }
++}
+ 
+-    pub fn open_im(
+-        &mut self,
+-        xconn: &Arc<XConnection>,
+-        callback: Option<&dyn Fn()>,
+-    ) -> InputMethodResult {
+-        use self::InputMethodResult::*;
+-
+-        self.reset();
+-
+-        if let Some(ref mut input_method) = self.xmodifiers {
+-            let im = input_method.open_im(xconn);
+-            if let Some(im) = im {
+-                return XModifiers(im);
+-            } else if let Some(ref callback) = callback {
+-                callback();
+-            }
+-        }
++/// Whether these locale modifiers name an input method's server, and not Xlib's own input method,
++/// which `local`, `none` and an empty name stand for.
++fn names_server(xmodifiers: &str) -> bool {
++    xmodifiers
++        .split('@')
++        .find_map(|modifier| modifier.strip_prefix("im="))
++        .is_some_and(|name| !matches!(name, "" | "local" | "none"))
++}
+ 
+-        for input_method in &mut self.fallbacks {
+-            let im = input_method.open_im(xconn);
+-            if let Some(im) = im {
+-                return Fallback(im);
+-            }
+-        }
++#[cfg(test)]
++mod tests {
++    use super::names_server;
+ 
+-        Failure
++    #[test]
++    fn only_a_server_is_opened() {
++        for none in ["", "@im=", "@im=local", "@im=none", "@other=ibus", "@im=@other=ibus"] {
++            assert!(!names_server(none), "{none:?}");
++        }
++        for server in ["@im=fcitx", "@im=ibus", "@other=a@im=SCIM", "@im=localized"] {
++            assert!(names_server(server), "{server:?}");
++        }
+     }
+ }
+diff --git a/crates/winit/src/platform_impl/linux/x11/ime/mod.rs b/crates/winit/src/platform_impl/linux/x11/ime/mod.rs
+index e964db530d..8bf1f3af77 100644
+--- a/crates/winit/src/platform_impl/linux/x11/ime/mod.rs
++++ b/crates/winit/src/platform_impl/linux/x11/ime/mod.rs
+@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
+ use self::callbacks::*;
+ use self::context::ImeContext;
+ pub use self::context::ImeContextCreationError;
+-use self::inner::{close_im, ImeInner};
++use self::inner::{close_im, ImeInner, ImeWish};
+ use self::input_method::PotentialInputMethods;
+ pub use self::spots::{ImeSpots, QuietSpot};
+ use super::{ffi, util, XConnection, XError};
+@@ -46,8 +46,6 @@ pub enum ImeRequest {
+ 
+ #[derive(Debug)]
+ pub(crate) enum ImeCreationError {
+-    // Boxed to prevent large error type
+-    OpenFailure(Box<PotentialInputMethods>),
+     SetDestroyCallbackFailed(#[allow(dead_code)] XError),
+ }
+ 
+@@ -59,11 +57,14 @@ pub(crate) struct Ime {
+ }
+ 
+ impl Ime {
++    /// Returns `None` if the user has no input method. If it doesn't run yet, this waits for it.
+     pub fn new(
+         xconn: Arc<XConnection>,
+         event_sender: ImeEventSender,
+-    ) -> Result<Self, ImeCreationError> {
+-        let potential_input_methods = PotentialInputMethods::new(&xconn);
++    ) -> Result<Option<Self>, ImeCreationError> {
++        let Some(potential_input_methods) = PotentialInputMethods::new(&xconn) else {
++            return Ok(None);
++        };
+ 
+         let (mut inner, client_data) = {
+             let mut inner = Box::new(ImeInner::new(xconn, potential_input_methods, event_sender));
+@@ -78,16 +79,7 @@ impl Ime {
+ 
+         let xconn = Arc::clone(&inner.xconn);
+ 
+-        let input_method = inner.potential_input_methods.open_im(
+-            &xconn,
+-            Some(&|| {
+-                let _ = unsafe { set_instantiate_callback(&xconn, client_data) };
+-            }),
+-        );
+-
+-        let is_fallback = input_method.is_fallback();
+-        if let Some(input_method) = input_method.ok() {
+-            inner.is_fallback = is_fallback;
++        if let Some(input_method) = inner.potential_input_methods.open_im(&xconn) {
+             unsafe {
+                 let result = set_destroy_callback(&xconn, input_method.im, &inner)
+                     .map_err(ImeCreationError::SetDestroyCallbackFailed);
+@@ -97,10 +89,13 @@ impl Ime {
+                 result?;
+             }
+             inner.im = Some(input_method);
+-            Ok(Ime { xconn, inner })
++            inner.is_destroyed = false;
+         } else {
+-            Err(ImeCreationError::OpenFailure(Box::new(inner.potential_input_methods)))
++            tracing::info!("No input method yet: {:?}", inner.potential_input_methods);
++            // This can already call back.
++            let _ = unsafe { set_instantiate_callback(&xconn, client_data) };
+         }
++        Ok(Some(Ime { xconn, inner }))
+     }
+ 
+     pub fn is_destroyed(&self) -> bool {
+@@ -140,6 +135,7 @@ impl Ime {
+         };
+ 
+         self.inner.contexts.insert(window, context);
++        self.inner.wishes.insert(window, ImeWish { allowed: with_ime, spot: None });
+         Ok(!self.is_destroyed())
+     }
+ 
+@@ -155,6 +151,7 @@ impl Ime {
+     }
+ 
+     pub fn remove_context(&mut self, window: ffi::Window) -> Result<bool, XError> {
++        self.inner.wishes.remove(&window);
+         if let Some(Some(context)) = self.inner.contexts.remove(&window) {
+             unsafe {
+                 self.inner.destroy_ic_if_necessary(context.ic)?;
+@@ -190,6 +187,9 @@ impl Ime {
+     /// Takes only a spot that `ImeSpots` gave out, since this waits for the input method's reply.
+     pub fn send_xim_spot(&mut self, spot: QuietSpot) {
+         let (window, x, y) = spot.into_parts();
++        if let Some(wish) = self.inner.wishes.get_mut(&window) {
++            wish.spot = Some(ffi::XPoint { x: x as _, y: y as _ });
++        }
+         if self.is_destroyed() {
+             return;
+         }
+@@ -200,6 +200,9 @@ impl Ime {
+ 
+     pub fn set_ime_allowed(&mut self, window: ffi::Window, allowed: bool) {
+         if self.is_destroyed() {
++            // For the input method that comes.
++            self.inner.contexts.entry(window).or_insert(None);
++            self.inner.wishes.entry(window).or_default().allowed = allowed;
+             return;
+         }
+ 
+diff --git a/crates/winit/src/platform_impl/linux/x11/mod.rs b/crates/winit/src/platform_impl/linux/x11/mod.rs
+index c408091125..3a33f34d7e 100644
+--- a/crates/winit/src/platform_impl/linux/x11/mod.rs
++++ b/crates/winit/src/platform_impl/linux/x11/mod.rs
+@@ -53,7 +53,7 @@ pub use util::CustomCursor;
+ use atoms::*;
+ use dnd::{Dnd, DndState};
+ use event_processor::{EventProcessor, MAX_MOD_REPLAY_LEN};
+-use ime::{Ime, ImeCreationError, ImeEventSender, ImeReceiver, ImeRequest, ImeSender};
++use ime::{Ime, ImeEventSender, ImeReceiver, ImeRequest, ImeSender};
+ pub(crate) use monitor::{MonitorHandle, VideoModeHandle};
+ use window::UnownedWindow;
+ pub(crate) use xdisplay::{XConnection, XError, XNotSupported};
+@@ -324,6 +324,7 @@ impl<T: 'static> EventLoop<T> {
+             modifiers: Default::default(),
+             is_composing: false,
+             ime_spots: Default::default(),
++            text_windows: Default::default(),
+         };
+ 
+         // Register for device hotplug events
+@@ -641,20 +642,19 @@ impl ActiveEventLoop {
+ 
+     /// Opens the input method, the first time it is called.
+     ///
+-    /// That waits for the input method's server, or, without one, for libX11 to parse the
+-    /// locale's whole Compose file, and keys only go through it in a window that allows IME. So
+-    /// it isn't opened before a window does.
++    /// That waits for the input method's server, and keys only go through it in a window that
++    /// allows IME. So it isn't opened before a window does.
+     fn open_ime(&mut self) {
+         let Some(event_sender) = self.ime_event_sender.take() else {
+             return;
+         };
+-        let ime = Ime::new(Arc::clone(&self.xconn), event_sender);
+-        if let Err(ImeCreationError::OpenFailure(state)) = ime.as_ref() {
+-            warn!("Failed to open input method: {state:#?}");
+-        } else if let Err(err) = ime.as_ref() {
+-            warn!("Failed to set input method destruction callback: {err:?}");
+-        }
+-        self.ime = ime.ok().map(RefCell::new);
++        self.ime = match Ime::new(Arc::clone(&self.xconn), event_sender) {
++            Ok(ime) => ime.map(RefCell::new),
++            Err(err) => {
++                warn!("Failed to set input method destruction callback: {err:?}");
++                None
++            },
++        };
+     }
+ 
+     pub fn available_monitors(&self) -> impl Iterator<Item = MonitorHandle> {

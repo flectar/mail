@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::Instant;
 
 /// The first wait after a failure that isn't the server asking to wait.
@@ -67,7 +67,7 @@ pub(crate) const REFUSED_FIRST: Duration = Duration::from_secs(5 * 60);
 pub(crate) const REFUSED_MOST: Duration = Duration::from_secs(5 * 60 * 60);
 
 /// Accounts that start together connect at once up to this many; the rest
-/// take turns.
+/// take turns, see [`Turns`].
 const FREE_STARTS: usize = 3;
 /// An account that starts within this of the one before starts with it.
 const START_TOGETHER: Duration = Duration::from_secs(5);
@@ -331,8 +331,9 @@ impl Pause {
 #[derive(Default)]
 pub struct Pace {
     accounts: Mutex<HashMap<i64, Arc<AccountPace>>>,
-    /// When the last account started, and how many started with it.
-    starts: Mutex<Option<(Instant, usize)>>,
+    /// When the last account started, and the turns of those that started
+    /// with it.
+    starts: Mutex<Option<(Instant, Turns)>>,
     /// How many accounts download message bodies ahead right now.
     body_downloads: Arc<AtomicUsize>,
     /// Counts the times each account was woken because the network came
@@ -376,6 +377,14 @@ impl Pace {
         BodyDownload(Arc::clone(&self.body_downloads))
     }
 
+    /// Whether a check of an account runs, also one that doesn't show yet.
+    pub(crate) fn checks_run(&self) -> bool {
+        let accounts = lock(&self.accounts);
+        accounts
+            .values()
+            .any(|account| lock(&account.state).check.is_some())
+    }
+
     /// Whether an account downloads message bodies ahead right now.
     pub(crate) fn bodies_download(&self) -> bool {
         self.body_downloads.load(Ordering::Relaxed) > 0
@@ -383,7 +392,26 @@ impl Pace {
 
     /// The account was removed, or now uses another server.
     pub(crate) fn forget(&self, account_id: i64) {
+        self.checked(account_id);
         lock(&self.accounts).remove(&account_id);
+    }
+
+    /// A check of the account is over, however it ended, so the next account
+    /// that waits for its turn can have it.
+    pub(crate) fn checked(&self, account_id: i64) {
+        let account = self.account(account_id);
+        account.check_ends();
+        let slots = std::mem::take(&mut lock(&account.state).slots);
+        for (turns, index) in slots {
+            turns.0.send_modify(|through| through[index] = true);
+        }
+    }
+
+    /// The account goes now. It counts as through once its next check is over.
+    pub(crate) fn goes(&self, turns: &Turns, account_id: i64) {
+        let index = turns.add();
+        let account = self.account(account_id);
+        lock(&account.state).slots.push((turns.clone(), index));
     }
 
     /// Tells each time from now on that the network came back for the
@@ -437,17 +465,65 @@ impl Pace {
     /// connects when many accounts start together.
     pub(crate) fn starting(&self, account_id: i64) {
         let now = Instant::now();
-        let index = {
-            let mut starts = lock(&self.starts);
-            let index = match *starts {
-                Some((last, index)) if now.duration_since(last) < START_TOGETHER => index + 1,
-                _ => 0,
-            };
-            *starts = Some((now, index));
-            index
+        let mut starts = lock(&self.starts);
+        let turns = match starts.take() {
+            Some((last, turns)) if now.duration_since(last) < START_TOGETHER => turns,
+            _ => Turns::default(),
         };
-        let delay = start_delay_with(index, rand::random::<f64>());
-        lock(&self.account(account_id).state).start = (!delay.is_zero()).then(|| now + delay);
+        let turn = turns.next(now);
+        self.goes(&turns, account_id);
+        *starts = Some((now, turns));
+        lock(&self.account(account_id).state).start = (turn.at > now).then_some(turn);
+    }
+}
+
+/// Accounts that connect one after the other: the first few at once, and each
+/// other one as soon as one of those ahead of it is through with its check. An
+/// account whose server is slow, or never answers, holds the next one up no
+/// longer than [`start_delay_with`] says. Has for each account whether it is
+/// through.
+#[derive(Clone, Default)]
+pub(crate) struct Turns(Arc<watch::Sender<Vec<bool>>>);
+
+impl Turns {
+    /// The turn of the next account, for accounts that began at `began`.
+    pub(crate) fn next(&self, began: Instant) -> Turn {
+        let index = self.0.borrow().len();
+        Turn {
+            at: began + start_delay_with(index, rand::random::<f64>()),
+            index,
+            through: self.0.subscribe(),
+        }
+    }
+
+    fn add(&self) -> usize {
+        let mut index = 0;
+        self.0.send_modify(|through| {
+            index = through.len();
+            through.push(false);
+        });
+        index
+    }
+}
+
+/// When an account has its turn among [`Turns`].
+pub(crate) struct Turn {
+    /// The latest it comes.
+    at: Instant,
+    /// How many are ahead of it.
+    index: usize,
+    through: watch::Receiver<Vec<bool>>,
+}
+
+impl Turn {
+    /// Returns once the turn came. Can be dropped and called again.
+    pub(crate) async fn comes(&mut self) {
+        let index = self.index;
+        let came = self.through.wait_for(|through| {
+            let ahead = through.iter().take(index).filter(|through| !**through);
+            ahead.count() < FREE_STARTS
+        });
+        let _ = tokio::time::timeout_at(self.at, came).await;
     }
 }
 
@@ -455,6 +531,10 @@ impl Pace {
 pub(crate) struct AccountPace {
     state: Mutex<PaceState>,
     bulk: Arc<Semaphore>,
+    /// How many wait for one of them.
+    bulk_waits: AtomicUsize,
+    /// Tells when [`Self::bulk_wanted`] may have become true.
+    bulk_asked: Notify,
 }
 
 struct PaceState {
@@ -471,8 +551,12 @@ struct PaceState {
     /// they come back.
     bulk_allowed: usize,
     bulk_owed: usize,
-    /// The account's first connection waits until then.
-    start: Option<Instant>,
+    /// The account's first connection waits for it.
+    start: Option<Turn>,
+    /// Where the account counts as through once its check is over.
+    slots: Vec<(Turns, usize)>,
+    /// The check of the account that runs.
+    check: Option<Check>,
     /// What the account's requests cost in the last [`QUOTA_WINDOW`] and
     /// when each went out, oldest first.
     spent: VecDeque<(Instant, u32)>,
@@ -480,6 +564,12 @@ struct PaceState {
     /// in the background may sign in again.
     refusals: u32,
     sign_in_again: Option<Instant>,
+}
+
+struct Check {
+    began: Instant,
+    /// The account shows as syncing.
+    shows: bool,
 }
 
 impl AccountPace {
@@ -493,11 +583,51 @@ impl AccountPace {
                 bulk_allowed: BULK_CONNECTIONS,
                 bulk_owed: 0,
                 start: None,
+                slots: Vec::new(),
+                check: None,
                 spent: VecDeque::new(),
                 refusals: 0,
                 sign_in_again: None,
             }),
             bulk: Arc::new(Semaphore::new(BULK_CONNECTIONS)),
+            bulk_waits: AtomicUsize::new(0),
+            bulk_asked: Notify::new(),
+        }
+    }
+
+    /// A check of the account begins, or goes on with another pass. Returns
+    /// when it began.
+    pub(crate) fn check_begins(&self) -> Instant {
+        let mut state = lock(&self.state);
+        let check = state.check.get_or_insert_with(|| Check {
+            began: Instant::now(),
+            shows: false,
+        });
+        check.began
+    }
+
+    pub(crate) fn check_ends(&self) {
+        lock(&self.state).check = None;
+    }
+
+    /// When the check that runs began, unless it shows already.
+    pub(crate) fn hidden_check(&self) -> Option<Instant> {
+        let state = lock(&self.state);
+        let hidden = state.check.as_ref().filter(|check| !check.shows);
+        hidden.map(|check| check.began)
+    }
+
+    /// The check that began at `began` shows from now on. Returns whether it
+    /// still runs and didn't show before.
+    pub(crate) fn show_check(&self, began: Instant) -> bool {
+        let mut state = lock(&self.state);
+        let hidden = |check: &&mut Check| check.began == began && !check.shows;
+        match state.check.as_mut().filter(hidden) {
+            Some(check) => {
+                check.shows = true;
+                true
+            }
+            None => false,
         }
     }
 
@@ -634,13 +764,11 @@ impl AccountPace {
         None
     }
 
-    /// How long the account's first connection still waits for its turn.
-    /// Asking for a check ends the wait.
-    pub(crate) fn take_start(&self) -> Option<Instant> {
-        lock(&self.state)
-            .start
-            .take()
-            .filter(|start| *start > Instant::now())
+    /// The turn that the account's first connection still waits for. Asking
+    /// for a check ends the wait.
+    pub(crate) fn take_start(&self) -> Option<Turn> {
+        let start = lock(&self.state).start.take();
+        start.filter(|start| start.at > Instant::now())
     }
 
     /// A request of the account went out that costs `units` of its
@@ -728,6 +856,7 @@ impl AccountPace {
         state.bulk_allowed -= 1;
         if self.bulk.forget_permits(1) == 0 {
             state.bulk_owed += 1;
+            self.bulk_asked.notify_one();
         }
         tracing::info!(
             allowed = state.bulk_allowed,
@@ -736,7 +865,6 @@ impl AccountPace {
     }
 
     /// Connections the account may open for background work right now.
-    #[cfg(test)]
     pub(crate) fn bulk_allowed(&self) -> usize {
         lock(&self.state).bulk_allowed
     }
@@ -744,16 +872,37 @@ impl AccountPace {
     /// A connection for work in the background, such as downloading message
     /// bodies. Waits while the account has as many open as it may.
     pub(crate) async fn bulk(self: &Arc<Self>) -> BulkPermit {
-        let permit = self
-            .bulk
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("connection budgets are never closed");
+        let permit = match self.bulk.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                let _waits = BulkWait::new(&self.bulk_waits);
+                self.bulk_asked.notify_one();
+                self.bulk
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("connection budgets are never closed")
+            }
+        };
         BulkPermit {
             permit: Some(permit),
             _history: None,
             pace: Arc::clone(self),
+        }
+    }
+
+    /// Whether a background connection that is between two pieces of work has
+    /// to close: another one waits for its place, or the account has more open
+    /// than it may.
+    pub(crate) fn bulk_wanted(&self) -> bool {
+        self.bulk_waits.load(Ordering::Relaxed) > 0 || lock(&self.state).bulk_owed > 0
+    }
+
+    /// Waits until [`Self::bulk_wanted`]. Only the download of message bodies
+    /// may wait here, as one that waits takes the word from another.
+    pub(crate) async fn until_bulk_wanted(&self) {
+        while !self.bulk_wanted() {
+            self.bulk_asked.notified().await;
         }
     }
 
@@ -771,6 +920,23 @@ impl AccountPace {
         let mut permit = self.bulk().await;
         permit._history = Some(slot);
         permit
+    }
+}
+
+/// Counts one that waits for a background connection's place, until it has it
+/// or gives up.
+struct BulkWait<'a>(&'a AtomicUsize);
+
+impl<'a> BulkWait<'a> {
+    fn new(waits: &'a AtomicUsize) -> Self {
+        waits.fetch_add(1, Ordering::Relaxed);
+        Self(waits)
+    }
+}
+
+impl Drop for BulkWait<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -1119,7 +1285,9 @@ mod tests {
         ];
         account.limited_with(&too_many_connections(), 0.0);
         assert_eq!(account.bulk_allowed(), 2);
+        assert!(account.bulk_wanted(), "one more is open than may be");
         drop(permits);
+        assert!(!account.bulk_wanted());
         let _first = account.bulk().await;
         let _second = account.bulk().await;
         assert!(
@@ -1127,6 +1295,16 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(!account.bulk_wanted(), "the one that waited gave up");
+        let mut waiting = Box::pin(account.bulk());
+        {
+            let mut wanted = Box::pin(account.until_bulk_wanted());
+            assert!(futures::poll!(&mut wanted).is_pending());
+            assert!(futures::poll!(&mut waiting).is_pending());
+            assert!(futures::poll!(&mut wanted).is_ready());
+        }
+        assert!(account.bulk_wanted());
+        drop(waiting);
         drop((_first, _second));
         account.limited_with(&too_many_connections(), 0.0);
         account.limited_with(&too_many_connections(), 0.0);
@@ -1146,18 +1324,75 @@ mod tests {
             pace.starting(id);
         }
         for id in 0..3 {
-            assert_eq!(pace.account(id).take_start(), None, "account {id}");
+            assert!(pace.account(id).take_start().is_none(), "account {id}");
         }
         let fourth = pace.account(3).take_start().expect("the fourth waits");
         let fifth = pace.account(4).take_start().expect("the fifth waits");
-        assert!(fourth >= Instant::now() + Duration::from_secs(2));
-        assert!(fifth >= Instant::now() + Duration::from_secs(4));
+        assert!(fourth.at >= Instant::now() + Duration::from_secs(2));
+        assert!(fifth.at >= Instant::now() + Duration::from_secs(4));
         // Taken once.
-        assert_eq!(pace.account(3).take_start(), None);
+        assert!(pace.account(3).take_start().is_none());
         // An account added later starts at once.
         tokio::time::advance(START_TOGETHER).await;
         pace.starting(9);
-        assert_eq!(pace.account(9).take_start(), None);
+        assert!(pace.account(9).take_start().is_none());
+    }
+
+    /// Ten accounts whose checks take `check` each, but for the `silent` ones,
+    /// which never end. Returns when each began, and sees that no more than
+    /// three check at once unless their time came.
+    async fn starts_of_ten(check: Duration, silent: &'static [i64]) -> Vec<Duration> {
+        let pace = Arc::new(Pace::default());
+        let began = Instant::now();
+        (0..10).for_each(|id| pace.starting(id));
+        let checking = Arc::new(AtomicUsize::new(0));
+        let accounts = (0..10).map(|id| {
+            let (pace, checking) = (pace.clone(), checking.clone());
+            tokio::spawn(async move {
+                if let Some(mut turn) = pace.account(id).take_start() {
+                    turn.comes().await;
+                    let others = checking.load(Ordering::Relaxed);
+                    assert!(others < FREE_STARTS || Instant::now() >= turn.at, "{id}");
+                }
+                let went = began.elapsed();
+                checking.fetch_add(1, Ordering::Relaxed);
+                if !silent.contains(&id) {
+                    tokio::time::sleep(check).await;
+                    checking.fetch_sub(1, Ordering::Relaxed);
+                    pace.checked(id);
+                    // A later check of it is nobody's turn.
+                    pace.checked(id);
+                }
+                went
+            })
+        });
+        let accounts: Vec<_> = accounts.collect();
+        let mut went = Vec::new();
+        for account in accounts {
+            went.push(account.await.unwrap());
+        }
+        went
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_account_goes_once_one_ahead_of_it_is_through() {
+        let went = starts_of_ten(Duration::from_millis(500), &[]).await;
+        let expected = [0, 0, 0, 500, 500, 500, 1000, 1000, 1000, 1500];
+        for (went, expected) in went.iter().zip(expected.map(Duration::from_millis)) {
+            assert!(*went >= expected, "{went:?} {expected:?}");
+            assert!(*went < expected + Duration::from_millis(20), "{went:?}");
+        }
+    }
+
+    /// One that never answers takes a place, and the others have two left.
+    #[tokio::test(start_paused = true)]
+    async fn an_account_that_never_answers_holds_nobody_up_longer() {
+        let went = starts_of_ten(Duration::from_millis(500), &[1]).await;
+        assert!(went[9] < Duration::from_millis(2_100), "{went:?}");
+        let went = starts_of_ten(Duration::from_millis(500), &[0, 1, 2]).await;
+        for (index, went) in went.into_iter().enumerate() {
+            assert!(went <= start_delay_with(index, 1.0) + Duration::from_millis(2));
+        }
     }
 
     #[tokio::test(start_paused = true)]

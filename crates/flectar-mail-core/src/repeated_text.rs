@@ -433,14 +433,18 @@ impl ReplyBody {
     /// `message`, unless it quotes nothing, forwards a message, or is too
     /// long to be compared while it opens.
     pub fn of(message: &MessageDetail) -> Option<Self> {
-        let within = |body: &Option<String>| {
-            body.as_ref()
-                .filter(|body| body.len() <= MOST_BYTES)
-                .cloned()
+        Self::of_page(message, message.html_body.as_ref().map_or(0, String::len))
+    }
+
+    /// The same of one whose HTML has `html_len` bytes with its pictures in it.
+    pub fn of_page(message: &MessageDetail, html_len: usize) -> Option<Self> {
+        let within = |body: &Option<String>, len: usize| {
+            body.as_ref().filter(|_| len <= MOST_BYTES).cloned()
         };
+        let text_len = message.text_body.as_ref().map_or(0, String::len);
         let body = Body {
-            text: within(&message.text_body),
-            html: within(&message.html_body),
+            text: within(&message.text_body, text_len),
+            html: within(&message.html_body, html_len),
         };
         let quotes = !message.is_draft
             && message.body_state == "cached"
@@ -527,7 +531,7 @@ impl Core {
         if earlier.is_empty() {
             return Vec::new();
         }
-        let Ok(mut shown) = tokio::task::spawn_blocking(move || Shown::new(body)).await else {
+        let Ok(mut shown) = crate::tasks::spawn_blocking(move || Shown::new(body)).await else {
             return Vec::new();
         };
         for (compared, id) in earlier.into_iter().enumerate() {
@@ -538,7 +542,7 @@ impl Core {
                 continue;
             };
             // The database has one reader, which needn't wait for this.
-            let compared = tokio::task::spawn_blocking(move || {
+            let compared = crate::tasks::spawn_blocking(move || {
                 shown.compare(id, earlier);
                 shown
             });

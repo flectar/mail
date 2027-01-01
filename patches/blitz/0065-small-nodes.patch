@@ -1,0 +1,612 @@
+diff --git a/crates/blitz-dom/src/document.rs b/crates/blitz-dom/src/document.rs
+index 19ebda372..cb895bd67 100644
+--- a/crates/blitz-dom/src/document.rs
++++ b/crates/blitz-dom/src/document.rs
+@@ -1124,7 +1124,7 @@ impl BaseDocument {
+ 
+             // Anonymous blocks live only in the slab, so deallocate the ones this
+             // node owns rather than leaking them.
+-            for &anon_id in &node.anonymous_blocks {
++            for &anon_id in node.anonymous_blocks() {
+                 self.deallocate_anonymous_block(anon_id);
+             }
+         }
+@@ -1141,7 +1141,7 @@ impl BaseDocument {
+         }
+ 
+         // Free any anonymous blocks that this block owns before removing it.
+-        let nested = std::mem::take(&mut self.nodes[anon_id].anonymous_blocks);
++        let nested = self.nodes[anon_id].take_anonymous_blocks();
+         for nested_id in nested {
+             self.deallocate_anonymous_block(nested_id);
+         }
+@@ -1201,7 +1201,7 @@ impl BaseDocument {
+                 for &child in &node.children {
+                     remove_pe_ignoring_parent(doc, child);
+                 }
+-                for &anon_id in &node.anonymous_blocks {
++                for &anon_id in node.anonymous_blocks() {
+                     doc.deallocate_anonymous_block(anon_id);
+                 }
+             }
+diff --git a/crates/blitz-dom/src/layout/damage.rs b/crates/blitz-dom/src/layout/damage.rs
+index a28cf0f11..74ac163c8 100644
+--- a/crates/blitz-dom/src/layout/damage.rs
++++ b/crates/blitz-dom/src/layout/damage.rs
+@@ -198,7 +198,7 @@ impl BaseDocument {
+     /// Refresh owned anonymous boxes without revisiting their DOM children.
+     fn refresh_anonymous_block_styles(&mut self, node_id: NodeId) -> RestyleDamage {
+         // Skip owners with no anonymous boxes to refresh.
+-        if self.nodes[node_id].anonymous_blocks.is_empty() {
++        if self.nodes[node_id].anonymous_blocks().is_empty() {
+             return RestyleDamage::empty();
+         }
+ 
+@@ -217,7 +217,7 @@ impl BaseDocument {
+         };
+ 
+         // Take the ownership list so we can mutate nodes without copying it.
+-        let anonymous_blocks = std::mem::take(&mut self.nodes[node_id].anonymous_blocks);
++        let anonymous_blocks = self.nodes[node_id].take_anonymous_blocks();
+         let mut damage_for_parent = RestyleDamage::empty();
+         for &anonymous_id in &anonymous_blocks {
+             let (mut damage, changed) = {
+@@ -269,7 +269,7 @@ impl BaseDocument {
+         }
+ 
+         // Restore the ownership list and return the combined damage.
+-        self.nodes[node_id].anonymous_blocks = anonymous_blocks;
++        self.nodes[node_id].set_anonymous_blocks(anonymous_blocks);
+         damage_for_parent
+     }
+ 
+@@ -304,7 +304,7 @@ impl BaseDocument {
+         if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
+             return;
+         }
+-        let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
++        let anonymous_blocks = node.take_anonymous_blocks();
+         let children = std::mem::take(&mut node.children);
+         let (before, after) = (node.before(), node.after());
+ 
+@@ -324,7 +324,7 @@ impl BaseDocument {
+         }
+ 
+         let node = &mut self.nodes[node_id];
+-        node.anonymous_blocks = anonymous_blocks;
++        node.set_anonymous_blocks(anonymous_blocks);
+         node.children = children;
+         node.clear_damage_mut();
+         node.unset_damaged_descendants();
+@@ -722,7 +722,7 @@ impl BaseDocument {
+ 
+         let (parent, layout_parent) = {
+             let node = self.nodes.get_mut(node_id).unwrap();
+-            node.data.downcast_element_mut().unwrap().content_image = new_image;
++            node.data.downcast_element_mut().unwrap().content_image = new_image.map(Box::new);
+             node.clear_layout_cache();
+             node.insert_damage(ALL_DAMAGE);
+             (node.parent, node.layout_parent.get())
+diff --git a/crates/blitz-dom/src/layout/mod.rs b/crates/blitz-dom/src/layout/mod.rs
+index 8db1cf76d..a4c6d941d 100644
+--- a/crates/blitz-dom/src/layout/mod.rs
++++ b/crates/blitz-dom/src/layout/mod.rs
+@@ -1019,13 +1019,16 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
+ 
+     fn clear_hoisted_children(&mut self, node_id: NodeId) {
+         let containing_block = dom_node_id(node_id);
+-        let mut hoisted = self.node_from_id(node_id).hoisted_children.borrow_mut();
++        let Some(rare) = self.node_from_id(node_id).rare.get() else {
++            return;
++        };
++        let mut hoisted = rare.hoisted_children.borrow_mut();
+         for &hoisted_id in hoisted.iter() {
+             // A box which has since been claimed by another containing block
+             // must keep pointing at that one.
+-            if let Some(node) = self.nodes.get(hoisted_id) {
+-                if node.oof_containing_block.get() == Some(containing_block) {
+-                    node.oof_containing_block.set(None);
++            if let Some(rare) = self.nodes.get(hoisted_id).and_then(|node| node.rare.get()) {
++                if rare.oof_containing_block.get() == Some(containing_block) {
++                    rare.oof_containing_block.set(None);
+                 }
+             }
+         }
+@@ -1033,13 +1036,18 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
+     }
+ 
+     fn add_hoisted_children(&mut self, node_id: NodeId, hoisted: &[NodeId]) {
++        if hoisted.is_empty() {
++            return;
++        }
+         let containing_block = dom_node_id(node_id);
+         let node = self.node_from_id(node_id);
+-        node.hoisted_children
++        node.make_rare()
++            .hoisted_children
+             .borrow_mut()
+             .extend(hoisted.iter().copied().map(dom_node_id));
+         for &hoisted_id in hoisted {
+             self.node_from_id(hoisted_id)
++                .make_rare()
+                 .oof_containing_block
+                 .set(Some(containing_block));
+         }
+@@ -1196,11 +1204,12 @@ impl RoundTree for LayoutPassState<'_> {
+     }
+ 
+     fn hoisted_child_count(&self, node_id: NodeId) -> usize {
+-        self.node_from_id(node_id).hoisted_children.borrow().len()
++        let hoisted = self.node_from_id(node_id).hoisted_children();
++        hoisted.map_or(0, |hoisted| hoisted.len())
+     }
+ 
+     fn get_hoisted_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
+-        taffy_node_id(self.node_from_id(node_id).hoisted_children.borrow()[index])
++        taffy_node_id(self.node_from_id(node_id).hoisted_children().unwrap()[index])
+     }
+ }
+ 
+diff --git a/crates/blitz-dom/src/layout/paint_tree.rs b/crates/blitz-dom/src/layout/paint_tree.rs
+index 99875eae8..a96cf9b5a 100644
+--- a/crates/blitz-dom/src/layout/paint_tree.rs
++++ b/crates/blitz-dom/src/layout/paint_tree.rs
+@@ -1,5 +1,5 @@
+ //! Construction of the paint tree (`Node::paint_children` and
+-//! `Node::stacking_context`) from the laid-out box tree.
++//! `Node::stacking_context()`) from the laid-out box tree.
+ //!
+ //! The pass runs once per frame after layout and builds *topology* only: which
+ //! node ids each node paints itself and which z-indexed descendants are hoisted
+@@ -212,7 +212,7 @@ impl BaseDocument {
+     ///
+     /// Subtrees whose stored damage lacks `REBUILD_STACKING_CONTEXT` are skipped: their
+     /// own lists are still valid and the entries they contributed to the
+-    /// enclosing stacking context are replayed from `Node::sc_contribution_cache`.
++    /// enclosing stacking context are replayed from `RareNodeData::sc_contribution_cache`.
+     pub(crate) fn build_paint_tree(&mut self, root_id: NodeId) {
+         self.build_paint_tree_impl(root_id, None);
+     }
+@@ -237,7 +237,7 @@ impl BaseDocument {
+             // parent (z-indexed flex/grid items), which does not damage the
+             // node itself, so the role the caller resolved must match the one
+             // this node was last built with.
+-            let role_unchanged = node.stacking_context.is_some() == stacking_context.is_none();
++            let role_unchanged = node.stacking_context().is_some() == stacking_context.is_none();
+             let clean = role_unchanged
+                 && !node
+                     .damage()
+@@ -245,7 +245,9 @@ impl BaseDocument {
+                     .contains(RestyleDamage::REBUILD_STACKING_CONTEXT)
+                 && !node.is_anonymous();
+             if clean {
+-                if let Some(stacking_context) = stacking_context {
++                if let Some(stacking_context) = stacking_context
++                    && let Some(node) = node.rare.get()
++                {
+                     stacking_context.extend(node.sc_contribution_cache.borrow().iter().cloned());
+                 }
+                 return;
+@@ -261,15 +263,13 @@ impl BaseDocument {
+         // context for a root, otherwise its contribution cache (from which
+         // they are copied into the enclosing stacking context below).
+         let mut entries = {
+-            let node = &mut self.nodes[node_id];
+-            let mut entries = match stacking_context {
+-                None => node
+-                    .stacking_context
+-                    .take()
+-                    .map(|sc| sc.children)
+-                    .unwrap_or_default(),
+-                Some(_) => std::mem::take(&mut *node.sc_contribution_cache.borrow_mut()),
+-            };
++            let rare = self.nodes[node_id].rare.get_mut();
++            let mut entries = rare
++                .and_then(|rare| match stacking_context {
++                    None => Some(rare.stacking_context.take()?.children),
++                    Some(_) => Some(std::mem::take(rare.sc_contribution_cache.get_mut())),
++                })
++                .unwrap_or_default();
+             entries.clear();
+             entries
+         };
+@@ -286,8 +286,7 @@ impl BaseDocument {
+             // its layout parent neither visits nor lists it.
+             let owned_here = |doc: &Self, child_id: NodeId| -> bool {
+                 doc.nodes[child_id]
+-                    .oof_containing_block
+-                    .get()
++                    .oof_containing_block()
+                     .is_none_or(|cb| cb == node_id)
+             };
+             // Boxes hoisted to this node from further down the tree, keyed by
+@@ -296,9 +295,10 @@ impl BaseDocument {
+             // Appendix E). Boxes whose layout-parent chain does not lead through
+             // a layout child of this node come after all of them.
+             let mut hoisted_past_parent: Vec<(usize, NodeId)> = self.nodes[node_id]
+-                .hoisted_children
+-                .borrow()
+-                .iter()
++                .hoisted_children()
++                .as_deref()
++                .into_iter()
++                .flatten()
+                 .copied()
+                 .filter(|&id| {
+                     self.nodes
+@@ -367,12 +367,16 @@ impl BaseDocument {
+ 
+         let node = &mut self.nodes[node_id];
+         if let Some(stacking_context) = stacking_context {
+-            node.stacking_context = None;
+             stacking_context.extend(entries.iter().cloned());
+-            *node.sc_contribution_cache.borrow_mut() = entries;
++            if !entries.is_empty() || node.rare.get().is_some() {
++                let rare = node.rare_mut();
++                rare.stacking_context = None;
++                *rare.sc_contribution_cache.get_mut() = entries;
++            }
+         } else {
+-            node.sc_contribution_cache.borrow_mut().clear();
+-            node.stacking_context = Some(Box::new(StackingContext::from_children(entries)));
++            let rare = node.rare_mut();
++            rare.sc_contribution_cache.get_mut().clear();
++            rare.stacking_context = Some(Box::new(StackingContext::from_children(entries)));
+         }
+     }
+ 
+diff --git a/crates/blitz-dom/src/node/attributes.rs b/crates/blitz-dom/src/node/attributes.rs
+index b70f3351a..070ae1fde 100644
+--- a/crates/blitz-dom/src/node/attributes.rs
++++ b/crates/blitz-dom/src/node/attributes.rs
+@@ -19,9 +19,10 @@ pub struct Attributes {
+ 
+ impl Attributes {
+     pub fn new(inner: Vec<Attribute>) -> Self {
+-        Self {
+-            inner: inner.into_iter().collect(),
+-        }
++        // Collecting takes room for four at least.
++        let mut exact = ThinVec::with_capacity(inner.len());
++        exact.extend(inner);
++        Self { inner: exact }
+     }
+ 
+     pub fn get(&mut self, name: &QualName) -> Option<&Attribute> {
+@@ -34,6 +35,7 @@ impl Attributes {
+             existing_attr.value.clear();
+             existing_attr.value.push_str(value);
+         } else {
++            self.inner.reserve_exact(1);
+             self.push(Attribute {
+                 name: name.clone(),
+                 value: value.to_string(),
+diff --git a/crates/blitz-dom/src/node/element.rs b/crates/blitz-dom/src/node/element.rs
+index 27f66456c..b7f913306 100644
+--- a/crates/blitz-dom/src/node/element.rs
++++ b/crates/blitz-dom/src/node/element.rs
+@@ -69,7 +69,8 @@ pub struct ElementData {
+ 
+     pub mask_images: ThinVec<Option<ImageResourceData>>,
+ 
+-    pub content_image: Option<ImageResourceData>,
++    /// The image that `content: url()` shows instead of what the element holds.
++    pub content_image: Option<Box<ImageResourceData>>,
+ 
+     /// Parley text layout (elements with inline inner display mode only)
+     pub inline_layout_data: Option<Box<TextLayout>>,
+diff --git a/crates/blitz-dom/src/node/node.rs b/crates/blitz-dom/src/node/node.rs
+index b0f132a30..49ac8d710 100644
+--- a/crates/blitz-dom/src/node/node.rs
++++ b/crates/blitz-dom/src/node/node.rs
+@@ -12,7 +12,7 @@ use kurbo::{Affine, Rect as KurboRect};
+ use markup5ever::{LocalName, local_name};
+ use parley::{BreakReason, Cluster, ClusterSide};
+ use selectors::matching::ElementSelectorFlags;
+-use std::cell::{Cell, RefCell};
++use std::cell::{Cell, OnceCell, Ref, RefCell};
+ use std::fmt::Write;
+ use std::ops::Deref;
+ use std::sync::Arc;
+@@ -99,39 +99,94 @@ pub struct Node {
+     pub layout_parent: Cell<Option<NodeId>>,
+     /// A separate child list that includes anonymous collections of inline elements
+     pub layout_children: RefCell<Option<ThinVec<NodeId>>>,
++    /// The same as layout_children, but sorted by z-index
++    pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
++    /// What few nodes have, made for a node once it has any of it.
++    pub(crate) rare: OnceCell<Box<RareNodeData>>,
++
++    // Flags
++    pub flags: NodeFlags,
++
++    /// Node type (Element, TextNode, etc) specific data.
++    ///
++    /// For element nodes this holds the [`ElementData`], which stores most of
++    /// the per-node style/layout state. For the document node it holds the
++    /// [`DocumentData`]. Access the moved fields through the forwarding methods
++    /// on [`Node`] (e.g. [`Node::style`], [`Node::final_layout`]).
++    pub data: NodeData,
++}
++
++/// The parts of a [`Node`] that only few nodes have: positioned boxes and the
++/// blocks they stand in, blocks that hold text beside a block, and stacking
++/// contexts.
++#[derive(Default)]
++pub(crate) struct RareNodeData {
+     /// Out-of-flow (absolutely/fixed positioned) boxes for which this node is the
+     /// containing block. Recorded by Taffy's out-of-flow positioning pass. The
+     /// `Layout.location` of these boxes is relative to this node's border box.
+-    pub hoisted_children: RefCell<ThinVec<NodeId>>,
++    pub(crate) hoisted_children: RefCell<ThinVec<NodeId>>,
+     /// For an out-of-flow box that was hoisted by Taffy's out-of-flow positioning
+     /// pass, the node whose `hoisted_children` list contains it (its containing
+     /// block). The box's `Layout.location` is relative to this node rather than
+     /// to its `layout_parent`. `None` for in-flow boxes.
+-    pub oof_containing_block: Cell<Option<NodeId>>,
++    pub(crate) oof_containing_block: Cell<Option<NodeId>>,
+     /// Anonymous block boxes created for this node during layout construction.
+     ///
+     /// Anonymous blocks live only in the slab (they are not part of the DOM
+     /// `children` list), so we track the ones we own here to be able to
+     /// deallocate them when this node is reconstructed.
+-    pub anonymous_blocks: ThinVec<NodeId>,
+-    /// The same as layout_children, but sorted by z-index
+-    pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
+-    pub stacking_context: Option<Box<StackingContext>>,
++    pub(crate) anonymous_blocks: ThinVec<NodeId>,
++    pub(crate) stacking_context: Option<Box<StackingContext>>,
+     /// The hoisted entries this node's subtree pushed into the enclosing
+     /// stacking context on its last (non-skipped) paint-tree build. Replayed
+     /// when the subtree is skipped as clean. Empty for stacking-context roots.
+-    pub sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
++    pub(crate) sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
++}
+ 
+-    // Flags
+-    pub flags: NodeFlags,
++impl Node {
++    /// The boxes positioned against this node (`RareNodeData::hoisted_children`).
++    pub fn hoisted_children(&self) -> Option<Ref<'_, ThinVec<NodeId>>> {
++        Some(self.rare.get()?.hoisted_children.borrow())
++    }
+ 
+-    /// Node type (Element, TextNode, etc) specific data.
+-    ///
+-    /// For element nodes this holds the [`ElementData`], which stores most of
+-    /// the per-node style/layout state. For the document node it holds the
+-    /// [`DocumentData`]. Access the moved fields through the forwarding methods
+-    /// on [`Node`] (e.g. [`Node::style`], [`Node::final_layout`]).
+-    pub data: NodeData,
++    /// `RareNodeData::oof_containing_block`
++    pub fn oof_containing_block(&self) -> Option<NodeId> {
++        self.rare.get()?.oof_containing_block.get()
++    }
++
++    /// `RareNodeData::anonymous_blocks`
++    pub fn anonymous_blocks(&self) -> &[NodeId] {
++        self.rare
++            .get()
++            .map_or(&[], |rare| rare.anonymous_blocks.as_slice())
++    }
++
++    pub(crate) fn take_anonymous_blocks(&mut self) -> ThinVec<NodeId> {
++        self.rare
++            .get_mut()
++            .map(|rare| std::mem::take(&mut rare.anonymous_blocks))
++            .unwrap_or_default()
++    }
++
++    pub(crate) fn set_anonymous_blocks(&mut self, blocks: ThinVec<NodeId>) {
++        if !blocks.is_empty() || self.rare.get().is_some() {
++            self.rare_mut().anonymous_blocks = blocks;
++        }
++    }
++
++    pub fn stacking_context(&self) -> Option<&StackingContext> {
++        self.rare.get()?.stacking_context.as_deref()
++    }
++
++    /// This node's rare data, made if it has none.
++    pub(crate) fn make_rare(&self) -> &RareNodeData {
++        self.rare.get_or_init(Default::default)
++    }
++
++    pub(crate) fn rare_mut(&mut self) -> &mut RareNodeData {
++        self.make_rare();
++        self.rare.get_mut().unwrap()
++    }
+ }
+ 
+ unsafe impl Send for Node {}
+@@ -411,13 +466,9 @@ impl Node {
+             parent: None,
+             children: ThinVec::new(),
+             layout_parent: Cell::new(None),
+-            oof_containing_block: Cell::new(None),
+             layout_children: RefCell::new(None),
+-            hoisted_children: RefCell::new(ThinVec::new()),
+-            anonymous_blocks: ThinVec::new(),
+             paint_children: RefCell::new(None),
+-            stacking_context: None,
+-            sc_contribution_cache: RefCell::new(ThinVec::new()),
++            rare: OnceCell::new(),
+ 
+             flags: NodeFlags::empty(),
+             data,
+@@ -1509,7 +1560,7 @@ impl Node {
+             || y < 0.0
+             || y > overflow_rect.bottom + self.scroll_offset().y as f32);
+ 
+-        let matches_hoisted_content = match &self.stacking_context {
++        let matches_hoisted_content = match self.stacking_context() {
+             Some(sc) => {
+                 // Both the point (after the scroll adjustment above) and the
+                 // bbox are in this node's unscrolled content coordinates.
+@@ -1560,7 +1611,7 @@ impl Node {
+ 
+         // Positive z_index hoisted children
+         if matches_hoisted_content {
+-            if let Some(hoisted) = &self.stacking_context {
++            if let Some(hoisted) = self.stacking_context() {
+                 for hoisted_child in hoisted.pos_z_hoisted_children().rev() {
+                     let pos = hoisted_child.position(self.tree(), self.id);
+                     let x = x - pos.x;
+@@ -1601,7 +1652,7 @@ impl Node {
+ 
+         // Negative z_index hoisted children
+         if matches_hoisted_content {
+-            if let Some(hoisted) = &self.stacking_context {
++            if let Some(hoisted) = self.stacking_context() {
+                 for hoisted_child in hoisted.neg_z_hoisted_children().rev() {
+                     let pos = hoisted_child.position(self.tree(), self.id);
+                     let x = x - pos.x;
+@@ -1835,8 +1886,7 @@ impl Node {
+     /// `oof_containing_block` for a hoisted out-of-flow box, otherwise the
+     /// `layout_parent`.
+     pub fn containing_block(&self) -> Option<NodeId> {
+-        self.oof_containing_block
+-            .get()
++        self.oof_containing_block()
+             .or_else(|| self.layout_parent.get())
+     }
+ 
+@@ -2227,4 +2277,52 @@ mod test {
+             "Button should be enabled by default"
+         );
+     }
++
++    /// A newsletter has two thousand nodes and half as many elements. What only
++    /// few of them need belongs in `RareNodeData` or a box.
++    #[test]
++    fn nodes_stay_small() {
++        let (node, element) = (size_of::<super::Node>(), size_of::<ElementData>());
++        assert!(node <= 144, "a node has {node} bytes");
++        // Stylo counts its borrows only where debug assertions are on.
++        let counter = usize::from(cfg!(debug_assertions)) * size_of::<usize>();
++        assert!(element <= 264 + counter, "an element has {element} bytes");
++    }
++
++    #[test]
++    fn plain_nodes_have_no_rare_data() {
++        let attribute = |name, value: &str| Attribute {
++            name,
++            value: value.into(),
++        };
++        let mut document = BaseDocument::new(DocumentConfig::default());
++        let root = document.root_node().id;
++        let (html, plain, holder, moved) = {
++            let mut mutator = document.mutate();
++            let mut div = |style| {
++                mutator.create_element(
++                    qual_name!("div", html),
++                    vec![attribute(qual_name!("style"), style)],
++                )
++            };
++            let ids = (
++                div(""),
++                div("height:10px"),
++                div("position:relative"),
++                div("position:absolute"),
++            );
++            let (html, plain, holder, moved) = ids;
++            mutator.append_children(holder, &[moved]);
++            mutator.append_children(html, &[plain, holder]);
++            mutator.append_children(root, &[html]);
++            (html, plain, holder, moved)
++        };
++        document.resolve(0.0);
++        let node = |id| document.get_node(id).unwrap();
++        assert!(node(html).stacking_context().is_some());
++        assert!(node(plain).rare.get().is_none());
++        assert_eq!(**node(holder).hoisted_children().unwrap(), [moved]);
++        assert_eq!(node(moved).oof_containing_block(), Some(holder));
++        assert_eq!(node(plain).oof_containing_block(), None);
++    }
+ }
+diff --git a/crates/blitz-dom/src/resolve.rs b/crates/blitz-dom/src/resolve.rs
+index 518d22021..78c56ced7 100644
+--- a/crates/blitz-dom/src/resolve.rs
++++ b/crates/blitz-dom/src/resolve.rs
+@@ -231,16 +231,20 @@ impl BaseDocument {
+                 overflow = overflow.union(child_rect_in_self);
+             }
+         }
+-        let hoisted_children =
+-            std::mem::take(&mut *self.nodes[node_id].hoisted_children.borrow_mut());
+-        for &child_id in &hoisted_children {
+-            if !self.nodes.contains_key(child_id) {
+-                continue;
++        if let Some(rare) = self.nodes[node_id].rare.get() {
++            let hoisted_children = std::mem::take(&mut *rare.hoisted_children.borrow_mut());
++            for &child_id in &hoisted_children {
++                if !self.nodes.contains_key(child_id) {
++                    continue;
++                }
++                let child_rect_in_self = self.resolve_transforms(child_id, rescaled);
++                overflow = overflow.union(child_rect_in_self);
+             }
+-            let child_rect_in_self = self.resolve_transforms(child_id, rescaled);
+-            overflow = overflow.union(child_rect_in_self);
++            *self.nodes[node_id]
++                .make_rare()
++                .hoisted_children
++                .borrow_mut() = hoisted_children;
+         }
+-        *self.nodes[node_id].hoisted_children.borrow_mut() = hoisted_children;
+         for pseudo in [self.nodes[node_id].before(), self.nodes[node_id].after()] {
+             let Some(pseudo) = pseudo else { continue };
+             if self.nodes[pseudo].is_out_of_flow() {
+@@ -286,7 +290,7 @@ impl BaseDocument {
+                 // previous construction round. They live only in the slab, so
+                 // reconstructing without freeing them would leak a slab entry per
+                 // anonymous block per reconstruction.
+-                let old_anonymous_blocks = std::mem::take(&mut doc.nodes[node_id].anonymous_blocks);
++                let old_anonymous_blocks = doc.nodes[node_id].take_anonymous_blocks();
+                 for anon_id in old_anonymous_blocks {
+                     doc.deallocate_anonymous_block(anon_id);
+                 }
+@@ -294,7 +298,7 @@ impl BaseDocument {
+                 let mut collected = LayoutChildren::default();
+                 collect_layout_children(doc, node_id, &mut collected);
+                 let layout_children = collected.children;
+-                doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;
++                doc.nodes[node_id].set_anonymous_blocks(collected.anonymous_blocks);
+ 
+                 // Recurse into newly collected layout children
+                 for child_id in layout_children.iter().copied() {
+diff --git a/crates/blitz-dom/src/stylo.rs b/crates/blitz-dom/src/stylo.rs
+index b6c9a18d7..aad78a25e 100644
+--- a/crates/blitz-dom/src/stylo.rs
++++ b/crates/blitz-dom/src/stylo.rs
+@@ -1330,7 +1330,7 @@ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
+             &style.get_background().background_image.0,
+             &el.background_images,
+         ) || out_of_sync(&style.get_svg().mask_image.0, &el.mask_images)
+-            || content_out_of_sync(el.content_image.as_ref())
++            || content_out_of_sync(el.content_image.as_deref())
+     })
+ }
+ 
+diff --git a/crates/blitz-paint/src/render.rs b/crates/blitz-paint/src/render.rs
+index 0ab33130c..1cd9dc342 100644
+--- a/crates/blitz-paint/src/render.rs
++++ b/crates/blitz-paint/src/render.rs
+@@ -1393,7 +1393,7 @@ impl ElementCx<'_, '_> {
+     ) {
+         // Negative z_index hoisted nodes
+ 
+-        if let Some(hoisted) = &self.node.stacking_context {
++        if let Some(hoisted) = self.node.stacking_context() {
+             for hoisted_child in hoisted.neg_z_hoisted_children() {
+                 let position = hoisted_child.position(self.node.tree(), self.node.id);
+                 let pos = kurbo::Vec2 {
+@@ -1433,7 +1433,7 @@ impl ElementCx<'_, '_> {
+         }
+ 
+         // Positive z_index hoisted nodes
+-        if let Some(hoisted) = &self.node.stacking_context {
++        if let Some(hoisted) = self.node.stacking_context() {
+             for hoisted_child in hoisted.pos_z_hoisted_children() {
+                 let position = hoisted_child.position(self.node.tree(), self.node.id);
+                 let pos = kurbo::Vec2 {

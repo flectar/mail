@@ -255,4 +255,16 @@ pub trait TargetPixelBuffer {
     fn draw_texture(&mut self, _: &DrawTextureArgs, _clip: &PhysicalRegion) -> bool {
         false
     }
+
+    /// Whether the buffer may draw something itself, in one of the functions above. The renderer
+    /// draws a buffer that doesn't with less work.
+    #[doc(hidden)]
+    fn may_draw(&self) -> bool {
+        true
+    }
+
+    /// Called before `region` is drawn. A buffer that holds an older picture than the one on
+    /// screen now takes over what changed since and isn't in `region`.
+    #[doc(hidden)]
+    fn catch_up(&mut self, _region: &PhysicalRegion) {}
 }

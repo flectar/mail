@@ -85,6 +85,8 @@ pub(crate) fn resolve_calc_value(calc_ptr: *const (), parent_size: f32) -> f32 {
 /// the Taffy tree trait implementations. Derefs to [`BaseDocument`].
 pub(crate) struct LayoutPassState<'doc> {
     doc: &'doc mut BaseDocument,
+    /// Whether the box whose layout algorithm is running is only measured.
+    measuring: bool,
     /// The writing mode of the box whose layout algorithm is currently running (see
     /// `layout::writing_mode`). Child styles read during that algorithm are expressed in its axes.
     #[cfg(feature = "writing-mode")]
@@ -196,6 +198,7 @@ impl<'doc> LayoutPassState<'doc> {
                 doc.root_layout_wm(id)
             }),
             doc,
+            measuring: false,
             #[cfg(feature = "writing-mode")]
             root_id,
             #[cfg(feature = "writing-mode")]
@@ -240,13 +243,32 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
-        #[cfg(feature = "writing-mode")]
-        {
-            self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
+        let measuring =
+            std::mem::replace(&mut self.measuring, inputs.run_mode == RunMode::ComputeSize);
+        if measuring && inputs.run_mode == RunMode::PerformLayout {
+            let parent = self.node_from_id(node_id).layout_parent.get();
+            self.outdate_layouts(parent);
         }
+        #[cfg(feature = "writing-mode")]
+        let output = self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx);
         #[cfg(not(feature = "writing-mode"))]
-        {
-            self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx)
+        let output = self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx);
+        self.measuring = measuring;
+        output
+    }
+
+    /// Marks the kept layouts of a box and of those around it as outdated,
+    /// since boxes in it are laid out while it is only measured. A line does
+    /// that to find the baseline of a box in it, and a table to find its
+    /// width. The boxes inside then have places for the size measured, and a
+    /// layout kept from before wouldn't put them back.
+    fn outdate_layouts(&mut self, mut dom_id: Option<crate::NodeId>) {
+        while let Some(id) = dom_id {
+            let node = &mut self.nodes[id];
+            if let Some(data) = node.try_layout_data_mut() {
+                data.layout_outdated = true;
+            }
+            dom_id = node.layout_parent.get();
         }
     }
 
@@ -773,6 +795,8 @@ impl LayoutPassState<'_> {
                             ..inputs
                         };
                         let mut laid_out = if measuring {
+                            // The cells move even when their own layouts fit.
+                            table_wrapper.doc.outdate_layouts(Some(dom_node_id(node_id)));
                             table_wrapper.layout_grid(node_id, layout)
                         } else {
                             output
@@ -1019,13 +1043,16 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
 
     fn clear_hoisted_children(&mut self, node_id: NodeId) {
         let containing_block = dom_node_id(node_id);
-        let mut hoisted = self.node_from_id(node_id).hoisted_children.borrow_mut();
+        let Some(rare) = self.node_from_id(node_id).rare.get() else {
+            return;
+        };
+        let mut hoisted = rare.hoisted_children.borrow_mut();
         for &hoisted_id in hoisted.iter() {
             // A box which has since been claimed by another containing block
             // must keep pointing at that one.
-            if let Some(node) = self.nodes.get(hoisted_id) {
-                if node.oof_containing_block.get() == Some(containing_block) {
-                    node.oof_containing_block.set(None);
+            if let Some(rare) = self.nodes.get(hoisted_id).and_then(|node| node.rare.get()) {
+                if rare.oof_containing_block.get() == Some(containing_block) {
+                    rare.oof_containing_block.set(None);
                 }
             }
         }
@@ -1033,13 +1060,18 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
     }
 
     fn add_hoisted_children(&mut self, node_id: NodeId, hoisted: &[NodeId]) {
+        if hoisted.is_empty() {
+            return;
+        }
         let containing_block = dom_node_id(node_id);
         let node = self.node_from_id(node_id);
-        node.hoisted_children
+        node.make_rare()
+            .hoisted_children
             .borrow_mut()
             .extend(hoisted.iter().copied().map(dom_node_id));
         for &hoisted_id in hoisted {
             self.node_from_id(hoisted_id)
+                .make_rare()
                 .oof_containing_block
                 .set(Some(containing_block));
         }
@@ -1060,10 +1092,11 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: &taffy::LayoutInput,
     ) -> Option<taffy::LayoutOutput> {
-        self.node_from_id_mut(node_id)
-            .try_layout_data_mut()?
-            .cache
-            .get(inputs)
+        let data = self.node_from_id_mut(node_id).try_layout_data_mut()?;
+        if data.layout_outdated && inputs.run_mode == RunMode::PerformLayout {
+            return None;
+        }
+        data.cache.get(inputs)
     }
 
     #[inline]
@@ -1073,9 +1106,11 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         inputs: &taffy::LayoutInput,
         layout_output: taffy::LayoutOutput,
     ) {
-        self.node_from_id_mut(node_id)
-            .cache_mut()
-            .store(inputs, layout_output);
+        let data = self.node_from_id_mut(node_id).layout_data_mut();
+        if inputs.run_mode == RunMode::PerformLayout {
+            data.layout_outdated = false;
+        }
+        data.cache.store(inputs, layout_output);
     }
 
     #[inline]
@@ -1196,11 +1231,12 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn hoisted_child_count(&self, node_id: NodeId) -> usize {
-        self.node_from_id(node_id).hoisted_children.borrow().len()
+        let hoisted = self.node_from_id(node_id).hoisted_children();
+        hoisted.map_or(0, |hoisted| hoisted.len())
     }
 
     fn get_hoisted_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
-        taffy_node_id(self.node_from_id(node_id).hoisted_children.borrow()[index])
+        taffy_node_id(self.node_from_id(node_id).hoisted_children().unwrap()[index])
     }
 }
 

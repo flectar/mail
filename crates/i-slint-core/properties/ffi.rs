@@ -181,7 +181,7 @@ pub unsafe extern "C" fn slint_property_intercept_set_binding(
 /// Returns whether the property behind this handle is marked as dirty
 #[unsafe(no_mangle)]
 pub extern "C" fn slint_property_is_dirty(handle: &PropertyHandleOpaque) -> bool {
-    handle.0.access(|binding| binding.is_some_and(|b| b.dirty.get()))
+    handle.0.is_dirty()
 }
 
 /// Marks the property as dirty and notifies dependencies.
@@ -563,10 +563,8 @@ pub unsafe extern "C" fn slint_change_tracker_init(
         let _self_raw = _self;
         let _self = _self as *mut BindingHolder<C_ChangeTrackerInner>;
         let inner = unsafe { core::ptr::addr_of_mut!((*_self).binding).as_mut().unwrap() };
-        let pool = unsafe { super::BindingHolder::take_dep_nodes(_self_raw) };
-        let notify = super::current_binding_storage::set(Some(_self_raw), pool, || {
-            (inner.eval_fn)(inner.user_data)
-        });
+        let notify =
+            unsafe { BindingHolder::track(_self_raw, || (inner.eval_fn)(inner.user_data)) };
         if notify {
             (inner.notify_fn)(inner.user_data);
         }
@@ -602,11 +600,9 @@ pub unsafe extern "C" fn slint_change_tracker_init(
     unsafe { ct.set_internal(raw as *mut BindingHolder) };
 
     let inner = unsafe { core::ptr::addr_of_mut!((*raw).binding).as_mut().unwrap() };
-    super::current_binding_storage::set(
-        Some(raw as *const BindingHolder),
-        Default::default(),
-        || (inner.eval_fn)(inner.user_data),
-    );
+    unsafe {
+        BindingHolder::track(raw as *const BindingHolder, || (inner.eval_fn)(inner.user_data))
+    };
 }
 
 /// return the current animation tick for the `animation-tick` function

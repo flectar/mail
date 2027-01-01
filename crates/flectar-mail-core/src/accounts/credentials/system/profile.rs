@@ -16,6 +16,7 @@
 use super::SHARED_SERVICE;
 use crate::config::Paths;
 use crate::error::{CoreError, Result};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -222,7 +223,7 @@ fn temporary(file: &Path, record: &Record) -> Result<tempfile::NamedTempFile> {
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(directory)?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(temporary.as_file_mut(), record)?;
+    temporary.write_all(&serde_json::to_vec(record)?)?;
     temporary.as_file().sync_all()?;
     Ok(temporary)
 }

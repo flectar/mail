@@ -1,13 +1,14 @@
 # The vendored winit
 
-The vendored winit differs from the published one in twelve things. On macOS
+The vendored winit differs from the published one in thirteen things. On macOS
 these are the accent menu of a held key, the text an input method gives without
 marking it first, where the window buttons sit, what
 the application learns when a window leaves full screen and what becomes of a
 word an input method hasn't finished, on Windows that word too and how winit
 learns whether apps are light or dark, on Linux when it loads the compose
 tables, and on X11 when it tells an input method where the cursor is, which
-preedits it passes on and how often it counts a step of the wheel. Under
+preedits it passes on, how often it counts a step of the wheel and what composes
+accents without an input method. Under
 Wayland it also tells when a scroll event happened, and that a swipe starts
 when the wheel was used before it.
 
@@ -153,6 +154,13 @@ application never knew of it and couldn't keep it.
 [winit#4887](https://github.com/rust-windowing/winit/pull/4887) lets a preedit
 with text start the composition again, and an empty one end it.
 
+## Raw mouse and keyboard reports on X11
+
+winit asks for raw reports of the mouse and the keyboard while one of its windows
+has the focus. On X11 it also asked for them at the start, before any window
+had it. An application that started without a window was woken by every move of
+the mouse and every key in other applications.
+
 ## Sources and adaptation
 
 `crates/winit` is the published 0.30.13 archive, revision
@@ -274,6 +282,56 @@ phase of a swipe, also the parts of a step that compositors built on smithay sen
 in pixels. The first swipe on a touchpad after the wheel had no
 start, so Slint took it for steps of the wheel and the content didn't glide on.
 
+`0019-x11-compose-with-xkbcommon-alone.patch` opens only the input method that
+`XMODIFIERS` names. Without one, winit had Xlib compose the accents, which reads
+the locale's whole Compose file at the first text input, 6 to 8 ms on the
+window's thread and 0.4 MB, though xkbcommon has a table of the same file. Now
+xkbcommon composes them there, as it does under Wayland and outside a text. In a
+text it goes by each press of a held key, and a key that breaks a sequence isn't
+sent, as with Xlib, so Backspace after an accent only takes the accent back. A
+server that doesn't run yet, or that ends, is waited for. The window keeps
+what it asked for meanwhile, and a word that such a server had begun is ended.
+
+`0020-windows-ask-once-for-the-scancodes.patch` asks Windows once for the
+scancode of each of the 256 virtual keys when it reads a keyboard layout. winit
+asked again for each of the 16 combinations of modifiers, which don't change
+it. The 16 tables of keys are made for the keys the layout has instead of for
+256 each. Their contents and the time at which a layout is read stay the same.
+
+`0021-x11-no-raw-reports-before-a-window-has-the-focus.patch` starts without these
+reports. The first window that gets the focus asks for them, as before, if the
+application wants them. Upstream has no change for this yet.
+
+`0023-x11-a-window-s-background.patch` lets the application say what the X server
+fills a window with before anything is drawn into it. Without that, a window that
+is shown before its first picture has what was on the screen before.
+
+`0024-x11-connect-early.patch` lets the application open the connection to the X
+server that the event loop takes later, while it waits for something else.
+
+`0025-x11-open-maximized.patch` lets a window that is made hidden and maximized
+show as that on X11. winit asked the window manager before the window was there,
+and it left that alone. The window now has the state as a property, which the
+window manager reads as it shows it, and winit asks once more right after for one
+that doesn't. The window tells the size it probably gets, the part of its monitor
+that no panel covers, and keeps its own as the one it is restored to.
+
+`0026-windows-show-maximized.patch` lets the application show a hidden window
+maximized in one step on Windows. winit showed it at the size it is restored to
+first.
+
+`0027-when-a-press-was-made.patch` passes on when the system says that a button or
+a finger went down or up, in milliseconds. X11 and Wayland send that time with the
+event, Windows has it with the message (`GetMessageTime`), and AppKit and UIKit
+have a `timestamp`. winit gives none on Android, on Orbital and in a browser.
+
+`0022-x11-keep-whether-a-window-is-minimized.patch` keeps the answer to whether a
+window is minimized until the window manager changes the window's state. winit
+asked the X server each time and waited for its answer, and Slint asks for every
+frame of an animation. The event that tells of a window that is back can come
+before the one that tells of its new state, so the window is drawn again when the
+answer changes.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -300,6 +358,11 @@ change to it, or to winit or libX11, type in the message of a new email on X11:
 - with either, while the input method is paused with `kill -STOP` for more than a
   second and then goes on with `kill -CONT`. The letters have to keep their order.
 
+After a change to patch 0019, type on X11 without an input method, with a
+Spanish layout and a Compose key: an accent with a, twice, with q, with Backspace
+and with Return, and a Compose sequence. Then start fcitx5 after the app, end it
+in the middle of a word and type on.
+
 Patches 0002 and 0003 go together with Slint winit patches 0012 and 0028 when a
 winit release that Slint uses has winit#4748, winit#4785 and winit#4903, and
 Slint gives winit the surrounding text, on a Mac all of it. Patch 0004 stays
@@ -308,9 +371,11 @@ release has winit#3960 and both additions, or once `src/window_chrome/macos.rs`
 makes them itself on the window's toolbar and delegate. Patches 0006, 0008, 0011
 and 0012 can go once such a release has winit#4453, winit#4745, winit#4887 and
 winit commit 03dad26c, patch 0017 with winit 0.31, patch 0018 once winit starts
-such a swipe itself, patch 0007 once winit announces a window's new state
-after the change, as winit#2334 asks, patch 0009
+such a swipe itself, patch 0020 once winit asks only once, patch 0007 once
+winit announces a window's new state after the change, as winit#2334 asks,
+patch 0009
 once winit ends a composition itself when an input method is no longer allowed,
+patch 0021 once winit starts without raw reports itself,
 and patch 0010 once winit#4777 is fixed, or once the oldest libX11 that Flectar
 Mail runs on has
 [libX11!313](https://gitlab.freedesktop.org/xorg/lib/libx11/-/merge_requests/313).
@@ -325,6 +390,12 @@ type 하나. It has to read 하나한글.
 Patch 0014 stays until winit leaves out the keys AppKit keeps, patch 0015 until
 it sends a key whose command follows a commit, and patch 0016 until it ends a
 composition without marked text as well.
+
+Patch 0022 stays until winit keeps this answer itself. Patch 0023 goes with patch
+0060 of `patches/slint-winit`, and patch 0024 only saves time. Patch 0025 stays
+until winit makes a window maximized before it shows it; its size goes with patch
+0062 of `patches/slint-winit`. Patch 0026 goes with patch 0063 there,
+and patch 0027 with the core's 0076.
 
 When none is left, remove the vendored crate, this directory, the three
 manifest patches, the root workspace exclusion, the `.gitignore` and

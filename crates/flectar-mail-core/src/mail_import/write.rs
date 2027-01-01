@@ -14,15 +14,14 @@ use crate::mbox;
 use crate::mime::{ParsedBody, ParsedHeaders};
 use crate::models::{MailProtocol, roles};
 use crate::sync::ingest::{self, Delivery, Importer};
-use futures::StreamExt;
 use rusqlite::{Connection, params};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::time::Instant;
 
 /// Messages stored in one transaction, at most.
@@ -31,10 +30,9 @@ const BATCH_MESSAGES: usize = 64;
 const BATCH_BYTES: usize = 32 * 1024 * 1024;
 /// How long a batch waits to fill up before it is stored.
 const BATCH_WAIT: Duration = Duration::from_millis(250);
-/// Originals written at the same time.
-const PARALLEL_WRITES: usize = 8;
-/// Messages read and parsed ahead of those being stored.
-pub(super) const READ_AHEAD: usize = 4;
+/// Message bytes read and parsed ahead of the batch being stored, at most,
+/// unless a single message is larger. No more messages than fill a batch are.
+const AHEAD_BYTES: u32 = 8 * 1024 * 1024;
 const READ_BUFFER: usize = 256 * 1024;
 /// The largest message imported. Larger ones are skipped, since originals
 /// are read back with this limit.
@@ -314,10 +312,10 @@ impl crate::Core {
             .iter()
             .map(|index| (*index, source.folders[*index].path.clone()))
             .collect::<HashMap<_, _>>();
-        let (sender, mut receiver) = mpsc::channel(READ_AHEAD);
+        let (sender, mut receiver) = read_ahead();
         let reader = {
             let stop = stop.clone();
-            tokio::task::spawn_blocking(move || read_folders(&source, &chosen, &sender, &stop))
+            crate::tasks::spawn_blocking(move || read_folders(&source, &chosen, &sender, &stop))
         };
 
         let mut writer = Writer {
@@ -527,6 +525,42 @@ impl Item {
     }
 }
 
+/// The two ends of what the reader sends, with room for the next batch.
+pub(super) fn read_ahead() -> (Sender, Receiver) {
+    let (items, received) = mpsc::channel(BATCH_MESSAGES);
+    let room = Arc::new(Semaphore::new(AHEAD_BYTES as usize));
+    (Sender { items, room }, Receiver { items: received })
+}
+
+/// The reader's end, on its blocking thread.
+pub(super) struct Sender {
+    /// Each with the room it takes until it is received.
+    items: mpsc::Sender<(Item, OwnedSemaphorePermit)>,
+    room: Arc<Semaphore>,
+}
+
+impl Sender {
+    /// Waits for room, which an import that ended gives back as well.
+    fn send(&self, item: Item) -> std::result::Result<(), Halt> {
+        let bytes = u32::try_from(item.bytes()).map_or(AHEAD_BYTES, |bytes| bytes.min(AHEAD_BYTES));
+        let room = futures::executor::block_on(self.room.clone().acquire_many_owned(bytes))
+            .map_err(|_| Halt::Stopped)?;
+        self.items
+            .blocking_send((item, room))
+            .map_err(|_| Halt::Stopped)
+    }
+}
+
+pub(super) struct Receiver {
+    items: mpsc::Receiver<(Item, OwnedSemaphorePermit)>,
+}
+
+impl Receiver {
+    pub(super) async fn recv(&mut self) -> Option<Item> {
+        self.items.recv().await.map(|(item, _)| item)
+    }
+}
+
 pub(super) struct Incoming {
     pub(super) folder: usize,
     pub(super) raw: Vec<u8>,
@@ -549,7 +583,7 @@ enum Halt {
 pub(super) fn read_folders(
     source: &MailSource,
     chosen: &[usize],
-    sender: &mpsc::Sender<Item>,
+    sender: &Sender,
     stop: &AtomicBool,
 ) {
     let mut tree = match Tree::for_source(source) {
@@ -561,7 +595,7 @@ pub(super) fn read_folders(
                     error: error.to_string(),
                     read: 0,
                 };
-                if sender.blocking_send(item).is_err() {
+                if sender.send(item).is_err() {
                     return;
                 }
             }
@@ -590,7 +624,7 @@ pub(super) fn read_folders(
                         error,
                         read,
                     };
-                    if sender.blocking_send(item).is_err() {
+                    if sender.send(item).is_err() {
                         return;
                     }
                 }
@@ -605,7 +639,7 @@ fn read_mbox(
     location: &Location,
     folder: usize,
     read: &mut u64,
-    sender: &mpsc::Sender<Item>,
+    sender: &Sender,
     stop: &AtomicBool,
 ) -> std::result::Result<(), Halt> {
     let file = tree
@@ -637,7 +671,7 @@ fn read_mbox(
                 }
             }
         };
-        sender.blocking_send(item).map_err(|_| Halt::Stopped)?;
+        sender.send(item)?;
     }
 }
 
@@ -646,7 +680,7 @@ fn read_file(
     location: &Location,
     folder: usize,
     read: &mut u64,
-    sender: &mpsc::Sender<Item>,
+    sender: &Sender,
     stop: &AtomicBool,
 ) -> std::result::Result<(), Halt> {
     if stop.load(Ordering::Relaxed) {
@@ -676,7 +710,7 @@ fn read_file(
             None => return Ok(()),
         }
     };
-    sender.blocking_send(item).map_err(|_| Halt::Stopped)
+    sender.send(item)
 }
 
 /// A message to store, unless it is empty or its app had deleted it.
@@ -780,7 +814,9 @@ struct Writer<'a> {
 
 /// A message whose original was written, waiting for its transaction.
 struct Written {
+    /// Without its bytes, which are in the original.
     message: Incoming,
+    size: usize,
     target: Target,
     key: Key,
     path: PathBuf,
@@ -862,43 +898,28 @@ impl Writer<'_> {
         }
 
         let originals = &self.originals;
-        let written = futures::stream::iter(new.into_iter().map(|(message, target, key)| {
-            let name = format!("{:032x}{ORIGINAL_SUFFIX}", rand::random::<u128>());
-            async move {
-                let path = originals
-                    .write(&name, &message.raw, "imported message")
-                    .await?;
-                Ok::<_, CoreError>(Written {
-                    message,
-                    target,
-                    key,
-                    path,
-                })
-            }
-        }))
-        .buffered(PARALLEL_WRITES)
-        .collect::<Vec<_>>()
-        .await;
-        let mut stored = Vec::new();
-        let mut failure = None;
-        for outcome in written {
-            match outcome {
-                Ok(written) => stored.push(written),
-                Err(error) => {
-                    failure.get_or_insert(error);
-                }
-            }
-        }
-        if let Some(error) = failure {
-            for written in &stored {
-                originals.discard(&written.path).await;
-            }
-            return Err(error);
-        }
-
-        let written = stored
-            .iter()
-            .map(|written| written.path.clone())
+        let files = new
+            .iter_mut()
+            .map(|(message, ..)| {
+                (
+                    format!("{:032x}{ORIGINAL_SUFFIX}", rand::random::<u128>()),
+                    std::mem::take(&mut message.raw),
+                )
+            })
+            .collect::<Vec<_>>();
+        let sizes = files.iter().map(|(_, raw)| raw.len()).collect::<Vec<_>>();
+        let written = originals.write_all(files, "imported message").await?;
+        let stored = new
+            .into_iter()
+            .zip(sizes)
+            .zip(written.iter().cloned())
+            .map(|(((message, target, key), size), path)| Written {
+                message,
+                size,
+                target,
+                key,
+                path,
+            })
             .collect::<Vec<_>>();
         let own = self.own.clone();
         let downloaded = self.downloaded;
@@ -909,8 +930,10 @@ impl Writer<'_> {
                 let mut importer = Importer::with_own_addresses(tx, account_id, own)?;
                 let mut inserted = Vec::new();
                 let mut duplicates = Vec::new();
+                let mut threads = BTreeSet::new();
                 for Written {
                     message,
+                    size,
                     target,
                     key,
                     path,
@@ -922,7 +945,6 @@ impl Writer<'_> {
                         continue;
                     }
                     let Incoming {
-                        raw,
                         stored_at,
                         recorded,
                         parsed,
@@ -950,22 +972,32 @@ impl Writer<'_> {
                                 .attachments
                                 .iter()
                                 .any(crate::mime::ParsedAttachment::is_file),
-                            size: i64::try_from(raw.len()).ok(),
+                            size: i64::try_from(size).ok(),
                             receipt_handled: true,
                         },
                     )?;
-                    ingest::store_body(tx, imported.message_id, &path.to_string_lossy(), &parsed)?;
-                    repo::threads::recompute(tx, imported.thread_id)?;
+                    ingest::store_body_unindexed(
+                        tx,
+                        imported.message_id,
+                        &path.to_string_lossy(),
+                        &parsed,
+                    )?;
+                    threads.insert(imported.thread_id);
                     if downloaded {
                         importer.learn_contacts(tx, &parsed.headers, &imported)?;
                     }
                     inserted.push((imported.message_id, ingest::calendar_parts(&parsed)));
+                }
+                for thread_id in threads {
+                    repo::threads::recompute(tx, thread_id)?;
                 }
                 let thread_ids = if downloaded {
                     importer.finish(tx)?.0
                 } else {
                     importer.finish_unrouted()
                 };
+                let stored = inserted.iter().map(|(message_id, _)| *message_id).collect();
+                repo::search::index_messages(tx, stored)?;
                 Ok((inserted, duplicates, thread_ids))
             })
             .await;

@@ -1,5 +1,5 @@
 import { FormSurface } from "../components/form-surface.slint";
-import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
+import { DocumentPreview, PreviewMetrics, TextPreview } from "../components/document-preview.slint";
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
@@ -12,7 +12,7 @@ import { ActionButtons } from "../components/action-buttons.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
-import { AccountRow } from "../models.slint";
+import { AccountRow, PageRoom, PageView } from "../models.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
 import { DrawerSettingsItem, SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
@@ -115,7 +115,13 @@ export global FilesUi {
     in-out property <bool> pdf-supported: true;
     in-out property <int> pdf-page: 0;
     in-out property <int> pdf-pages: 0;
-    in-out property <int> pdf-zoom: 100;
+    // The page at 100%, which its picture has more or fewer pixels than.
+    in-out property <length> pdf-page-width;
+    in-out property <length> pdf-page-height;
+    // The room a page will have in the detail pane.
+    in-out property <PageRoom> pdf-room;
+    // The page is shown in another way than before.
+    callback pdf-page-viewed(PageView);
     in-out property <image> preview-image;
     in-out property <bool> preview-is-image: false;
     in-out property <bool> preview-open: false;
@@ -341,6 +347,26 @@ export component FilesView inherits Rectangle {
         LayoutMetrics.list-pane-width,
         root.list-pane-maximum-width
     );
+    // The detail pane beside or over the list, and the room a document's page
+    // has in it. The first page is drawn for that, before there is a preview to
+    // measure.
+    private property <length> detail-padding: root.compact ? 12px : 24px;
+    // Buttons in capsules stand on the line of the list's toolbar.
+    private property <length> detail-padding-top: root.compact ? 12px
+        : ToolbarMetrics.capsules ? (LayoutMetrics.desktop-mail-toolbar-height - LayoutMetrics.touch-target) / 2 : 24px;
+    private property <length> detail-spacing: 16px;
+    private property <length> detail-width: root.available-width - workspace-sidebar.current-width
+        - (root.single-surface ? 0px : root.effective-list-pane-width + LayoutMetrics.divider-width);
+    detail-line := Text { visible: false; accessible-role: none; font-size: TypeScale.caption; }
+    private property <PageRoom> pdf-room: PreviewMetrics.room(
+        root.detail-width - 2 * root.detail-padding,
+        root.height - root.detail-padding-top - root.detail-padding - WindowChrome.end-inset
+            - LayoutMetrics.touch-target - detail-line.preferred-height - 2 * root.detail-spacing
+            // The status under it, where the pane takes the window's place.
+            - (root.single-surface && FilesUi.status != "" ? detail-line.preferred-height + root.detail-spacing : 0px),
+        root.compact);
+    init => { FilesUi.pdf-room = root.pdf-room; }
+    changed pdf-room => { FilesUi.pdf-room = root.pdf-room; }
     private property <bool> list-visible: !root.single-surface || !FilesUi.preview-open;
     private property <bool> detail-visible: !root.single-surface || FilesUi.preview-open;
     private property <string> search-text: FilesUi.query;
@@ -450,9 +476,7 @@ export component FilesView inherits Rectangle {
     }
 
     Timer { interval: 60s; running: root.active && FilesUi.connected && !FilesUi.attachments && !FilesUi.busy && FilesUi.dialog == "" && !FilesUi.preview-open; triggered => { FilesUi.command("poll", "", ""); } }
-    // Rust keeps the sync worker on the profile in use and says how far a
-    // transfer has come. It does both on these, so neither runs at rest.
-    Timer { interval: 500ms; running: root.active; triggered => { FilesUi.command("worker", "", ""); } }
+    // Rust says how far a transfer has come on this one.
     Timer { interval: 100ms; running: FilesUi.busy; triggered => { FilesUi.command("progress", "", ""); } }
     in-out property <bool> setup <=> FilesUi.setup-open;
     // The dialogs below cover the whole view above the navigation and the
@@ -891,11 +915,9 @@ export component FilesView inherits Rectangle {
             if WindowChrome.controls-visible : WindowDragArea { y: 0px; width: parent.width; height: WindowChrome.band-height; }
             VerticalBox {
                 width: parent.width; height: parent.height;
-                padding: root.compact ? 12px : 24px; spacing: 16px; cross-axis-alignment: stretch;
-                padding-bottom: (root.compact ? 12px : 24px) + WindowChrome.end-inset;
-                // Buttons in capsules stand on the line of the list's toolbar.
-                padding-top: root.compact ? 12px
-                    : ToolbarMetrics.capsules ? (LayoutMetrics.desktop-mail-toolbar-height - LayoutMetrics.touch-target) / 2 : 24px;
+                padding: root.detail-padding; spacing: root.detail-spacing; cross-axis-alignment: stretch;
+                padding-bottom: root.detail-padding + WindowChrome.end-inset;
+                padding-top: root.detail-padding-top;
                 if FilesUi.preview-open : WorkspaceTitleRow {
                     title: FilesUi.activity-open ? @tr("Sharing activity") : root.selected-row.name;
                     show-leading: root.single-surface;
@@ -921,9 +943,11 @@ export component FilesView inherits Rectangle {
                 if FilesUi.preview-open && FilesUi.preview-is-image : DocumentPreview {
                     compact: root.compact; busy: FilesUi.busy; source: FilesUi.preview-image;
                     page: FilesUi.pdf-page; pages: FilesUi.pdf-pages;
-                    raster-zoom: FilesUi.pdf-pages > 0 ? 2 : 1;
+                    page-width: FilesUi.pdf-pages > 0 ? FilesUi.pdf-page-width : FilesUi.preview-image.width * 1px;
+                    page-height: FilesUi.pdf-pages > 0 ? FilesUi.pdf-page-height : FilesUi.preview-image.height * 1px;
                     document-revision: FilesUi.selected;
-                    render-page(page, zoom) => { FilesUi.command("pdf-page", "" + page, "200"); }
+                    render-page(page) => { FilesUi.command("pdf-page", "" + page, ""); }
+                    viewed(view) => { FilesUi.pdf-page-viewed(view); }
                 }
                 if FilesUi.preview-open && !FilesUi.preview-is-image : TextPreview { compact: root.compact; text: FilesUi.preview-text; }
                 if root.single-surface && FilesUi.preview-open && FilesUi.status != "" : Text { vertical-stretch: 0; text: FilesUi.status; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; }

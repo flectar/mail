@@ -182,6 +182,12 @@ scrolling the message list does
 ([Slint #3867](https://github.com/slint-ui/slint/issues/3867)). At 1920 by 1080
 pixels a frame of that scroll took 15 to 17 ms of processor time instead of 2 to
 4 ms. The list kept its 64 frames a second there.
+## Opaque pictures in a window
+
+A picture without transparency goes into the window as it is, but its three
+bytes a pixel become four on the way. x86-64 processors have an instruction for
+that since SSSE3, which the compiler may not count on, so the row was copied a
+byte at a time.
 
 ## Sources and adaptation
 
@@ -457,8 +463,7 @@ wheel with lines of 20 pixels, so 6 pixels with the usual three lines. The
 core's patch 0032 has the glide that follows.
 
 `0031-accessibility-tree-of-a-moving-window.patch` leaves at least 150 ms
-between two updates of the tree. The first change after a pause is sent at once.
-So are a change of focus, coming back to the window, and what changes in the
+between two updates of the tree. Sent at once are a change of focus, coming back to the window, and what changes in the
 control with the focus, such as typed text and the cursor in it, also while the
 window moves. Until a program asks for the tree, no change starts anything. The
 same code runs on Windows, macOS, Linux and iOS. Slint #14852 moves this code
@@ -477,6 +482,60 @@ Wayland, and tells it whether to glide as on KDE. Only events with a time are
 from a touchpad. The parts of a step that some compositors send for a wheel have
 none and go one to one, as before.
 
+`0048-tell-of-a-screen-reader.patch` tells the core whether a program reads the
+window's accessibility tree, and when that starts and stops. The core's patch 0048
+lays out the text of an input that shows nothing only then.
+
+`0051-blend-rows-of-coverage-with-vector-instructions.patch` gives the window's
+pixel type its own `blend_coverage_slice()`, which patch 0043 of
+`patches/slint-renderer-software` calls for each row of a letter or an icon. It
+blends four pixels at a time with SSE2 or NEON, which every x86-64 and 64-bit
+Arm processor has, and the pixels are the same.
+
+`0052-take-over-what-the-last-frame-drew.patch` draws with `render_after()`, patch
+0047 of `patches/slint-renderer-software`, where softbuffer hands out the last
+frame's pixels, which patch 0045 of `patches/softbuffer` adds. The compositor is
+told only of what the frame changes.
+
+`0053-macos-take-over-what-the-last-frame-drew.patch` does the same with the
+surfaces of patch 0042, which got all they lacked before Slint drew over a part
+of it.
+
+`0055-no-raw-mouse-and-keyboard-reports.patch` tells winit that nobody reads raw
+reports of the mouse and the keyboard. Slint only passes them on to a custom
+application handler, which can still ask for them. They woke the application for
+every move of the mouse while its window had the focus, on Windows too, and on
+X11 also in the tray. winit's patch 0021 goes with it.
+
+`0057-ask-for-the-desktops-settings-early.patch` asks the settings portal on a
+thread of its own as soon as the backend is made. Slint asks when the event loop
+first turns, after the app has prepared its window, and then holds the window
+back until the answers are there. With GTK's portal the window came 15 ms later
+than without one. The answers now arrive while the app prepares, and the event
+loop applies them on its first turn. The changes that follow, the 500 ms after
+which the window shows without answers, and the settings themselves stay as they
+were.
+
+`0058-less-work-while-a-program-reads-the-window.patch` goes on from 0031. Of the
+control with the focus only what it says is sent at once. Where it lies on the
+screen waits its turn like every other change. Before, a control that moved with
+the content had an update in every turn of the event loop, and each one moved the
+content again, so the loop never slept while a message glided. The first change
+after a pause now waits 30 ms, and an update waits for a frame that is still to
+be drawn, both together never longer than 150 ms. A window that goes first
+removes its nodes on Linux, because accesskit_unix otherwise keeps them on the
+accessibility bus for good
+([AccessKit #877](https://github.com/AccessKit/accesskit/issues/877)). Without
+any such program, the loop no longer asks in every turn whether a window with a
+running animation is minimized when its next frame is already on its way.
+
+`0059-windows-make-the-device-beside-the-window.patch` makes the Direct3D device
+that patch 0004 presents with on a thread of its own while Windows creates the
+window, so a start waits for the longer of the two instead of for both. Nothing
+is made before a window is, and with a device that another window already has no
+thread starts. If the thread fails, the device is made after the window, as
+before, with the same errors and the same way back to GDI.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -492,6 +551,109 @@ The reader's rich-text copy and primary selection still go through arboard
 Windows as patch 0016 does. Where arboard has no backend, rich copy falls back
 to plain text through Slint.
 
+`0040-copy-opaque-rows-with-vector-instructions.patch` gives the window's pixel
+type its own copy of a row of RGB pixels, which patch 0040 of
+`patches/slint-renderer-software` calls. It copies four pixels at a time where
+the processor has SSSE3, which it asks for at run time, and one at a time
+elsewhere. The pixels are the same.
+
+`0041-give-back-spare-frames.patch` adds
+`WinitWindowAccessor::release_spare_frames`, which Flectar Mail calls once its
+windows rest. The software renderer passes it on to the patched softbuffer, which
+gives back the second buffer of a window on Wayland. See
+`patches/softbuffer/README.md`.
+
+`0042-macos-one-surface-at-rest.patch` has the presenter of patch 0011 draw
+straight into an IOSurface and keep no picture of its own beside them. A window
+that had been drawing held four pictures of its size, 68 MB at 1320 by 800
+points on a Retina screen, and at rest it needs the one on screen. Before Slint
+draws the damage, the surface gets what changed since it was last drawn into,
+copied from the one on screen. The surface on screen is never drawn into, even
+while the window server doesn't hold it. While the other two are held, nothing
+is drawn, so Slint keeps the damage for the next redraw.
+`release_spare_frames` lets the system take the memory of the surfaces that
+aren't on screen (`IOSurfaceSetPurgeable`). One the system emptied gets the
+whole picture before it is drawn into again. Changing whether the frames keep
+their alpha draws the window whole, as the surfaces only hold opaque pixels
+until then. What a surface lacks is kept track of in
+`renderer/sw/kept_surfaces.rs`, which has no macOS in it, so that its tests run
+everywhere.
+
+`0043-windows-no-staging-texture-at-rest.patch` has `release_spare_frames` free
+the staging texture of patch 0004, one picture of the window's size, as the swap
+chain holds what is shown. WARP keeps the memory of a freed texture for the next
+one unless `IDXGIDevice3::Trim` is called too. The next frame makes a new one,
+draws its damage into it and copies that into the back buffer. Slint covers what
+it draws over, so it needs nothing of the frame before. Only a present of the
+whole frame, as after a hidden window's, draws all of it again if the texture
+doesn't hold it.
+
+`0044-macos-no-picture-of-a-hidden-window.patch` frees the last surface of patch
+0042 a second after the application hid the window, 17 MB at 1320 by 800 points
+on a Retina screen, and takes it off the layer. A closed window whose app stays
+in the menu bar kept it for as long as it was closed. Done at once, it left one
+in 18 closing windows empty for a frame. A covered or minimized window keeps its
+picture, which Mission Control and the Dock show. The frame before the window is
+shown again is drawn whole, as the first one is.
+
+`0045-present-a-shown-window-without-drawing.patch` presents the first picture
+of a window on X11 again once the window is mapped, instead of drawing it a
+second time. The X server discards what is presented before, but softbuffer keeps
+the picture. It does the same for a window that was minimized or covered. Where
+the buffer lost the picture, with another size or with the pages that patch 0041
+gives back at rest, everything is drawn as before. So it is with a swap chain on
+Windows and with IOSurfaces on macOS.
+
+`0060-x11-draw-while-the-window-is-framed.patch` shows a new window on X11 before
+its first picture is drawn. The window manager takes several milliseconds to put
+its frame around a window, and Slint waited for that with the picture finished.
+The picture isn't presented until the window is there, because the window
+manager may give it another size. The window has its background color until then.
+Needs winit's patch 0023.
+
+`0061-x11-draw-the-window-icon-beside.patch` draws the icon of a new window on X11
+on a thread of its own, which gives it to the window while the window manager
+still puts its frame around it. It took 2 ms before the first picture. Needs the
+core's patch 0074.
+
+`0062-x11-draw-a-maximized-window-once.patch` draws the first picture of a window
+that opens maximized on X11 in the size it probably gets, instead of the one it is
+restored to. Where the window manager gives it another size, it is drawn again.
+Needs patch 0025 of `patches/winit`.
+
+`0063-windows-open-maximized.patch` does the same on Windows. winit shows a window
+that is made maximized at once, before its first picture and before it has the
+place it is restored to. The window is made without that state and keeps hidden
+until its place is right and the first picture is drawn at the size it gets, the
+work area less a caption if it has one. Then it shows maximized in one step. Needs patch 0026 of `patches/winit`.
+
+`0064-windows-frame-a-window-made-hidden.patch` gives the size that patch 0007 sets
+to a window that the event loop made while the application kept it hidden, as at a
+start into the tray, too. It came up taller by a title bar.
+
+`0065-wayland-maximize-after-the-first-picture.patch` maximizes a window that opens
+maximized on Wayland right after its first picture. A compositor puts a window
+where it belongs with that picture. Mutter 48 and KWin 6.3 give one that asks
+earlier a place without knowing its size, so it is restored to a corner or partly
+off the screen ([mutter#2608](https://gitlab.gnome.org/GNOME/mutter/-/issues/2608)).
+Needs patch 0063.
+
+`0066-when-a-press-was-made.patch` passes the time of a press to the core, which
+counts a double click by it. Needs the core's patch 0076 and patch 0027 of
+`patches/winit`.
+
+`0054-ios-free-textures-when-leaving.patch` empties Skia's cache of textures as
+the app leaves the screen on iOS, 5 to 14 MB with a message open. Slint empties
+it when the app comes back, as work that iOS rejected in the background leaves
+stale entries, and draws nothing in between.
+
+`0056-hand-on-fewer-moves-of-the-mouse.patch` is ours. Slint keeps only the
+newest move of the mouse, but handed it on each time before it waited, so a mouse
+that reports 1000 positions a second sent nearly every one of them through the
+window. The first move after a pause still goes at once, and the next ones at most
+every 7 ms, a little less than the 8 ms between the reports of an ordinary mouse.
+Any other event, a frame too, hands the newest one on first, as before.
+
 ## Verification and removal
 
 ```sh
@@ -505,6 +667,7 @@ cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
 cargo test --locked --test accesskit_pace
 cargo test --locked --test surrounding_deletion
+cargo test --locked --test window_surfaces
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
@@ -565,4 +728,24 @@ patched module directly. Patch 0032 goes with the first Slint release that has
 #14852. Of patch 0033 the times go once a release has
 [slint#15678](https://github.com/slint-ui/slint/pull/15678) and its winit
 backend passes them, and the kind of glide goes with the core's 0032.
+Patch 0040 goes with
+patch 0040 of the software renderer, and its test is in `tests/fades.rs`.
+Patch 0041 goes with the patched softbuffer and patch 0042. Patch 0042 goes with
+patch 0011, and its test is `tests/window_surfaces.rs`. Patch 0043 goes with
+patch 0004, and patch 0044 with patch 0042. Patch 0045 only saves
+time, and its test is in `tests/window_buffers.rs`. Patch 0048 goes with the
+core's 0048. Patches 0060 to 0063 only save time, and patch
+0064 goes with patch 0007. The test of the first is in
+`tests/window_buffers.rs` too. Patch 0065 stays until the Mutter and KWin of all
+supported systems know the size.
+Patch 0054 stays until a Slint release empties the cache when the
+app leaves.
+Patch 0055 stays until a Slint release turns these reports off.
+Patch 0057 stays until a Slint release asks before the event loop turns. Its
+test, `tests/portal_settings.rs`, uses the patched module directly.
+Patch 0056 only saves time, and its tests are in `tests/pointer_moves.rs`.
+Patch 0058 goes with 0031, except the removed nodes, which stay until AccessKit
+#877 is fixed, and the question whether a window is minimized, which stays until a
+Slint release asks it last. Patch 0059 goes with 0004.
+Patch 0066 goes with the core's 0076.
 Remove the vendored crate when none is left.

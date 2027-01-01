@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::ptr::NonNull;
 use std::rc::Weak;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use accesskit::{
     Action, ActionRequest, Live, Node, NodeId, Orientation, Role, Toggled, TreeId, TreeInfo,
@@ -27,7 +27,7 @@ use i_slint_core::{properties::PropertyTracker, window::WindowAdapter};
 
 use super::WinitWindowAdapter;
 use crate::SlintEvent;
-use crate::accesskit_pace::wait;
+use crate::accesskit_pace::{wait, wait_for_frame};
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
 /// The AccessKit adapter tries to keep the given window adapter's item tree in sync with accesskit's node tree.
@@ -57,8 +57,9 @@ pub struct AccessKitAdapter {
     /// Runs while a change waits for its turn (see `accesskit_pace`).
     update_timer: Timer,
     last_update: Option<Instant>,
-    /// Depends on the node with the focus, whose changes don't wait: a screen reader reads the
-    /// text and the cursor there right after a key.
+    /// Depends on what the node with the focus says, whose changes don't wait: a screen reader
+    /// reads the text and the cursor there right after a key. Where it is can wait, it changes in
+    /// every frame of a scroll.
     focused_node_changes: Pin<Box<PropertyTracker<false, FocusedNodeDirtyHandler>>>,
 }
 
@@ -130,21 +131,26 @@ impl AccessKitAdapter {
                         self.global_property_tracker.as_ref(),
                     )
                 });
-                self.initial_tree_sent = true;
+                let first = !std::mem::replace(&mut self.initial_tree_sent, true);
                 self.pending_update = false;
                 self.updated();
-                None
+                first.then_some(DeferredAccessKitAction::TextReaderChanged)
             }
             accesskit_winit::WindowEvent::ActionRequested(r) => self.handle_request(r),
             accesskit_winit::WindowEvent::AccessibilityDeactivated => {
-                self.initial_tree_sent = false;
+                let had_reader = std::mem::take(&mut self.initial_tree_sent);
                 self.pending_update = false;
                 self.update_timer.stop();
                 self.last_update = None;
                 self.nodes.text_state.clear_all();
-                None
+                had_reader.then_some(DeferredAccessKitAction::TextReaderChanged)
             }
         }
+    }
+
+    /// Whether something reads the window's tree, and with it the texts.
+    pub fn has_text_reader(&self) -> bool {
+        self.initial_tree_sent
     }
 
     pub fn handle_focus_item_change(&mut self) {
@@ -236,22 +242,30 @@ impl AccessKitAdapter {
         }
     }
 
-    /// Updates at once after a pause, and in a moving window at the pace of `accesskit_pace`.
+    /// Updates shortly after a pause, and in a moving window at the pace of `accesskit_pace`.
     fn update_in_turn(&self) {
         if !self.initial_tree_sent || self.update_timer.running() {
             return;
         }
+        self.update_after(wait(self.last_update.map(|last| last.elapsed())), Instant::now());
+    }
+
+    fn update_after(&self, delay: Duration, changed: Instant) {
         let win = self.window_adapter_weak.clone();
-        self.update_timer.start(
-            TimerMode::SingleShot,
-            wait(self.last_update.map(|last| last.elapsed())),
-            move || {
-                WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
-                    win.clone(),
-                    |self_cell| self_cell.borrow_mut().update(),
-                );
-            },
-        );
+        self.update_timer.start(TimerMode::SingleShot, delay, move || {
+            WinitWindowAdapter::with_access_kit_adapter_from_weak_window_adapter(
+                win.clone(),
+                |self_cell| {
+                    // The tree takes about as long to build as a frame to draw, so the frame that
+                    // shows the change comes first.
+                    let redraw_pending = win.upgrade().is_some_and(|win| win.pending_redraw());
+                    match wait_for_frame(redraw_pending, changed.elapsed()) {
+                        Some(delay) => self_cell.borrow().update_after(delay, changed),
+                        None => self_cell.borrow_mut().update(),
+                    }
+                },
+            );
+        });
     }
 
     fn update(&mut self) {
@@ -280,10 +294,20 @@ impl AccessKitAdapter {
 
     fn watch_focused_node(&mut self) {
         let focus = self.nodes.focus_node(&self.window_adapter_weak);
-        let node = self.nodes.all_nodes.iter().find(|node| node.id == focus);
+        let known = self.nodes.all_nodes.iter().any(|node| node.id == focus);
+        let item = known.then(|| self.nodes.item_rc_for_node_id(focus)).flatten();
         self.focused_node_changes.as_ref().evaluate_as_dependency_root(|| {
-            if let Some(node) = node {
-                node.tracker.as_ref().register_as_dependency_to_current_binding();
+            let Some(item) = item else { return };
+            let node = self.nodes.build_node_without_place(&item);
+            if wraps_text_input(node.role())
+                && let Some((_, text_input)) = find_exposed_text_input(&item)
+            {
+                // Not the cursor's blinking, nor the layout, which depends on the place.
+                let text_input = text_input.as_pin_ref();
+                text_input.text();
+                text_input.preedit_text();
+                text_input.cursor_position_byte_offset();
+                text_input.anchor_position_byte_offset();
             }
         });
     }
@@ -305,6 +329,30 @@ impl AccessKitAdapter {
             });
         }
         self.watch_focused_node();
+    }
+
+    /// To call before the window goes. accesskit_unix leaves the nodes a window still has then
+    /// registered on the bus for good (AccessKit#877), but not those an update removes.
+    #[cfg(accesskit_unix)]
+    pub fn leave(&mut self, window: &winit::window::Window, title: Option<SharedString>) {
+        if !std::mem::take(&mut self.initial_tree_sent) {
+            return;
+        }
+        self.pending_update = false;
+        self.update_timer.stop();
+        // First, or the focus would move to the window and a screen reader would read its title.
+        self.inner.process_event(window, &winit::event::WindowEvent::Focused(false));
+        let mut root = Node::new(Role::Window);
+        if let Some(title) = title {
+            root.set_label(title.to_string());
+        }
+        let focus = self.nodes.root_node_id;
+        self.inner.update_if_active(|| TreeUpdate {
+            nodes: vec![(focus, root)],
+            tree: None,
+            tree_id: TreeId::ROOT,
+            focus,
+        });
     }
 
     pub fn unregister_item_tree(&mut self, component: ItemTreeRef) {
@@ -769,6 +817,32 @@ impl NodeCollection {
         scale_factor: ScaleFactor,
         window_position: LogicalPoint,
     ) -> Node {
+        let mut node = self.build_node_without_place(item);
+
+        if !item.is_visible() {
+            node.set_hidden();
+        }
+
+        if item.borrow().as_ref().clips_children() {
+            node.set_clips_children();
+        }
+
+        let geometry = item.geometry();
+        let absolute_origin = item.map_to_window(geometry.origin) + window_position.to_vector();
+        let physical_origin = (absolute_origin * scale_factor).cast::<f64>();
+        let physical_size = (geometry.size * scale_factor).cast::<f64>();
+        node.set_bounds(accesskit::Rect {
+            x0: physical_origin.x,
+            y0: physical_origin.y,
+            x1: physical_origin.x + physical_size.width,
+            y1: physical_origin.y + physical_size.height,
+        });
+
+        node
+    }
+
+    /// What the node says, without where it is and whether it can be seen there.
+    fn build_node_without_place(&self, item: &ItemRc) -> Node {
         let is_checkable = item
             .accessible_string_property(AccessibleStringProperty::Checkable)
             .is_some_and(|x| x == "true");
@@ -852,25 +926,6 @@ impl NodeCollection {
         {
             node.set_disabled();
         }
-
-        if !item.is_visible() {
-            node.set_hidden();
-        }
-
-        if item.borrow().as_ref().clips_children() {
-            node.set_clips_children();
-        }
-
-        let geometry = item.geometry();
-        let absolute_origin = item.map_to_window(geometry.origin) + window_position.to_vector();
-        let physical_origin = (absolute_origin * scale_factor).cast::<f64>();
-        let physical_size = (geometry.size * scale_factor).cast::<f64>();
-        node.set_bounds(accesskit::Rect {
-            x0: physical_origin.x,
-            y0: physical_origin.y,
-            x1: physical_origin.x + physical_size.width,
-            y1: physical_origin.y + physical_size.height,
-        });
 
         let is_checked = is_checkable
             && item
@@ -1101,6 +1156,7 @@ impl From<accesskit_winit::Event> for SlintEvent {
 pub enum DeferredAccessKitAction {
     SetFocus(ItemRc),
     InvokeAccessibleAction(ItemRc, AccessibilityAction),
+    TextReaderChanged,
 }
 
 impl DeferredAccessKitAction {
@@ -1112,6 +1168,9 @@ impl DeferredAccessKitAction {
             }
             DeferredAccessKitAction::InvokeAccessibleAction(item, accessibility_action) => {
                 item.accessible_action(accessibility_action);
+            }
+            DeferredAccessKitAction::TextReaderChanged => {
+                WindowInner::from_pub(window).text_reader_changed();
             }
         }
     }

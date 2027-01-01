@@ -550,16 +550,16 @@ impl Layout {
 
     /// Decides where `line`, the last line drawn, is cut and where its ellipsis goes.
     /// Returns `None` when the line is drawn whole.
-    pub(super) fn line_elision(
+    pub(super) fn line_elision<'a>(
         &self,
-        line: &parley::layout::Line<Brush>,
+        line: &parley::layout::Line<'a, Brush>,
         // parley right-aligns an overflowing right-to-left line whatever the alignment,
         // so it overflows on the left.
         is_rtl: bool,
         // When set, place an ellipsis even if the line fits the width. Used when lines below were
         // dropped for the height, so the last visible line signals the vertical truncation.
         force_elision: bool,
-    ) -> Option<LineElision> {
+    ) -> Option<LineElision<'a>> {
         let info = self.elision_info.as_ref()?;
         let ellipsis_advance = info.ellipsis_glyph.advance;
         let max_width = info.max_physical_width.get();
@@ -584,32 +584,31 @@ impl Layout {
         }
 
         let cut = GlyphCut { is_rtl, ellipsis_advance, max_width };
-        let runs = || {
-            line.items().filter_map(|item| match item {
-                parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
-                parley::PositionedLayoutItem::InlineBox(_) => None,
-            })
-        };
+        // Going through a line's runs measures all their letters, so it's done once, also for
+        // drawing them.
+        let runs = glyph_runs(line).collect::<alloc::vec::Vec<_>>();
         // positioned_glyphs() yields a run's glyphs in visual order, left to right, and the runs
         // come in visual order too, so the first kept (or cut) glyph decides where the ellipsis
         // goes. The ellipsis belongs to the run of the text it follows: right of it for
         // right-to-left text, left of it otherwise.
         let (ellipsis_x, ellipsis_run) = if is_rtl {
-            let ellipsis_end = runs()
+            let ellipsis_end = runs
+                .iter()
                 .find_map(|run| run.positioned_glyphs().find(|glyph| cut.keeps(glyph)))
                 .map_or(content_right, |glyph| glyph.x)
                 .max(content_left);
-            let run = runs().position(|run| run.offset() + run.advance() > ellipsis_end);
-            (ellipsis_end - ellipsis_advance, run.unwrap_or(runs().count().saturating_sub(1)))
+            let run = runs.iter().position(|run| run.offset() + run.advance() > ellipsis_end);
+            (ellipsis_end - ellipsis_advance, run.unwrap_or(runs.len().saturating_sub(1)))
         } else {
-            let ellipsis_start = runs()
+            let ellipsis_start = runs
+                .iter()
                 .find_map(|run| run.positioned_glyphs().find(|glyph| !cut.keeps(glyph)))
                 .map_or(content_right, |glyph| glyph.x)
                 .min(content_right);
-            let run = runs().take_while(|run| run.offset() < ellipsis_start).count();
+            let run = runs.iter().take_while(|run| run.offset() < ellipsis_start).count();
             (ellipsis_start, run.saturating_sub(1))
         };
-        let run = runs().nth(ellipsis_run)?;
+        let run = runs.get(ellipsis_run)?;
 
         let mut ellipsis_glyph = info.ellipsis_glyph;
         ellipsis_glyph.x = ellipsis_x;
@@ -621,16 +620,29 @@ impl Layout {
             cut,
             ellipsis_run,
             ellipsis: (ellipsis_glyph, info.font_for_ellipsis_glyph.clone(), font_size),
+            runs,
         })
     }
 }
 
+/// The glyph runs of `line`, in visual order.
+pub(super) fn glyph_runs<'a>(
+    line: &parley::layout::Line<'a, Brush>,
+) -> impl Iterator<Item = parley::layout::GlyphRun<'a, Brush>> + use<'a> {
+    line.items().filter_map(|item| match item {
+        parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
+        parley::PositionedLayoutItem::InlineBox(_) => None,
+    })
+}
+
 /// How the last line of an elided layout is cut. See [`Layout::line_elision`].
-pub(super) struct LineElision {
+pub(super) struct LineElision<'a> {
     cut: GlyphCut,
     /// Index of the glyph run, among the line's glyph runs, that draws the ellipsis.
     ellipsis_run: usize,
     ellipsis: (parley::layout::Glyph, parley::FontData, PhysicalLength),
+    /// The line's glyph runs.
+    pub(super) runs: alloc::vec::Vec<parley::layout::GlyphRun<'a, Brush>>,
 }
 
 struct GlyphCut {
@@ -650,7 +662,7 @@ impl GlyphCut {
     }
 }
 
-impl LineElision {
+impl LineElision<'_> {
     /// Returns the glyphs of `glyph_run` that aren't cut off.
     pub(super) fn glyphs<'a>(
         &'a self,

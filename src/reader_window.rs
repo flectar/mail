@@ -14,6 +14,7 @@
 use super::*;
 use crate::mail::{MailConversation, WindowReads};
 use crate::reader_host::ChangedMail;
+use flectar_mail_core::tasks::SpawnTask as _;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -57,12 +58,11 @@ impl WindowReader {
 
     /// The message the window shows: one of its conversation's, or its row
     /// while the conversation loads.
-    fn shown(&self) -> MailMessage {
-        self.messages
-            .borrow()
-            .get(self.selected.get())
-            .cloned()
-            .unwrap_or_else(|| self.row.borrow().clone())
+    fn with_shown<R>(&self, f: impl FnOnce(&MailMessage) -> R) -> R {
+        match self.messages.borrow().get(self.selected.get()) {
+            Some(message) => f(message),
+            None => f(&self.row.borrow()),
+        }
     }
 
     /// Whether `row` is the conversation this window shows.
@@ -172,8 +172,13 @@ pub(crate) fn row(id: u64) -> Option<MailMessage> {
     Some(find(id)?.row.borrow().clone())
 }
 
+#[cfg(test)]
 pub(crate) fn shown_message(id: u64) -> Option<MailMessage> {
-    Some(find(id)?.shown())
+    with_shown_message(id, MailMessage::clone)
+}
+
+pub(crate) fn with_shown_message<R>(id: u64, f: impl FnOnce(&MailMessage) -> R) -> Option<R> {
+    Some(find(id)?.with_shown(f))
 }
 
 /// What lays out the window's message.
@@ -399,7 +404,6 @@ fn open_row(
         ));
         return false;
     }
-    crate::window_places::shown(crate::window_places::Kind::Reader, &reader.window);
     // On a Mac no token comes along, and a window that a notification opens
     // could stay behind the app in front.
     if cfg!(target_os = "macos") || activation_token.is_some() {
@@ -409,6 +413,7 @@ fn open_row(
     if let (Some(core), Some(thread)) = (&windows.state.borrow().core, opened) {
         let colors = crate::message_appearance::EmailAppearance::from_app(&app);
         core.repeated_ends.show_in_window(thread, colors);
+        core.ask_for_pictures_again(thread);
     }
     load(windows, &reader, message_id);
     mark_read(windows, &reader);
@@ -557,7 +562,7 @@ fn load_with(
     let reads = Arc::clone(reads);
     let task = windows
         .runtime
-        .spawn(async move { core.load_window(&row, shown, &reads).await });
+        .spawn_task(async move { core.load_window(&row, shown, &reads).await });
     let spawned = slint::spawn_local(async move {
         let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
         let (Some(windows), Some(reader)) = (registry(), find(id)) else {
@@ -812,7 +817,7 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
     let runtime = windows.runtime.clone();
     let app = windows.app.clone();
     let mark = move || {
-        runtime.spawn(async move {
+        runtime.spawn_task(async move {
             if let Err(error) = core.mark_opened(target).await {
                 let _ = app.upgrade_in_event_loop(move |app| {
                     app.set_render_status(UiMessage::detail(
@@ -963,7 +968,12 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     email.on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
     email.on_email_within(|address, room| email_within(&address, room).into());
     email.on_ensure_body(move |message_id| ensure_body(id, message_id));
-    email.on_retry_images(move || show_again(id));
+    email.on_retry_images(move || {
+        if let (Some(windows), Some(reader)) = (registry(), find(id)) {
+            ask_for_pictures_again(&windows, &reader);
+        }
+        show_again(id);
+    });
     email.on_retry_body(move |message_id| {
         let (Some(windows), Some(reader)) = (registry(), find(id)) else {
             return;
@@ -989,6 +999,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::quick_reply::attach(&host);
     crate::remote_images::attach(&host, &windows.state, &windows.runtime);
     crate::message_source::attach(&host);
+    crate::reader_host::offer_texts(&host, &windows.state, &windows.runtime);
     crate::message_files::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
@@ -1043,7 +1054,9 @@ fn watch(window: &ReaderWindow, id: u64) {
     let modifiers = Cell::new(winit::keyboard::ModifiersState::empty());
     window.window().on_winit_window_event(move |native, event| {
         use winit::event::WindowEvent;
-        if !matches!(event, WindowEvent::RedrawRequested) {
+        if matches!(event, WindowEvent::RedrawRequested) {
+            crate::spare_frames::drawn();
+        } else {
             crate::memory::window_used();
         }
         if let WindowEvent::KeyboardInput { event, .. } = event
@@ -1170,12 +1183,20 @@ fn select_message(windows: &Rc<Windows>, reader: &Rc<WindowReader>, index: usize
         reader.loads.set(reader.loads.get() + 1);
     }
     reader.selected.set(index);
+    ask_for_pictures_again(windows, reader);
     if let Some(app) = windows.app.upgrade() {
         reset_message_view(&reader.reader(&app));
     }
     render(windows, reader);
-    if message.body_pending || message.html.is_none() {
+    if message.body_pending || !message.has_body() {
         load(windows, reader, Some(i64::from(message.id)));
+    }
+}
+
+fn ask_for_pictures_again(windows: &Windows, reader: &WindowReader) {
+    let thread = reader.row.borrow().thread_id;
+    if let (Some(core), Some(thread)) = (&windows.state.borrow().core, thread) {
+        core.ask_for_pictures_again(thread);
     }
 }
 
@@ -1339,14 +1360,7 @@ fn print(id: u64) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    match crate::account_controller::print_shown_message(
-        &app,
-        &windows.state,
-        ReaderKey::Window(id),
-    ) {
-        Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
-        Err(error) => crate::undo::tell(&app, error),
-    }
+    crate::account_controller::print_shown_message(&app, &windows.state, &windows.runtime, ReaderKey::Window(id));
 }
 
 fn open_in_browser(id: u64) {
@@ -1356,16 +1370,11 @@ fn open_in_browser(id: u64) {
     let Some(app) = windows.app.upgrade() else {
         return;
     };
-    match crate::account_controller::open_shown_message_in_browser(
-        &windows.state,
+    crate::account_controller::open_shown_message_in_browser(
+        &app,
+        &windows.state, &windows.runtime,
         ReaderKey::Window(id),
-    ) {
-        Ok(()) => app.set_render_status(UiMessage::plain("Opened the message in your browser.")),
-        Err(error) => app.set_render_status(UiMessage::detail(
-            "Could not open message in browser: {}",
-            error,
-        )),
-    }
+    );
 }
 
 /// Load once in the window showing this message.

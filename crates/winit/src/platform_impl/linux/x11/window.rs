@@ -2,6 +2,7 @@ use std::ffi::CString;
 use std::mem::replace;
 use std::os::raw::*;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::{cmp, env};
 
@@ -61,6 +62,8 @@ pub struct SharedState {
     pub base_size: Option<Size>,
     pub visibility: Visibility,
     pub has_focus: bool,
+    // The last answer of `is_minimized`, until the window manager changes the state.
+    pub minimized: Option<bool>,
     // Use `Option` to not apply hittest logic when it was never requested.
     pub cursor_hittest: Option<bool>,
 }
@@ -100,6 +103,7 @@ impl SharedState {
             resize_increments: None,
             base_size: None,
             has_focus: false,
+            minimized: None,
             cursor_hittest: None,
         })
     }
@@ -124,6 +128,10 @@ pub struct UnownedWindow {
     pub shared_state: Mutex<SharedState>,
     redraw_sender: WakeSender<WindowId>,
     activation_sender: WakeSender<super::ActivationToken>,
+    /// The size it probably gets, when it was made maximized.
+    maximized_size: Option<(u32, u32)>, // never changes
+    /// Whether to ask for it to be maximized as it shows for the first time.
+    maximize_as_shown: AtomicBool,
 }
 
 macro_rules! leap {
@@ -188,6 +196,10 @@ impl UnownedWindow {
                 .unwrap_or_else(|| monitors.swap_remove(0))
         };
         let scale_factor = guessed_monitor.scale_factor();
+        let maximized_size = window_attrs
+            .maximized
+            .then(|| xconn.work_area(root)?.overlapping_size(&guessed_monitor.rect))
+            .flatten();
 
         info!("Guessed window scale factor: {}", scale_factor);
 
@@ -351,6 +363,8 @@ impl UnownedWindow {
             shared_state: SharedState::new(guessed_monitor, &window_attrs),
             redraw_sender: event_loop.redraw_sender.clone(),
             activation_sender: event_loop.activation_sender.clone(),
+            maximized_size,
+            maximize_as_shown: AtomicBool::new(window_attrs.maximized && !window_attrs.visible),
         };
 
         // Title must be set before mapping. Some tiling window managers (i.e. i3) use the window
@@ -414,6 +428,12 @@ impl UnownedWindow {
 
             if let Some(flusher) = leap!(window.set_pid()) {
                 flusher.ignore_error()
+            }
+
+            // A window manager reads this as the window shows, and leaves a request alone that
+            // comes before.
+            if window_attrs.maximized {
+                leap!(window.set_maximized_from_the_start()).ignore_error();
             }
 
             leap!(window.set_window_types(window_attrs.platform_specific.x11.x11_window_types))
@@ -862,6 +882,12 @@ impl UnownedWindow {
 
     #[inline]
     pub fn is_minimized(&self) -> Option<bool> {
+        // Held until the answer is kept, so that `minimized_changed` can't come in between.
+        let mut shared_state = self.shared_state_lock();
+        if shared_state.minimized.is_some() {
+            return shared_state.minimized;
+        }
+
         let atoms = self.xconn.atoms();
         let state_atom = atoms[_NET_WM_STATE];
         let state = self.xconn.get_property(
@@ -871,12 +897,23 @@ impl UnownedWindow {
         );
         let hidden_atom = atoms[_NET_WM_STATE_HIDDEN];
 
-        Some(match state {
+        let minimized = match state {
             Ok(atoms) => {
                 atoms.iter().any(|atom: &xproto::Atom| *atom as xproto::Atom == hidden_atom)
             },
-            _ => false,
-        })
+            // The window has no state at all.
+            Err(util::GetPropertyError::TypeMismatch(_)) => false,
+            Err(_) => return Some(false),
+        };
+        shared_state.minimized = Some(minimized);
+        Some(minimized)
+    }
+
+    /// Forgets the kept answer of `is_minimized`. Returns whether the window was minimized and no
+    /// longer is.
+    pub(super) fn minimized_changed(&self) -> bool {
+        let before = self.shared_state_lock().minimized.take();
+        before == Some(true) && self.is_minimized() == Some(false)
     }
 
     /// Refresh the API for the given monitor.
@@ -989,6 +1026,22 @@ impl UnownedWindow {
         let vert_atom = atoms[_NET_WM_STATE_MAXIMIZED_VERT];
 
         self.set_netwm(maximized.into(), (horz_atom, vert_atom, 0, 0))
+    }
+
+    fn set_maximized_from_the_start(&self) -> Result<VoidCookie<'_>, X11Error> {
+        let atoms = self.xconn.atoms();
+        self.xconn.change_property(
+            self.xwindow,
+            atoms[_NET_WM_STATE],
+            xproto::Atom::from(xproto::AtomEnum::ATOM),
+            xproto::PropMode::REPLACE,
+            &[atoms[_NET_WM_STATE_MAXIMIZED_HORZ], atoms[_NET_WM_STATE_MAXIMIZED_VERT]],
+        )
+    }
+
+    #[inline]
+    pub fn maximized_size(&self) -> Option<PhysicalSize<u32>> {
+        self.maximized_size.map(Into::into)
     }
 
     #[inline]
@@ -1142,6 +1195,11 @@ impl UnownedWindow {
                     &xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::ABOVE),
                 )
                 .expect_then_ignore_error("Failed to call `xcb_configure_window`");
+            // For a window manager that doesn't read the property of a new window.
+            if self.maximize_as_shown.swap(false, Ordering::Relaxed) {
+                self.set_maximized_inner(true)
+                    .expect_then_ignore_error("Failed to change window maximization");
+            }
             self.xconn.flush_requests().expect("Failed to call XMapRaised");
             shared_state.visibility = Visibility::YesWait;
         } else {
@@ -1152,6 +1210,18 @@ impl UnownedWindow {
             self.xconn.flush_requests().expect("Failed to call XUnmapWindow");
             shared_state.visibility = Visibility::No;
         }
+    }
+
+    pub fn set_background(&self, background: Option<u32>) {
+        // A pixel takes precedence over the pixmap, so either request sets one of them only.
+        let aux = match background {
+            Some(pixel) => xproto::ChangeWindowAttributesAux::new().background_pixel(pixel),
+            None => xproto::ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE),
+        };
+        self.xconn
+            .xcb_connection()
+            .change_window_attributes(self.xwindow, &aux)
+            .expect_then_ignore_error("Failed to set the window's background");
     }
 
     #[inline]

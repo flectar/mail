@@ -287,7 +287,15 @@ pub enum WindowEvent {
     },
 
     /// An mouse button press has been received.
-    MouseInput { device_id: DeviceId, state: ElementState, button: MouseButton },
+    MouseInput {
+        device_id: DeviceId,
+        state: ElementState,
+        button: MouseButton,
+
+        /// When it was pressed or released, in milliseconds on a clock that starts anywhere and
+        /// wraps around. Only good for the difference to another one.
+        time: Option<u32>,
+    },
 
     /// Two-finger pinch gesture, often used for magnification.
     ///
@@ -883,6 +891,8 @@ pub struct Touch {
     pub force: Option<Force>,
     /// Unique identifier of a finger.
     pub id: u64,
+    /// When it happened, on the clock of [`WindowEvent::MouseInput`].
+    pub time: Option<u32>,
 }
 
 /// Describes the force of a touch event
@@ -1090,6 +1100,7 @@ mod tests {
                     device_id: did,
                     state: event::ElementState::Pressed,
                     button: event::MouseButton::Other(0),
+                    time: None,
                 });
                 with_window_event(PinchGesture {
                     device_id: did,
@@ -1114,6 +1125,7 @@ mod tests {
                     phase: event::TouchPhase::Started,
                     location: (0.0, 0.0).into(),
                     id: 0,
+                    time: None,
                     force: Some(event::Force::Normalized(0.0)),
                 }));
                 with_window_event(ThemeChanged(crate::window::Theme::Light));

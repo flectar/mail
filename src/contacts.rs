@@ -1,5 +1,7 @@
 //! Contact directory view-model and Slint model projection.
 
+pub(crate) mod photos;
+
 use crate::{
     AppWindow, ContactAccountRow, ContactEditor, ContactNameForm, ContactRow, ContactSidebarRow,
     ContactSidebarRowKind, I18n,
@@ -29,7 +31,7 @@ pub(crate) type ContactDestination = Rc<dyn Fn(i64) -> Option<String>>;
 
 pub(crate) struct ContactDirectoryState {
     pub(crate) contacts: Vec<ContactRecord>,
-    pub(crate) photos: HashMap<String, (slint::Image, slint::Image)>,
+    pub(crate) photos: photos::ContactPhotos,
     pub(crate) rows: Rc<VecModel<ContactRow>>,
     pub(crate) sidebar_rows: Rc<crate::retained_model::RetainedModel<ContactSidebarRow>>,
     pub(crate) collapsed_sections: HashSet<String>,
@@ -63,7 +65,7 @@ impl ContactDirectoryState {
         Self {
             selected_id: contacts.first().map(|contact| contact.id),
             contacts,
-            photos: HashMap::new(),
+            photos: Default::default(),
             rows: Rc::new(VecModel::default()),
             sidebar_rows: Rc::default(),
             collapsed_sections: HashSet::new(),
@@ -286,25 +288,15 @@ pub(crate) fn apply_contact_rows(app: &AppWindow, state: &Rc<RefCell<ContactDire
         .take(shown_count)
         .filter_map(|id| directory.contacts.iter().find(|contact| contact.id == *id))
         .filter_map(|contact| {
+            let photo = directory.photos.row(contact.details.photo_hash.as_ref());
             Some(ContactRow {
                 id: i32::try_from(contact.id).ok()?,
                 name: contact.name.clone().into(),
                 email: contact.email.clone().into(),
                 initials: record_initials(contact).into(),
                 avatar_tone: contact_avatar_tone(contact),
-                avatar: contact
-                    .details
-                    .photo_hash
-                    .as_ref()
-                    .and_then(|h| directory.photos.get(h))
-                    .map(|p| p.0.clone())
-                    .unwrap_or_default(),
-                has_avatar: app.get_show_avatars()
-                    && contact
-                        .details
-                        .photo_hash
-                        .as_ref()
-                        .is_some_and(|h| directory.photos.contains_key(h)),
+                avatar: photo.cloned().unwrap_or_default(),
+                has_avatar: app.get_show_avatars() && photo.is_some(),
                 source: contact.details.source.clone().unwrap_or_default().into(),
                 company: contact.company.clone().into(),
                 detail: match (contact.company.is_empty(), contact.job_title.is_empty()) {
@@ -456,6 +448,7 @@ pub(crate) fn open_new_contact(
     account_ids: Vec<i64>,
 ) {
     clear_contact_form(app);
+    photos::show_form_photo(app, &mut directory.photos, None);
     directory.close_form();
     directory.editing_new = true;
     directory.opened = Some(ContactRecord {
@@ -495,8 +488,6 @@ pub(crate) fn clear_contact_form(app: &AppWindow) {
     app.set_contact_source("".into());
     app.set_contact_sync(crate::ContactSyncState::Local);
     app.set_contact_sync_detail("".into());
-    app.set_contact_has_photo(false);
-    app.set_contact_photo(Default::default());
     app.set_contact_company("".into());
     app.set_contact_job_title("".into());
     app.set_contact_website("".into());
@@ -666,6 +657,7 @@ pub(crate) fn release_directory(app: &AppWindow, state: &mut ContactDirectorySta
     }
     state.contacts = Vec::new();
     state.photos.clear();
+    photos::show_form_photo(app, &mut state.photos, None);
     state.rows.set_vec(Vec::new());
     state.next_cursor = None;
     true
@@ -714,7 +706,7 @@ pub(crate) fn keep_as_new_contact(app: &AppWindow, directory: &mut ContactDirect
     app.set_contact_read_only(false);
     app.set_contact_sync(crate::ContactSyncState::Local);
     app.set_contact_sync_detail("".into());
-    app.set_contact_has_photo(false);
+    photos::show_form_photo(app, &mut directory.photos, None);
     directory.selected_id = None;
     directory.editing_new = true;
     directory.deleted_meanwhile = true;
@@ -785,15 +777,14 @@ pub(crate) fn apply_contact_directory(app: &AppWindow, state: &Rc<RefCell<Contac
     if let Some(contact) = selected.map(as_opened) {
         apply_contact_form(app, &contact);
         directory.opened = Some(form_record(app, &contact));
-        let photo = contact
-            .details
-            .photo_hash
-            .as_ref()
-            .and_then(|h| directory.photos.get(h));
-        app.set_contact_has_photo(app.get_show_avatars() && photo.is_some());
-        app.set_contact_photo(photo.map(|p| p.1.clone()).unwrap_or_default());
+        photos::show_form_photo(
+            app,
+            &mut directory.photos,
+            contact.details.photo_hash.as_ref(),
+        );
     } else {
         clear_contact_form(app);
+        photos::show_form_photo(app, &mut directory.photos, None);
         app.set_contact_has_selection(false);
     }
 }
@@ -1147,9 +1138,11 @@ mod tests {
             for _ in 0..3 {
                 slint::platform::update_timers_and_animations();
                 window.request_redraw();
+                let size = window.size();
                 window.draw_if_needed(|renderer| {
-                    let mut pixels = vec![slint::Rgb8Pixel::default(); 1280 * 900];
-                    renderer.render(&mut pixels, 1280);
+                    let pixels = (size.width * size.height) as usize;
+                    let mut pixels = vec![slint::Rgb8Pixel::default(); pixels];
+                    renderer.render(&mut pixels, size.width as usize);
                 });
             }
         };
@@ -1208,6 +1201,226 @@ mod tests {
             .dispatch_event(WindowEvent::PointerPressed { position, button });
         app.window()
             .dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    use photos::{PhotoPlace, PhotoRequest, PhotoUpdate};
+
+    type Asked = Rc<RefCell<Vec<PhotoRequest>>>;
+
+    /// The contacts on screen with a photo each, and what was asked for.
+    fn shown_photos() -> (
+        AppWindow,
+        Rc<RefCell<ContactDirectoryState>>,
+        Stored,
+        impl Fn(),
+        Asked,
+    ) {
+        let (app, state, stored, draw) = shown_contacts();
+        for contact in stored.borrow_mut().iter_mut() {
+            contact.details.photo_hash = Some(contact.name.clone());
+        }
+        let asked = Asked::default();
+        let requests = Rc::clone(&asked);
+        state.borrow_mut().photos.maker = Some(Rc::new(move |request| {
+            requests.borrow_mut().push(request);
+        }));
+        let (weak, directory) = (app.as_weak(), Rc::clone(&state));
+        app.on_refresh_contact_photos(move || photos::refresh_photos(&weak.unwrap(), &directory));
+        load_with_photos(&app, &state, &stored);
+        draw();
+        (app, state, stored, draw, asked)
+    }
+
+    /// The window comes to a screen with twice the pixels, where it is as large.
+    fn show_on_a_finer_screen(app: &AppWindow) {
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        app.window().set_size(slint::PhysicalSize::new(2560, 1800));
+    }
+
+    fn load_with_photos(
+        app: &AppWindow,
+        state: &Rc<RefCell<ContactDirectoryState>>,
+        stored: &Stored,
+    ) {
+        let side = photos::row_side(app);
+        let pictures = side
+            .map(|side| pictures(&["Ann", "Bob"], side))
+            .unwrap_or_default();
+        state.borrow_mut().photos.take_page(true, side, pictures);
+        load(app, state, stored);
+        photos::refresh_photos(app, state);
+    }
+
+    fn pictures(names: &[&str], side: u32) -> HashMap<String, crate::favicon::FaviconImage> {
+        names
+            .iter()
+            .map(|name| {
+                let picture = crate::favicon::FaviconImage {
+                    width: side,
+                    height: side,
+                    pixels: vec![200; (side * side * 4) as usize].into(),
+                };
+                ((*name).to_owned(), picture)
+            })
+            .collect()
+    }
+
+    fn answer(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>, request: &PhotoRequest) {
+        let names = request
+            .hashes
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let pictures = pictures(&names, request.side);
+        let request = request.clone();
+        photos::photos_arrived(app, state, PhotoUpdate { request, pictures });
+    }
+
+    /// What each request was for, and none is left.
+    fn taken(asked: &Asked) -> Vec<PhotoRequest> {
+        std::mem::take(&mut *asked.borrow_mut())
+    }
+
+    fn about(request: &PhotoRequest) -> (PhotoPlace, String, u32) {
+        (request.place, request.hashes.join(" "), request.side)
+    }
+
+    /// The width of each row's picture, 0 without one.
+    fn row_widths(app: &AppWindow) -> Vec<u32> {
+        app.get_contacts()
+            .iter()
+            .map(|row| {
+                let width = row.avatar.size().width;
+                assert_eq!(row.has_avatar, width > 0);
+                width
+            })
+            .collect()
+    }
+
+    fn form_width(app: &AppWindow) -> u32 {
+        let width = app.get_contact_photo().size().width;
+        assert_eq!(app.get_contact_has_photo(), width > 0);
+        width
+    }
+
+    #[test]
+    fn photos_have_the_size_they_are_drawn_at() {
+        let (app, state, stored, draw, asked) = shown_photos();
+        assert_eq!(row_widths(&app), [38, 38]);
+        // The row's picture stands in until the form's is made.
+        assert_eq!(form_width(&app), 38);
+        let requests = taken(&asked);
+        assert_eq!(
+            requests.iter().map(about).collect::<Vec<_>>(),
+            [(PhotoPlace::Form, "Ann".into(), 52)]
+        );
+        answer(&app, &state, &requests[0]);
+        assert_eq!(form_width(&app), 52);
+
+        // The list loads again under the same contact.
+        load_with_photos(&app, &state, &stored);
+        assert_eq!(form_width(&app), 52);
+        assert!(taken(&asked).is_empty());
+
+        show_on_a_finer_screen(&app);
+        draw();
+        assert_eq!((row_widths(&app), form_width(&app)), (vec![38, 38], 52));
+        let requests = taken(&asked);
+        assert_eq!(
+            requests.iter().map(about).collect::<Vec<_>>(),
+            [
+                (PhotoPlace::Rows, "Ann Bob".into(), 76),
+                (PhotoPlace::Form, "Ann".into(), 104),
+            ]
+        );
+        for request in &requests {
+            answer(&app, &state, request);
+        }
+        assert_eq!((row_widths(&app), form_width(&app)), (vec![76, 76], 104));
+        load_with_photos(&app, &state, &stored);
+        assert_eq!((row_widths(&app), form_width(&app)), (vec![76, 76], 104));
+        assert!(taken(&asked).is_empty());
+    }
+
+    #[test]
+    fn a_photo_that_comes_late_does_not_show() {
+        let (app, state, stored, draw, asked) = shown_photos();
+        let ann = taken(&asked).remove(0);
+        click(&app, "Open Bob");
+        draw();
+        let bob = taken(&asked).remove(0);
+        assert_eq!(about(&bob), (PhotoPlace::Form, "Bob".into(), 52));
+        answer(&app, &state, &ann);
+        assert_eq!(form_width(&app), 38);
+        answer(&app, &state, &bob);
+        assert_eq!(form_width(&app), 52);
+
+        // Pictures of all rows for another screen, after a new list came.
+        show_on_a_finer_screen(&app);
+        draw();
+        let rows = taken(&asked).remove(0);
+        assert_eq!(rows.place, PhotoPlace::Rows);
+        load_with_photos(&app, &state, &stored);
+        photos::photos_arrived(
+            &app,
+            &state,
+            PhotoUpdate {
+                request: rows,
+                pictures: pictures(&["Ann", "Bob"], 1),
+            },
+        );
+        assert_eq!(row_widths(&app), [76, 76]);
+
+        // A new contact has no photo.
+        open_new_contact(&app, &mut state.borrow_mut(), vec![1]);
+        assert_eq!(form_width(&app), 0);
+    }
+
+    #[test]
+    fn photos_come_and_go_with_the_avatars() {
+        let (app, state, stored, draw, asked) = shown_photos();
+        let late = taken(&asked).remove(0);
+        app.set_show_avatars(false);
+        draw();
+        assert_eq!((row_widths(&app), form_width(&app)), (vec![0, 0], 0));
+        answer(&app, &state, &late);
+        assert_eq!(form_width(&app), 0);
+        assert_eq!(photos::row_side(&app), None);
+        load_with_photos(&app, &state, &stored);
+        click(&app, "Open Bob");
+        draw();
+        assert!(taken(&asked).is_empty(), "nothing is made for nobody");
+
+        app.set_show_avatars(true);
+        draw();
+        let requests = taken(&asked);
+        assert_eq!(
+            requests.iter().map(about).collect::<Vec<_>>(),
+            [
+                (PhotoPlace::Rows, "Ann Bob".into(), 38),
+                (PhotoPlace::Form, "Bob".into(), 52),
+            ]
+        );
+        for request in &requests {
+            answer(&app, &state, request);
+        }
+        assert_eq!((row_widths(&app), form_width(&app)), (vec![38, 38], 52));
+    }
+
+    #[test]
+    fn leaving_contacts_lets_go_of_every_photo() {
+        let (app, state, _stored, _draw, asked) = shown_photos();
+        let form = taken(&asked).remove(0);
+        answer(&app, &state, &form);
+        assert_eq!(form_width(&app), 52);
+        assert!(release_directory(&app, &mut state.borrow_mut()));
+        assert_eq!(form_width(&app), 0);
+        assert!(app.get_contacts().iter().next().is_none());
+        let ann = "Ann".to_owned();
+        assert!(state.borrow().photos.row(Some(&ann)).is_none());
+        answer(&app, &state, &form);
+        assert_eq!(form_width(&app), 0);
     }
 
     #[test]

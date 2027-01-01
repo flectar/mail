@@ -54,7 +54,7 @@ async fn query(name: &str, kind: u16) -> Option<Vec<Record>> {
     if !is_host_name(&name) {
         return None;
     }
-    let lookup = tokio::task::spawn_blocking(move || records(&name, kind));
+    let lookup = crate::tasks::spawn_blocking(move || records(&name, kind));
     tokio::time::timeout(TIMEOUT, lookup).await.ok()?.ok()?
 }
 

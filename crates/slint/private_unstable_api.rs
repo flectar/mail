@@ -240,7 +240,7 @@ pub mod re_exports {
     };
     pub use i_slint_core::item_tree::{
         ItemTreeNode, ItemVisitorRefMut, ItemVisitorVTable, ItemWeak, TraversalOrder,
-        VisitChildrenResult, visit_item_tree, visit_item_tree_z_sorted,
+        VisitChildrenResult, is_leaf_item, visit_item_tree, visit_item_tree_z_sorted,
     };
     pub use i_slint_core::items::{Transform, *};
     pub use i_slint_core::layout::*;
@@ -251,10 +251,10 @@ pub mod re_exports {
     pub use i_slint_core::menus::{Menu, MenuFromItemTree, MenuVTable};
     pub use i_slint_core::model::*;
     pub use i_slint_core::properties::{
-        ChangeTracker, ErasedPropertyOffset, Property, PropertyTracker, StateInfo,
-        change_tracker_init_erased, set_animated_property_binding_erased,
-        set_callback_handler_erased, set_constant_properties, set_property_binding_erased,
-        set_property_state_binding_erased, set_state_binding,
+        BindingCreator, ChangeTracker, CreateBindings, DeferredProperty, ErasedPropertyOffset,
+        Property, PropertyTracker, StateInfo, change_tracker_init_erased, defer_bindings,
+        set_animated_property_binding_erased, set_callback_handler_erased, set_constant_properties,
+        set_property_binding_erased, set_property_state_binding_erased, set_state_binding,
     };
     pub use i_slint_core::slice::Slice;
     pub use i_slint_core::timers::{Timer, TimerMode};

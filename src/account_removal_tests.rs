@@ -96,7 +96,7 @@ fn account_removal_clears_deleted_models_and_preserves_surviving_selection() {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(
+            WarmStartCacheWriter::new(
                 runtime.handle(),
                 dir.path().join(format!("warm-{removed}.json")),
             ),
@@ -196,7 +196,8 @@ fn account_removal_clears_deleted_models_and_preserves_surviving_selection() {
         render_current(&app, &state, runtime.handle()).unwrap();
         assert_eq!(app.get_connected_accounts().row_count(), 0);
         assert_eq!(app.get_compose_account_id(), -1);
-        assert_eq!(state.borrow().email_rows.row_count(), 0);
+        assert_eq!(app.get_email_count(), 0);
+        assert_eq!(state.borrow().mail_list_entries.row_count(), 0);
         assert!(state.borrow().mailboxes.is_empty());
         assert!(state.borrow().unified_mailboxes.is_empty());
         assert!(state.borrow().selected_id.is_none());

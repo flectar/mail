@@ -271,6 +271,13 @@ pub trait WindowAdapterInternal: core::any::Any {
     /// where that was. A long press can then select the word at the cursor.
     fn text_pressed(&self) {}
 
+    /// Whether something reads the texts in the window, as a screen reader does. It hears where
+    /// the letters of an input are, also of one of which nothing shows. The window adapter calls
+    /// [`WindowInner::text_reader_changed`] when this changes.
+    fn has_text_reader(&self) -> bool {
+        false
+    }
+
     /// Handle focus change
     // used for accessibility
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {}
@@ -604,6 +611,10 @@ struct WindowPinnedFields {
     menubar_shortcuts: Property<SharedVector<MenuEntry>>,
     #[pin]
     popups_generation: Property<u32>,
+    /// Gets dirty when a Repeater, Conditional or ComponentContainer may have to be materialized,
+    /// see [`WindowInner::ensure_tree_instantiated`]
+    #[pin]
+    instantiation_tracker: PropertyTracker<true>,
 }
 
 /// The outcome of dispatching a [`MouseEvent`] through [`WindowInner::process_mouse_input`].
@@ -716,6 +727,7 @@ pub struct WindowInner {
     /// When the scroll event that is being handled happened, on the animation clock, where the
     /// backend knows.
     pub(crate) scroll_time: Cell<Option<crate::animations::Instant>>,
+    press_time: Cell<Option<u32>>,
     pub(crate) swipe_glide: Cell<crate::input::SwipeGlide>,
     /// How the window adapter shows the current mouse cursor, `None` before the window asked.
     mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
@@ -740,6 +752,8 @@ pub struct WindowInner {
     /// init code for the component might have code that sets the focus, but we don't want that
     /// for the ComponentContainer
     pub(crate) prevent_focus_change: Cell<bool>,
+    /// True while `WindowPinnedFields::instantiation_tracker` is evaluated.
+    instantiating: Cell<bool>,
     /// True while the focus moves between items.
     focus_changing: Cell<bool>,
     cursor_blinker: RefCell<pin_weak::rc::PinWeak<crate::input::TextCursorBlinker>>,
@@ -755,6 +769,8 @@ pub struct WindowInner {
     had_popup_on_press: Cell<bool>,
     /// Bit mask of the buttons whose press an open menu blocked, indexed by `PointerEventButton as u8`.
     buttons_blocked_by_menu: Cell<u8>,
+    /// A bit for each button that is down, or for a finger. One whose release never comes stays.
+    pressed_buttons: Cell<u8>,
     close_requested: Callback<(), CloseRequestResponse>,
     click_state: ClickState,
     ctx: core::cell::OnceCell<crate::SlintContext>,
@@ -806,6 +822,7 @@ impl WindowInner {
             scrolling_timer: Default::default(),
             scrolling_pointer: Default::default(),
             scroll_time: Default::default(),
+            press_time: Default::default(),
             swipe_glide: Default::default(),
             mouse_cursor_handling: Default::default(),
             software_cursor_position: Default::default(),
@@ -829,6 +846,7 @@ impl WindowInner {
                     0,
                     "i_slint_core::Window::popups_generation",
                 ),
+                instantiation_tracker: Default::default(),
             }),
             focus_item: Default::default(),
             focus_item_visibility_tracker: Default::default(),
@@ -840,9 +858,11 @@ impl WindowInner {
             overlays: Default::default(),
             had_popup_on_press: Default::default(),
             buttons_blocked_by_menu: Default::default(),
+            pressed_buttons: Default::default(),
             close_requested: Default::default(),
             click_state: ClickState::default(),
             prevent_focus_change: Default::default(),
+            instantiating: Default::default(),
             focus_changing: Default::default(),
             ctx: Default::default(),
             menubar: Default::default(),
@@ -865,6 +885,7 @@ impl WindowInner {
         self.scrolling_timer.stop();
         self.scrolling.take();
         self.component.replace(ItemTreeRc::downgrade(component));
+        self.pinned_fields.instantiation_tracker.set_dirty();
         self.pinned_fields.window_properties_tracker.set_dirty(); // component changed, layout constraints for sure must be re-calculated
         let window_adapter = self.window_adapter();
         window_adapter.renderer().set_window_adapter(&window_adapter);
@@ -900,26 +921,64 @@ impl WindowInner {
     /// and the instantiation pass in a loop because init callbacks may set
     /// properties that trigger change handlers, and change handlers may
     /// make new conditionals/repeaters dirty.
+    ///
+    /// The walk is left out while nothing it depends on has changed since the last one.
     pub fn ensure_tree_instantiated(&self) {
         // Instantiation runs first so that ListView's ensure_updated_listview
         // sees the model property before any change handler can reset it.
         for _ in 0..10 {
-            let mut changed = false;
-            if let Some(component) = self.try_component() {
-                changed |= crate::item_tree::ensure_item_tree_instantiated(&component);
-            }
-            for popup in self.active_popups.borrow().iter() {
-                changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
-            }
-            for overlay in self.overlays.borrow().iter() {
-                changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
-            }
+            let mut changed = self.instantiate_changed_item_trees();
             changed |= crate::properties::ChangeTracker::run_change_handlers_once();
             if !changed {
                 return;
             }
         }
         crate::debug_log!("Slint: long callback/instantiation chain detected");
+    }
+
+    /// Calls [`Self::instantiate_item_trees`] unless nothing has changed since the last time.
+    fn instantiate_changed_item_trees(&self) -> bool {
+        if self.instantiating.replace(true) {
+            // What the walk creates can ask for another one, for example when it takes the focus.
+            // The tracker notices what that changes in the part the first walk was in already.
+            return crate::properties::evaluate_no_tracking(|| self.instantiate_item_trees());
+        }
+        scopeguard::defer! { self.instantiating.set(false); }
+
+        let tracker = self.pinned_fields.as_ref().project_ref().instantiation_tracker;
+        if !tracker.is_dirty() {
+            if crate::CHECK_SKIPPED_VISITS {
+                let changed =
+                    crate::properties::evaluate_no_tracking(|| self.instantiate_item_trees());
+                assert!(!changed && !tracker.is_dirty(), "A change in the item trees was missed");
+            }
+            return false;
+        }
+        let (changed, changed_meanwhile) =
+            tracker.evaluate_and_notice_changes(|| self.instantiate_item_trees());
+        if changed_meanwhile {
+            tracker.set_dirty();
+        }
+        changed
+    }
+
+    /// Materializes every Repeater, Conditional and ComponentContainer of the component, the
+    /// popups and the overlays. Returns whether any instance was created or removed.
+    fn instantiate_item_trees(&self) -> bool {
+        // Popups that open or close count as a change. `add_overlay` and `set_component` mark the
+        // tracker themselves.
+        self.popups_generation();
+        let mut changed = false;
+        if let Some(component) = self.try_component() {
+            changed |= crate::item_tree::ensure_item_tree_instantiated(&component);
+        }
+        for popup in self.active_popups.borrow().iter() {
+            changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
+        }
+        for overlay in self.overlays.borrow().iter() {
+            changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
+        }
+        changed
     }
 
     /// When this window is a native popup, the window that lists it in its active popups.
@@ -985,10 +1044,22 @@ impl WindowInner {
         self.track_scrolling_pointer(&event);
 
         // handle multiple press release
-        event = self.click_state.check_repeat(event, self.context());
+        event = self.click_state.check_repeat(event, self.press_time.get(), self.context());
 
         let window_adapter = self.window_adapter();
         let mut mouse_input_state = self.mouse_input_state.take();
+
+        let pressed_buttons = self.pressed_buttons.get();
+        mouse_input_state.is_pressed = pressed_buttons != 0;
+        match &event {
+            MouseEvent::Pressed { button, .. } => {
+                self.pressed_buttons.set(pressed_buttons | 1 << *button as u8);
+            }
+            MouseEvent::Released { button, .. } => {
+                self.pressed_buttons.set(pressed_buttons & !(1 << *button as u8));
+            }
+            _ => {}
+        }
 
         let old_cursor = core::mem::replace(
             &mut mouse_input_state.cursor,
@@ -1255,7 +1326,7 @@ impl WindowInner {
 
         if last_top_item != mouse_input_state.top_item_including_delayed() {
             self.click_state.reset();
-            self.click_state.check_repeat(event, self.context());
+            self.click_state.check_repeat(event, self.press_time.get(), self.context());
         }
 
         if !had_delay && mouse_input_state.has_delayed_event() {
@@ -1321,6 +1392,18 @@ impl WindowInner {
     /// application is busy, and get here all at once then.
     pub fn set_scroll_time(&self, time: Option<crate::animations::Instant>) {
         self.scroll_time.set(time);
+    }
+
+    /// Tells when the system says the next press is made, in milliseconds on a clock that starts
+    /// anywhere and wraps around. A 0 is what some give that don't know it. See
+    /// [`crate::input::PressTime`].
+    pub fn set_press_time(&self, time: Option<u32>) {
+        self.press_time.set(time.filter(|time| *time != 0));
+    }
+
+    /// When the last press in the window was made, to count clicks as the window does.
+    pub fn last_press(&self) -> Option<crate::input::PressTime> {
+        self.click_state.last_press()
     }
 
     /// Tells how the content glides on after a swipe on a touchpad under Linux.
@@ -1871,6 +1954,27 @@ impl WindowInner {
         }
     }
 
+    /// Called by the window adapter once
+    /// [`has_text_reader`](WindowAdapterInternal::has_text_reader) has another answer.
+    pub fn text_reader_changed(&self) {
+        let window_adapter = self.window_adapter();
+        #[cfg(feature = "shared-parley")]
+        if !window_adapter
+            .internal(crate::InternalToken)
+            .is_some_and(|window_adapter| window_adapter.has_text_reader())
+            && let Some(cache) = window_adapter.renderer().text_layout_cache()
+        {
+            // The next frame lays out again what shows.
+            cache.clear_all();
+        }
+        let focus_item = self.focus_item.borrow().upgrade();
+        if let Some(item) = focus_item
+            && let Some(text_input) = item.downcast::<crate::items::TextInput>()
+        {
+            text_input.as_pin_ref().tell_cursor_again(&window_adapter, &item);
+        }
+    }
+
     fn disable_input_method(&self) {
         if let Some(window_adapter) = self.window_adapter().internal(crate::InternalToken) {
             window_adapter.input_method_request(InputMethodRequest::Disable);
@@ -1917,7 +2021,7 @@ impl WindowInner {
                 // Reveal offscreen item when it gains focus
                 if result == crate::input::FocusEventResult::FocusAccepted {
                     self.track_focus_item(item);
-                    item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+                    self.scroll_item_into_visible(item, crate::items::ScrollBehavior::Smooth);
                 }
 
                 result
@@ -2296,6 +2400,9 @@ impl WindowInner {
                 })
             });
         self.has_active_animations.set(has_active_animations);
+        if crate::CHECK_SKIPPED_VISITS {
+            crate::partial_renderer::check_groups_after_drawing();
+        }
         Some(result)
     }
 
@@ -2818,6 +2925,7 @@ impl WindowInner {
         window_item.height.set(size.height_length());
 
         self.overlays.borrow_mut().push(component.clone());
+        self.pinned_fields.instantiation_tracker.set_dirty();
         self.window_adapter().request_redraw();
         Ok(())
     }
@@ -2955,6 +3063,21 @@ impl WindowInner {
         }
     }
 
+    /// Brings all of `item` into view where it fits, of a text input its text.
+    fn scroll_item_into_visible(
+        &self,
+        item: &ItemRc,
+        scroll_behavior: crate::items::ScrollBehavior,
+    ) {
+        let geometry = match item.downcast::<crate::items::TextInput>() {
+            Some(text_input) => text_input.as_pin_ref().text_geometry(&self.window_adapter(), item),
+            None => Some(item.geometry()),
+        };
+        if let Some(geometry) = geometry {
+            item.try_scroll_rect_into_visible(geometry, geometry, scroll_behavior);
+        }
+    }
+
     /// Brings the focused item into view after the room for the content has changed.
     pub(crate) fn scroll_focus_item_into_visible(
         &self,
@@ -2976,7 +3099,7 @@ impl WindowInner {
                 &focus_item,
                 scroll_behavior,
             ),
-            None => focus_item.try_scroll_into_visible(scroll_behavior),
+            None => self.scroll_item_into_visible(&focus_item, scroll_behavior),
         }
     }
 

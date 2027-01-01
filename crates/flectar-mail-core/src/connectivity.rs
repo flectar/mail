@@ -395,12 +395,14 @@ impl Core {
                             if let Some(previous) = returning.take() {
                                 previous.abort();
                             }
-                            returning = Some(tokio::spawn(async move {
+                            returning = Some(crate::tasks::spawn(async move {
                                 core.wake_accounts(true, unmetered).await;
                             }));
                         }
                         Verdict::Changed => {
-                            tokio::spawn(async move { core.wake_accounts(false, unmetered).await });
+                            crate::tasks::spawn(async move {
+                                core.wake_accounts(false, unmetered).await
+                            });
                         }
                     }
                 },
@@ -410,7 +412,8 @@ impl Core {
 
     /// Have every account check its connection and look for mail, or only
     /// those that couldn't reach their server unless `returned`. A few go at
-    /// once and the rest in turns, as at the start.
+    /// once and the rest in turns, as at the start: one more for each that is
+    /// through with its check.
     pub(crate) async fn wake_accounts(&self, returned: bool, unmetered: bool) {
         if returned {
             self.pace.note_network_return();
@@ -418,6 +421,7 @@ impl Core {
             crate::net::proxy::system_changed();
         }
         self.bus.emit(CoreEvent::NetworkBack);
+        self.pictures_after_return();
         self.device_sync_network(returned);
         // It may be metered again since.
         let unmetered = unmetered && !self.metered.is_metered();
@@ -444,7 +448,7 @@ impl Core {
             }
         }
         let started = Instant::now();
-        let mut turn = 0;
+        let turns = pacing::Turns::default();
         for account in accounts {
             let checks = returned || account.offline;
             let id = account.id;
@@ -455,9 +459,8 @@ impl Core {
             if !(checks || sends || calendars || contacts || resumes) {
                 continue;
             }
-            let delay = pacing::start_delay_with(turn, rand::random());
-            tokio::time::sleep_until(started + delay).await;
-            turn += 1;
+            turns.next(started).comes().await;
+            self.pace.goes(&turns, id);
             if checks {
                 self.pace.note_return(id);
             }

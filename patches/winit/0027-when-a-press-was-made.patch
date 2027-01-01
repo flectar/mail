@@ -1,0 +1,432 @@
+diff --git a/crates/winit/src/event.rs b/crates/winit/src/event.rs
+index 83100fb595..3d9b7b4b1a 100644
+--- a/crates/winit/src/event.rs
++++ b/crates/winit/src/event.rs
+@@ -287,7 +287,15 @@ pub enum WindowEvent {
+     },
+ 
+     /// An mouse button press has been received.
+-    MouseInput { device_id: DeviceId, state: ElementState, button: MouseButton },
++    MouseInput {
++        device_id: DeviceId,
++        state: ElementState,
++        button: MouseButton,
++
++        /// When it was pressed or released, in milliseconds on a clock that starts anywhere and
++        /// wraps around. Only good for the difference to another one.
++        time: Option<u32>,
++    },
+ 
+     /// Two-finger pinch gesture, often used for magnification.
+     ///
+@@ -883,6 +891,8 @@ pub struct Touch {
+     pub force: Option<Force>,
+     /// Unique identifier of a finger.
+     pub id: u64,
++    /// When it happened, on the clock of [`WindowEvent::MouseInput`].
++    pub time: Option<u32>,
+ }
+ 
+ /// Describes the force of a touch event
+@@ -1090,6 +1100,7 @@ mod tests {
+                     device_id: did,
+                     state: event::ElementState::Pressed,
+                     button: event::MouseButton::Other(0),
++                    time: None,
+                 });
+                 with_window_event(PinchGesture {
+                     device_id: did,
+@@ -1114,6 +1125,7 @@ mod tests {
+                     phase: event::TouchPhase::Started,
+                     location: (0.0, 0.0).into(),
+                     id: 0,
++                    time: None,
+                     force: Some(event::Force::Normalized(0.0)),
+                 }));
+                 with_window_event(ThemeChanged(crate::window::Theme::Light));
+diff --git a/crates/winit/src/platform_impl/android/mod.rs b/crates/winit/src/platform_impl/android/mod.rs
+index c6a7416f46..87e0edd442 100644
+--- a/crates/winit/src/platform_impl/android/mod.rs
++++ b/crates/winit/src/platform_impl/android/mod.rs
+@@ -411,6 +411,7 @@ impl<T: 'static> EventLoop<T> {
+                         let event = event::Event::WindowEvent {
+                             window_id,
+                             event: event::WindowEvent::Touch(event::Touch {
++                                time: None,
+                                 device_id,
+                                 phase,
+                                 location,
+diff --git a/crates/winit/src/platform_impl/ios/view.rs b/crates/winit/src/platform_impl/ios/view.rs
+index 418968c70c..3a473b8d29 100644
+--- a/crates/winit/src/platform_impl/ios/view.rs
++++ b/crates/winit/src/platform_impl/ios/view.rs
+@@ -533,6 +533,8 @@ impl WinitView {
+                     location: physical_location,
+                     force,
+                     phase,
++                    // Seconds since the system started.
++                    time: Some((touch.timestamp() * 1000.) as u64 as u32),
+                 }),
+             }));
+         }
+diff --git a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+index 3c3d0aa2ad..0e9128c9be 100644
+--- a/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
++++ b/crates/winit/src/platform_impl/linux/wayland/seat/pointer/mod.rs
+@@ -156,8 +156,8 @@ impl PointerHandler for WinitState {
+                         window_id,
+                     );
+                 },
+-                ref kind @ PointerEventKind::Press { button, serial, .. }
+-                | ref kind @ PointerEventKind::Release { button, serial, .. } => {
++                ref kind @ PointerEventKind::Press { button, serial, time }
++                | ref kind @ PointerEventKind::Release { button, serial, time } => {
+                     // Update the last button serial.
+                     pointer.winit_data().inner.lock().unwrap().latest_button_serial = serial;
+ 
+@@ -168,7 +168,7 @@ impl PointerHandler for WinitState {
+                         ElementState::Released
+                     };
+                     self.events_sink.push_window_event(
+-                        WindowEvent::MouseInput { device_id, state, button },
++                        WindowEvent::MouseInput { device_id, state, button, time: Some(time) },
+                         window_id,
+                     );
+                 },
+diff --git a/crates/winit/src/platform_impl/linux/wayland/seat/touch/mod.rs b/crates/winit/src/platform_impl/linux/wayland/seat/touch/mod.rs
+index 124504feea..9cce935a0c 100644
+--- a/crates/winit/src/platform_impl/linux/wayland/seat/touch/mod.rs
++++ b/crates/winit/src/platform_impl/linux/wayland/seat/touch/mod.rs
+@@ -22,7 +22,7 @@ impl TouchHandler for WinitState {
+         _: &QueueHandle<Self>,
+         touch: &WlTouch,
+         _: u32,
+-        _: u32,
++        time: u32,
+         surface: WlSurface,
+         id: i32,
+         position: (f64, f64),
+@@ -54,6 +54,7 @@ impl TouchHandler for WinitState {
+                 location: location.to_physical(scale_factor),
+                 force: None,
+                 id: id as u64,
++                time: Some(time),
+             }),
+             window_id,
+         );
+@@ -65,7 +66,7 @@ impl TouchHandler for WinitState {
+         _: &QueueHandle<Self>,
+         touch: &WlTouch,
+         _: u32,
+-        _: u32,
++        time: u32,
+         id: i32,
+     ) {
+         let seat_state = match self.seats.get_mut(&touch.seat().id()) {
+@@ -97,6 +98,7 @@ impl TouchHandler for WinitState {
+                 location: touch_point.location.to_physical(scale_factor),
+                 force: None,
+                 id: id as u64,
++                time: Some(time),
+             }),
+             window_id,
+         );
+@@ -107,7 +109,7 @@ impl TouchHandler for WinitState {
+         _: &Connection,
+         _: &QueueHandle<Self>,
+         touch: &WlTouch,
+-        _: u32,
++        time: u32,
+         id: i32,
+         position: (f64, f64),
+     ) {
+@@ -142,6 +144,7 @@ impl TouchHandler for WinitState {
+                 location: touch_point.location.to_physical(scale_factor),
+                 force: None,
+                 id: id as u64,
++                time: Some(time),
+             }),
+             window_id,
+         );
+@@ -174,6 +177,7 @@ impl TouchHandler for WinitState {
+                     location,
+                     force: None,
+                     id: id as u64,
++                    time: None,
+                 }),
+                 window_id,
+             );
+diff --git a/crates/winit/src/platform_impl/linux/x11/event_processor.rs b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+index 3e0caf00ce..7815fa9921 100644
+--- a/crates/winit/src/platform_impl/linux/x11/event_processor.rs
++++ b/crates/winit/src/platform_impl/linux/x11/event_processor.rs
+@@ -1137,16 +1137,17 @@ impl EventProcessor {
+             return;
+         }
+ 
++        let time = Some(event.time as u32);
+         let event = match event.detail as u32 {
+             xlib::Button1 => {
+-                WindowEvent::MouseInput { device_id, state, button: MouseButton::Left }
++                WindowEvent::MouseInput { device_id, state, button: MouseButton::Left, time }
+             },
+             xlib::Button2 => {
+-                WindowEvent::MouseInput { device_id, state, button: MouseButton::Middle }
++                WindowEvent::MouseInput { device_id, state, button: MouseButton::Middle, time }
+             },
+ 
+             xlib::Button3 => {
+-                WindowEvent::MouseInput { device_id, state, button: MouseButton::Right }
++                WindowEvent::MouseInput { device_id, state, button: MouseButton::Right, time }
+             },
+ 
+             // Suppress emulated scroll wheel clicks, since we handle the real motion events for
+@@ -1168,10 +1169,10 @@ impl EventProcessor {
+                 },
+                 ElementState::Released => return,
+             },
+-            8 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Back },
++            8 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Back, time },
+ 
+-            9 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Forward },
+-            x => WindowEvent::MouseInput { device_id, state, button: MouseButton::Other(x as u16) },
++            9 => WindowEvent::MouseInput { device_id, state, button: MouseButton::Forward, time },
++            x => WindowEvent::MouseInput { device_id, state, button: MouseButton::Other(x as u16), time },
+         };
+ 
+         let event = Event::WindowEvent { window_id, event };
+@@ -1475,6 +1476,7 @@ impl EventProcessor {
+                     location,
+                     force: None, // TODO
+                     id,
++                    time: Some(xev.time as u32),
+                 }),
+             };
+             callback(&self.target, event)
+diff --git a/crates/winit/src/platform_impl/macos/view.rs b/crates/winit/src/platform_impl/macos/view.rs
+index 99a7724ce5..9c76cd40ea 100644
+--- a/crates/winit/src/platform_impl/macos/view.rs
++++ b/crates/winit/src/platform_impl/macos/view.rs
+@@ -1316,6 +1316,8 @@ impl WinitView {
+             device_id: DEVICE_ID,
+             state: button_state,
+             button,
++            // Seconds since the system started.
++            time: Some((unsafe { event.timestamp() } * 1000.) as u64 as u32),
+         });
+     }
+ 
+diff --git a/crates/winit/src/platform_impl/orbital/event_loop.rs b/crates/winit/src/platform_impl/orbital/event_loop.rs
+index bb9df548ce..688fc7a751 100644
+--- a/crates/winit/src/platform_impl/orbital/event_loop.rs
++++ b/crates/winit/src/platform_impl/orbital/event_loop.rs
+@@ -429,6 +429,7 @@ impl<T: 'static> EventLoop<T> {
+                     event_handler(event::Event::WindowEvent {
+                         window_id: RootWindowId(window_id),
+                         event: event::WindowEvent::MouseInput {
++                            time: None,
+                             device_id: event::DeviceId(DeviceId),
+                             state,
+                             button,
+diff --git a/crates/winit/src/platform_impl/web/event_loop/window_target.rs b/crates/winit/src/platform_impl/web/event_loop/window_target.rs
+index eec114039e..99c1703849 100644
+--- a/crates/winit/src/platform_impl/web/event_loop/window_target.rs
++++ b/crates/winit/src/platform_impl/web/event_loop/window_target.rs
+@@ -302,6 +302,7 @@ impl ActiveEventLoop {
+                         |(location, force)| Event::WindowEvent {
+                             window_id: RootWindowId(id),
+                             event: WindowEvent::Touch(Touch {
++                                time: None,
+                                 id: device_id as u64,
+                                 device_id: RootDeviceId(DeviceId(device_id)),
+                                 phase: TouchPhase::Moved,
+@@ -349,7 +350,7 @@ impl ActiveEventLoop {
+                         },
+                         Event::WindowEvent {
+                             window_id: RootWindowId(id),
+-                            event: WindowEvent::MouseInput { device_id, state, button },
++                            event: WindowEvent::MouseInput { device_id, state, button, time: None },
+                         },
+                     ]));
+                 }
+@@ -383,6 +384,7 @@ impl ActiveEventLoop {
+                         Event::WindowEvent {
+                             window_id: RootWindowId(id),
+                             event: WindowEvent::MouseInput {
++                                time: None,
+                                 device_id,
+                                 state: ElementState::Pressed,
+                                 button,
+@@ -408,6 +410,7 @@ impl ActiveEventLoop {
+                         Event::WindowEvent {
+                             window_id: RootWindowId(id),
+                             event: WindowEvent::Touch(Touch {
++                                time: None,
+                                 id: device_id as u64,
+                                 device_id: RootDeviceId(DeviceId(device_id)),
+                                 phase: TouchPhase::Started,
+@@ -449,6 +452,7 @@ impl ActiveEventLoop {
+                         Event::WindowEvent {
+                             window_id: RootWindowId(id),
+                             event: WindowEvent::MouseInput {
++                                time: None,
+                                 device_id,
+                                 state: ElementState::Released,
+                                 button,
+@@ -476,6 +480,7 @@ impl ActiveEventLoop {
+                         Event::WindowEvent {
+                             window_id: RootWindowId(id),
+                             event: WindowEvent::Touch(Touch {
++                                time: None,
+                                 id: device_id as u64,
+                                 device_id: RootDeviceId(DeviceId(device_id)),
+                                 phase: TouchPhase::Ended,
+@@ -518,6 +523,7 @@ impl ActiveEventLoop {
+             runner.send_event(Event::WindowEvent {
+                 window_id: RootWindowId(id),
+                 event: WindowEvent::Touch(Touch {
++                    time: None,
+                     id: device_id as u64,
+                     device_id: RootDeviceId(DeviceId(device_id)),
+                     phase: TouchPhase::Cancelled,
+diff --git a/crates/winit/src/platform_impl/windows/event_loop.rs b/crates/winit/src/platform_impl/windows/event_loop.rs
+index c20c285f58..373b9b3bb4 100644
+--- a/crates/winit/src/platform_impl/windows/event_loop.rs
++++ b/crates/winit/src/platform_impl/windows/event_loop.rs
+@@ -44,7 +44,7 @@ use windows_sys::Win32::UI::Input::Touch::{
+ use windows_sys::Win32::UI::Input::{RAWINPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE};
+ use windows_sys::Win32::UI::WindowsAndMessaging::{
+     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
+-    GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
++    GetMenu, GetMessageTime, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
+     RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
+     CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_STYLE, GWL_USERDATA, HTCAPTION, HTCLIENT,
+     MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, PT_PEN,
+@@ -998,6 +998,11 @@ fn normalize_pointer_pressure(pressure: u32) -> Option<Force> {
+     }
+ }
+ 
++/// When the message that is being handled was posted, for input when it was made.
++fn message_time() -> Option<u32> {
++    Some(unsafe { GetMessageTime() } as u32)
++}
++
+ /// Emit a `ModifiersChanged` event whenever modifiers have changed.
+ /// Returns the current modifier state
+ fn update_modifiers(window: HWND, userdata: &WindowData) {
+@@ -1791,7 +1796,12 @@ unsafe fn public_window_callback_inner(
+ 
+             userdata.send_event(Event::WindowEvent {
+                 window_id: RootWindowId(WindowId(window)),
+-                event: MouseInput { device_id: DEVICE_ID, state: Pressed, button: Left },
++                event: MouseInput {
++                    device_id: DEVICE_ID,
++                    state: Pressed,
++                    button: Left,
++                    time: message_time(),
++                },
+             });
+             result = ProcResult::Value(0);
+         },
+@@ -1807,7 +1817,12 @@ unsafe fn public_window_callback_inner(
+ 
+             userdata.send_event(Event::WindowEvent {
+                 window_id: RootWindowId(WindowId(window)),
+-                event: MouseInput { device_id: DEVICE_ID, state: Released, button: Left },
++                event: MouseInput {
++                    device_id: DEVICE_ID,
++                    state: Released,
++                    button: Left,
++                    time: message_time(),
++                },
+             });
+             result = ProcResult::Value(0);
+         },
+@@ -1823,7 +1838,12 @@ unsafe fn public_window_callback_inner(
+ 
+             userdata.send_event(Event::WindowEvent {
+                 window_id: RootWindowId(WindowId(window)),
+-                event: MouseInput { device_id: DEVICE_ID, state: Pressed, button: Right },
++                event: MouseInput {
++                    device_id: DEVICE_ID,
++                    state: Pressed,
++                    button: Right,
++                    time: message_time(),
++                },
+             });
+             result = ProcResult::Value(0);
+         },
+@@ -1839,7 +1859,12 @@ unsafe fn public_window_callback_inner(
+ 
+             userdata.send_event(Event::WindowEvent {
+                 window_id: RootWindowId(WindowId(window)),
+-                event: MouseInput { device_id: DEVICE_ID, state: Released, button: Right },
++                event: MouseInput {
++                    device_id: DEVICE_ID,
++                    state: Released,
++                    button: Right,
++                    time: message_time(),
++                },
+             });
+             result = ProcResult::Value(0);
+         },
+@@ -1855,7 +1880,12 @@ unsafe fn public_window_callback_inner(
+ 
+             userdata.send_event(Event::WindowEvent {
+                 window_id: RootWindowId(WindowId(window)),
+-                event: MouseInput { device_id: DEVICE_ID, state: Pressed, button: Middle },
++                event: MouseInput {
++                    device_id: DEVICE_ID,
++                    state: Pressed,
++                    button: Middle,
++                    time: message_time(),
++                },
+             });
+             result = ProcResult::Value(0);
+         },
+@@ -1871,7 +1901,12 @@ unsafe fn public_window_callback_inner(
+ 
+             userdata.send_event(Event::WindowEvent {
+                 window_id: RootWindowId(WindowId(window)),
+-                event: MouseInput { device_id: DEVICE_ID, state: Released, button: Middle },
++                event: MouseInput {
++                    device_id: DEVICE_ID,
++                    state: Released,
++                    button: Middle,
++                    time: message_time(),
++                },
+             });
+             result = ProcResult::Value(0);
+         },
+@@ -1896,6 +1931,7 @@ unsafe fn public_window_callback_inner(
+                         2 => Forward,
+                         _ => Other(xbutton),
+                     },
++                    time: message_time(),
+                 },
+             });
+             result = ProcResult::Value(0);
+@@ -1921,6 +1957,7 @@ unsafe fn public_window_callback_inner(
+                         2 => Forward,
+                         _ => Other(xbutton),
+                     },
++                    time: message_time(),
+                 },
+             });
+             result = ProcResult::Value(0);
+@@ -1976,6 +2013,7 @@ unsafe fn public_window_callback_inner(
+                             force: None, // WM_TOUCH doesn't support pressure information
+                             id: input.dwID as u64,
+                             device_id: DEVICE_ID,
++                            time: message_time(),
+                         }),
+                     });
+                 }
+@@ -2122,6 +2160,7 @@ unsafe fn public_window_callback_inner(
+                             force,
+                             id: pointer_info.pointerId as u64,
+                             device_id: DEVICE_ID,
++                            time: message_time(),
+                         }),
+                     });
+                 }

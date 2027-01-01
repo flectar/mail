@@ -48,10 +48,11 @@ pub enum Status {
 pub enum Preview {
     /// What the host writes out in its own language.
     Described(Description),
-    /// A file's bytes, its declared media type and its name. The host decides
-    /// from the type and name, never from the bytes alone, how to show it.
-    Data {
-        data: Vec<u8>,
+    /// Where a file is on this computer, its declared media type and its name.
+    /// The host decides from the type and name, never from the content alone,
+    /// how to show it, and reads no more of it than it can show.
+    File {
+        path: PathBuf,
         media: String,
         name: String,
     },
@@ -1589,19 +1590,16 @@ async fn perform(
                 }
                 return Ok(Output::Status(Status::Downloaded));
             }
-            let data = match &entry {
-                Entry::Attachment(a) => {
-                    let path = core
-                        .attachment_file_content(a)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    read_bounded(Path::new(&path), 16 * 1024 * 1024).await?
-                }
+            let path = match &entry {
+                Entry::Attachment(a) => core
+                    .attachment_file_content(a)
+                    .await
+                    .map_err(|e| e.to_string())?,
                 Entry::Remote(n) => {
                     if n.size.is_some_and(|n| n > 16 * 1024 * 1024) {
                         return Ok(Output::Preview(Preview::Described(Description::TooLarge)));
                     }
-                    let path = super::cache::content(
+                    super::cache::content(
                         core,
                         dir.account_id().ok_or("Select an account.")?,
                         dir.cached_space.ok_or("Refresh storage.")?,
@@ -1610,15 +1608,14 @@ async fn perform(
                         dir.offline,
                     )
                     .await
-                    .map_err(|e| e.to_string())?;
-                    read_bounded(&path, 16 * 1024 * 1024).await?
+                    .map_err(|e| e.to_string())?
                 }
             };
             let (media, name) = match entry {
                 Entry::Attachment(a) => (a.media_type, a.filename),
                 Entry::Remote(n) => (n.media_type.unwrap_or_default(), n.name),
             };
-            return Ok(Output::Preview(Preview::Data { data, media, name }));
+            return Ok(Output::Preview(Preview::File { path, media, name }));
         }
         "folder" => {
             if !dir.can_create {
@@ -1928,21 +1925,6 @@ async fn perform(
         return Ok(Output::Status(Status::Quiet));
     }
     Ok(Output::Status(status.unwrap_or_else(|| dir.counted())))
-}
-async fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt;
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut data = Vec::new();
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut data)
-        .await
-        .map_err(|e| e.to_string())?;
-    if data.len() > limit {
-        return Err("File exceeds the transfer limit.".into());
-    }
-    Ok(data)
 }
 fn safe_name(name: &str) -> String {
     if files::validate_name(name).is_ok() {

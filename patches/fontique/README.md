@@ -1,7 +1,7 @@
 # Fontique patches
 
 `crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus four patches. Slint 1.19,
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus seven patches. Slint 1.19,
 Parley 0.12 and Flectar Mail share this crate. We keep `Cargo.toml.orig`
 for provenance and use the application lockfiles in place of the standalone
 lockfile.
@@ -77,6 +77,68 @@ laid out is caught, so the shared fonts stay usable after one.
 Fontique 0.14 has nothing like it. Keep the
 `message_text_shares_only_the_system_fonts_of_the_ui` test.
 
+## The fonts of a Mac by name first
+
+Fontique opened every font file of a Mac to learn which families there are,
+85 ms at each start, which the first window waited for.
+
+`0005-apple-fonts-by-the-names-coretext-has.patch` takes the names from
+CoreText and opens a family's files once the family is asked for, as fontique
+does on Windows. Four things stay as they were.
+
+- A font counts under every name in its file, also those in other languages.
+  CoreText has one name for each family, so a thread reads all files after the
+  list is handed over, and only whoever asks for a name CoreText doesn't have
+  waits for it.
+- A family that can't be drawn, such as PingFang, isn't found. Its files tell
+  once it is asked for.
+- Fonts CoreText hides, such as the system's own, are read from the
+  Library/Fonts directories, now only the files that aren't on its list.
+- The fallback for a script comes from CoreText. It never waits for the other
+  files.
+
+The test in `src/backend/coretext.rs` compares every name, family and fallback
+with a scan of all files. It needs a Mac. The crate's own tests use two fonts
+of Parley's repository that the published archive leaves out. Remove them
+afterwards.
+
+```sh
+for font in Roboto-Regular RobotoFlex-VariableFont; do
+  curl --fail --create-dirs --output crates/parley_dev/assets/fonts/roboto_fonts/$font.ttf \
+    https://raw.githubusercontent.com/linebender/parley/6e1143dda817360dd3a2a64f9133c6e5dfabd881/parley_dev/assets/fonts/roboto_fonts/$font.ttf
+done
+cargo test --manifest-path crates/fontique/Cargo.toml --lib
+```
+
+Fontique 0.14 still opens every file.
+
+## Generic families when they are asked for
+
+On Linux, fontique had Fontconfig sort all fonts for each of the eight generic
+families as it looked the system fonts up, 1.4 ms for each with 358 fonts. The
+first window waited for that, and asks for three of them.
+
+`0006-find-generic-families-when-asked.patch` sorts the fonts for a generic
+family when it is first asked for, once for all collections that share the
+system's fonts. The code that does it is the same. A family set in the
+collection itself comes first, as before, and the system is only asked once
+that list is used up. `prepare_message_fonts` in `src/renderer.rs` asks for the
+two that messages use soon after the first picture, on a thread.
+
+Fontique 0.14 still sorts for all of them at once.
+
+## Reading a system font from the disk
+
+To describe a font, fontique maps its file and looks at a few tables. Linux
+reads what lies around each of them too, 128 KB on most file systems and 4 MB on
+Btrfs. A start looks at the emoji font that way, which has 10 MB.
+
+`0007-read-only-the-tables-of-a-font.patch` tells the system that such a mapping
+isn't read in order, so it only reads the pages with the tables. A font that is
+shown is mapped anew, as before.
+
+Fontique 0.14 maps the file in the same way.
+
 ## Verification and removal
 
 ```sh
@@ -89,9 +151,10 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally.
 
-When the upstream version we use has all three fixes and lets collections share
-the system fonts, remove the vendored crate, this directory, the three manifest
-patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
-entries, the verifier, its CI step, and the fontique section of
-`THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+When the upstream version we use has all three fixes, lets collections share
+the system fonts, takes a Mac's fonts by name, finds generic families when
+asked and reads no more of a font than it looks at, remove the vendored crate,
+this directory, the three manifest patches, the root workspace exclusion, the
+`.gitignore` and `.gitattributes` entries, the verifier, its CI step, and the
+fontique section of `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles
+and `packaging/flatpak/cargo-sources.json`.

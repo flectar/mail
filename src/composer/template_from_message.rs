@@ -41,7 +41,7 @@ impl Composers {
         let host = host.clone();
         let task = self
             .runtime
-            .spawn(async move { core.template_from_message(target).await });
+            .spawn_task(async move { core.template_from_message(target).await });
         let abort = task.abort_handle();
         if slint::spawn_local(async move {
             let made = task.await.unwrap_or_else(|error| Err(error.to_string()));

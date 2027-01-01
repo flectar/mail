@@ -301,6 +301,33 @@ fn work_area(hwnd: windows::Win32::Foundation::HWND) -> Option<windows::Win32::F
         .then_some(monitor.rcWork)
 }
 
+/// The size of the client area a window gets when it is maximized: the work area of its monitor,
+/// less the caption unless the window draws one itself. Its other borders are outside then. winit
+/// counts a window that draws its own title bar as decorated, so this looks at the borders.
+#[cfg(target_os = "windows")]
+fn maximized_size(hwnd: windows::Win32::Foundation::HWND) -> Option<winit::dpi::PhysicalSize<u32>> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+
+    let work = work_area(hwnd)?;
+    let (mut window, mut client, mut origin) = (RECT::default(), RECT::default(), POINT::default());
+    // SAFETY: `hwnd` is a live window handle, and the rest are local variables.
+    unsafe {
+        GetWindowRect(hwnd, &mut window).ok()?;
+        GetClientRect(hwnd, &mut client).ok()?;
+        ClientToScreen(hwnd, &mut origin).ok().ok()?;
+    }
+    let above = origin.y - window.top;
+    let below = window.bottom - origin.y - client.bottom;
+    let caption = (above - below).max(0);
+    let size = winit::dpi::PhysicalSize::new(
+        u32::try_from(work.right - work.left).ok()?,
+        u32::try_from(work.bottom - work.top - caption).ok()?,
+    );
+    Some(size)
+}
+
 /// A window's placement: its state, and the rectangle it has when restored, which stays the
 /// one the user gave it while the window is minimized or maximized.
 #[cfg(target_os = "windows")]
@@ -465,6 +492,27 @@ fn icon_to_winit(
     let pixels =
         corelib::graphics::image_to_rgba8_with_target_size(&icon, size.cast().to_untyped())?;
     winit::window::Icon::from_rgba(pixels.as_bytes().to_vec(), pixels.width(), pixels.height()).ok()
+}
+
+/// Draws the icon on a thread of its own and gives it to the window there, which takes a request
+/// to the X server. The window manager still puts its frame around the window then. Returns false
+/// for an icon that isn't an SVG in the program.
+#[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+fn draw_icon_beside(
+    window: &Arc<winit::window::Window>,
+    icon: &corelib::graphics::Image,
+    size: euclid::Size2D<Coord, PhysicalPx>,
+) -> bool {
+    let Some(data) = corelib::graphics::embedded_svg_data(icon) else { return false };
+    let window = window.clone();
+    std::thread::Builder::new()
+        .name("window-icon".into())
+        .spawn(move || {
+            let format = b"svg".as_slice();
+            let icon = corelib::graphics::load_image_from_embedded_data(data.into(), format.into());
+            window.set_window_icon(icon_to_winit(icon, size));
+        })
+        .is_ok()
 }
 
 /// The size an SVG window icon is drawn at. X11 window switchers show the icon at up to 256
@@ -712,6 +760,14 @@ pub struct WinitWindowAdapter {
     /// frame when it is shown.
     #[cfg(target_os = "windows")]
     size_before_show: Cell<Option<winit::dpi::Size>>,
+    /// Whether the window opens maximized. winit would show one that is made so at once, without
+    /// a picture and before it has the place it is restored to. On Wayland it would be restored
+    /// to a corner or partly off the screen, as its size isn't known when it gets its place.
+    #[cfg(any(
+        target_os = "windows",
+        all(unix, not(target_vendor = "apple"), feature = "wayland")
+    ))]
+    opens_maximized: Cell<bool>,
 
     /// Indicate whether we've ever received a resize event from winit after showing the window.
     pending_resize_event_after_show: Cell<bool>,
@@ -721,12 +777,20 @@ pub struct WinitWindowAdapter {
 
     has_presentable_frame: Cell<bool>,
 
+    /// The X server fills the window with its background color, until its first frame is there.
+    #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+    has_ground: Cell<bool>,
+
     #[cfg(target_arch = "wasm32")]
     virtual_keyboard_helper: RefCell<Option<super::wasm_input_helper::WasmInputHelper>>,
 
     /// Set while a shown window waits for its first frame, see [`crate::macos::RevealOnFirstFrame`].
     #[cfg(target_os = "macos")]
     reveal_on_first_frame: RefCell<Option<crate::macos::RevealOnFirstFrame>>,
+
+    /// Runs once after the window was hidden, to free its picture.
+    #[cfg(target_os = "macos")]
+    after_hiding: corelib::timers::Timer,
 
     #[cfg(any(enable_accesskit, muda))]
     event_loop_proxy: EventLoopProxy<SlintEvent>,
@@ -809,14 +873,23 @@ impl WinitWindowAdapter {
             has_explicit_size: Default::default(),
             #[cfg(target_os = "windows")]
             size_before_show: Default::default(),
+            #[cfg(any(
+                target_os = "windows",
+                all(unix, not(target_vendor = "apple"), feature = "wayland")
+            ))]
+            opens_maximized: Default::default(),
             pending_resize_event_after_show: Default::default(),
             place_before_hiding: Default::default(),
             has_presentable_frame: Default::default(),
+            #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+            has_ground: Default::default(),
             renderer,
             #[cfg(target_arch = "wasm32")]
             virtual_keyboard_helper: Default::default(),
             #[cfg(target_os = "macos")]
             reveal_on_first_frame: Default::default(),
+            #[cfg(target_os = "macos")]
+            after_hiding: Default::default(),
             #[cfg(any(enable_accesskit, muda))]
             event_loop_proxy: proxy,
             window_event_filter: Cell::new(None),
@@ -967,9 +1040,20 @@ impl WinitWindowAdapter {
             }
         }
 
+        // On X11 the icon can still come once there is a window.
+        #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+        let icon_beside = (!self.shared_backend_data.is_wayland)
+            .then(|| WindowInner::from_pub(self.window()).window_item())
+            .flatten()
+            .map(|window_item| window_item.as_pin_ref().icon())
+            .filter(|icon| corelib::graphics::embedded_svg_data(icon).is_some());
+        #[cfg(not(all(unix, not(target_vendor = "apple"), feature = "x11")))]
+        let icon_beside = None::<Image>;
+
         // A window shown before the event loop runs has its icon in the attributes already, from
         // update_window_properties(). Drawing an SVG icon takes milliseconds.
-        if self.shows_window_icon()
+        if icon_beside.is_none()
+            && self.shows_window_icon()
             && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
             && let icon_image = window_item.as_pin_ref().icon()
             && (window_attributes.window_icon.is_none()
@@ -996,6 +1080,16 @@ impl WinitWindowAdapter {
         //  a) need to compute the correct size based on the scale factor before it's shown on the screen (handled by set_visible)
         //  b) need to create the accesskit adapter before it's shown on the screen, as required by accesskit.
         let show_after_creation = std::mem::replace(&mut window_attributes.visible, false);
+        #[cfg(any(
+            target_os = "windows",
+            all(unix, not(target_vendor = "apple"), feature = "wayland")
+        ))]
+        if cfg!(target_os = "windows") || self.shared_backend_data.is_wayland {
+            self.opens_maximized.set(
+                window_attributes.fullscreen.is_none()
+                    && std::mem::take(&mut window_attributes.maximized),
+            );
+        }
         let resizable = window_attributes.resizable;
 
         let overriding_scale_factor = overriding_scale_factor();
@@ -1033,6 +1127,15 @@ impl WinitWindowAdapter {
         let winit_window =
             self.renderer.resume(active_event_loop, window_attributes, self.self_weak.clone())?;
         self.has_presentable_frame.set(false);
+
+        #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+        if let Some(icon) = icon_beside {
+            let size = window_icon_size(self.window().scale_factor());
+            if !draw_icon_beside(&winit_window, &icon, size) {
+                winit_window.set_window_icon(icon_to_winit(icon.clone(), size));
+            }
+            *self.window_icon.borrow_mut() = icon;
+        }
 
         // The renderer took the transparency of its frames from the window's attributes.
         #[cfg(target_os = "macos")]
@@ -1222,6 +1325,9 @@ impl WinitWindowAdapter {
         // and the redraw that requests borrows `winit_window_or_none`.
         self.renderer().suspend()?;
 
+        #[cfg(accesskit_unix)]
+        self.leave_accesskit();
+
         let mut attributes = Self::window_attributes().unwrap_or_default();
         attributes.inner_size = Some(physical_size_to_winit(self.size.get()).into());
         attributes.position = last_window_rc.outer_position().ok().map(|pos| pos.into());
@@ -1313,6 +1419,21 @@ impl WinitWindowAdapter {
         }
         if matches!(outcome?, DrawOutcome::Success) {
             self.has_presentable_frame.set(true);
+            // A window that grows would show it for a moment.
+            #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+            if self.has_ground.take()
+                && let Some(window) = self.winit_window()
+            {
+                use winit::platform::x11::WindowExtX11;
+                window.set_background(None);
+            }
+            // With its first picture the compositor has given the window its place.
+            #[cfg(all(unix, not(target_vendor = "apple"), feature = "wayland"))]
+            if self.opens_maximized.take()
+                && let Some(window) = self.winit_window()
+            {
+                window.set_maximized(true);
+            }
         } else {
             // Frame was skipped (e.g. surface occluded). pending_redraw was already
             // cleared above, so re-arm it so we try again.
@@ -1675,6 +1796,19 @@ impl WinitWindowAdapter {
             },
         )
         .ok()
+    }
+
+    #[cfg(accesskit_unix)]
+    fn leave_accesskit(&self) {
+        let Some(winit_window) = self.winit_window() else { return };
+        let title = WindowInner::from_pub(self.window())
+            .window_item()
+            .map(|window_item| window_item.as_pin_ref().title());
+        if let Some(adapter) = self.accesskit_adapter()
+            && let Ok(mut adapter) = adapter.try_borrow_mut()
+        {
+            adapter.leave(&winit_window, title);
+        }
     }
 
     #[cfg(enable_accesskit)]
@@ -2081,7 +2215,7 @@ impl WinitWindowAdapter {
                 });
                 runtime_window.set_scroll_time(None);
             }
-            WinitWindowEvent::MouseInput { state, button, .. } => {
+            WinitWindowEvent::MouseInput { state, button, time, .. } => {
                 let button = match button {
                     #[cfg(target_os = "macos")]
                     winit::event::MouseButton::Left => {
@@ -2122,7 +2256,9 @@ impl WinitWindowAdapter {
                         }
                     }
                 };
+                runtime_window.set_press_time(*time);
                 self.dispatch_internal_event(ev);
+                runtime_window.set_press_time(None);
             }
             WinitWindowEvent::Touch(touch) => {
                 let location = touch.location.to_logical(runtime_window.scale_factor() as f64);
@@ -2136,6 +2272,7 @@ impl WinitWindowAdapter {
                     }
                 };
                 if let Some(finger_id) = finger_id {
+                    runtime_window.set_press_time(touch.time);
                     self.dispatch_internal_event(corelib::platform::InternalEvent::Touch {
                         id: finger_id,
                         position,
@@ -2143,6 +2280,7 @@ impl WinitWindowAdapter {
                         event_time: None,
                         history: Default::default(),
                     });
+                    runtime_window.set_press_time(None);
                 }
             }
             WinitWindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer } => {
@@ -2314,7 +2452,9 @@ impl WinitWindowAdapter {
                     .and_then(|place| place.placement)
                     .filter(|(placement, _)| restore_window_placement(&winit_window, *placement))
                     .map(|(_, work)| work);
-                let only_if_lost = recreating_window
+                // One that was made hidden and shows for the first time still has the frame winit
+                // gave it.
+                let only_if_lost = (recreating_window && size_before_show.is_none())
                     || kept_work_area.is_some_and(|work| {
                         win32_window(&winit_window).and_then(work_area) == Some(work)
                     });
@@ -2325,11 +2465,48 @@ impl WinitWindowAdapter {
                 );
             }
 
+            // The first frame is drawn at the size the window gets when it is maximized. It stays
+            // hidden with the place it is restored to until then.
+            #[cfg(target_os = "windows")]
+            let opens_maximized =
+                self.opens_maximized.take() && winit_window.is_minimized() != Some(true);
+            #[cfg(target_os = "windows")]
+            if opens_maximized
+                && let Some(size) = win32_window(&winit_window).and_then(maximized_size)
+            {
+                self.resize_event(size)?;
+            }
+
             // Pre-render the first frame before mapping the window to avoid a flash of
             // uninitialized VRAM on X11 (no background_pixmap). Skipped on Wayland, where
             // rendering before the initial configure makes the compositor mis-size the window.
             if !self.has_presentable_frame.get() && !self.shared_backend_data.is_wayland {
+                // An X11 window manager takes as long to put its frame around the window as half
+                // a picture takes to draw, so it is asked first. As it may also give the window
+                // another size, the picture waits for the `Expose` that says the window is there,
+                // which comes after the size. Until then the window has its background color.
+                #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+                let is_mapped = matches!(visibility, WindowVisibility::ShownFirstTime)
+                    && self.renderer().draw_unseen();
+                #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+                if is_mapped {
+                    // This asks the X server, which wouldn't answer before the window manager is
+                    // done.
+                    use winit::platform::x11::WindowExtX11;
+                    // The window manager makes a maximized window larger as it shows it. Should
+                    // that be another size than this one, the window is drawn again.
+                    let maximized_size =
+                        winit_window.maximized_size().filter(|_| !winit_window.is_decorated());
+                    if self.pending_resize_event_after_show.take() || maximized_size.is_some() {
+                        let size = maximized_size.unwrap_or_else(|| winit_window.surface_size());
+                        self.resize_event(size)?;
+                    }
+                    winit_window.set_background(self.ground());
+                    winit_window.set_visible(true);
+                }
                 let _ = self.draw();
+                #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+                self.has_ground.set(is_mapped);
                 #[cfg(target_os = "macos")]
                 if !self.has_presentable_frame.get() {
                     *self.reveal_on_first_frame.borrow_mut() =
@@ -2337,16 +2514,23 @@ impl WinitWindowAdapter {
                 }
             }
 
+            #[cfg(target_os = "windows")]
+            if opens_maximized {
+                use winit::platform::windows::WindowExtWindows;
+                winit_window.show_maximized();
+            }
             winit_window.set_visible(true);
 
             // X11 and Windows discard what is drawn into a window that isn't mapped,
             // which the buffer age a software surface reports doesn't account for.
-            self.renderer().as_core_renderer().mark_dirty_region(
-                LogicalRect::from_size(logical_size_from_api(
-                    self.size.get().to_logical(scale_factor as f32),
-                ))
-                .into(),
-            );
+            if !self.renderer().present_again() {
+                self.renderer().as_core_renderer().mark_dirty_region(
+                    LogicalRect::from_size(logical_size_from_api(
+                        self.size.get().to_logical(scale_factor as f32),
+                    ))
+                    .into(),
+                );
+            }
 
             // Refresh the SlintContext color-scheme now that the window is mapped: on some platforms
             // `winit_window.theme()` only reports a real value once the window is shown.
@@ -2405,10 +2589,38 @@ impl WinitWindowAdapter {
             {
                 self.reveal_on_first_frame.take();
                 self.has_presentable_frame.set(false);
+                // The window server may show a layer without its picture before it takes the window
+                // off the screen, so the picture stays a little longer than the window.
+                let adapter = self.self_weak.clone();
+                self.after_hiding.start(
+                    corelib::timers::TimerMode::SingleShot,
+                    core::time::Duration::from_secs(1),
+                    move || {
+                        if let Some(adapter) = adapter.upgrade()
+                            && adapter.shown.get() == WindowVisibility::Hidden
+                        {
+                            adapter.renderer.hidden();
+                        }
+                    },
+                );
             }
 
             Ok(())
         }
+    }
+
+    /// The window's background color as X11 takes it.
+    #[cfg(all(unix, not(target_vendor = "apple"), feature = "x11"))]
+    fn ground(&self) -> Option<u32> {
+        let window_item = WindowInner::from_pub(self.window()).window_item()?;
+        let color = window_item.as_pin_ref().background().color().to_argb_u8();
+        let blend = |value: u8| (value as u32 * color.alpha as u32 + 127) / 255;
+        Some(
+            (color.alpha as u32) << 24
+                | blend(color.red) << 16
+                | blend(color.green) << 8
+                | blend(color.blue),
+        )
     }
 
     pub(crate) fn visibility(&self) -> WindowVisibility {
@@ -2566,8 +2778,14 @@ impl WindowAdapter for WinitWindowAdapter {
             let icon_image = window_item.icon();
             if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
                 *self.window_icon.borrow_mut() = icon_image.clone();
-                winit_window_or_none
-                    .set_window_icon(icon_to_winit(icon_image, window_icon_size(sf)));
+                // ensure_window() sees to it for a window that isn't there yet.
+                let icon_beside = cfg!(all(unix, not(target_vendor = "apple"), feature = "x11"))
+                    && winit_window_or_none.as_window().is_none()
+                    && corelib::graphics::embedded_svg_data(&icon_image).is_some();
+                if !icon_beside {
+                    winit_window_or_none
+                        .set_window_icon(icon_to_winit(icon_image, window_icon_size(sf)));
+                }
             }
         }
         winit_window_or_none.set_title(&properties.title());
@@ -2933,6 +3151,14 @@ impl WindowAdapterInternal for WinitWindowAdapter {
     }
 
     #[cfg(enable_accesskit)]
+    fn has_text_reader(&self) -> bool {
+        // It is borrowed while it builds the tree for someone.
+        self.accesskit_adapter().is_some_and(|adapter| {
+            adapter.try_borrow().map_or(true, |adapter| adapter.has_text_reader())
+        })
+    }
+
+    #[cfg(enable_accesskit)]
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {
         let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };
         if let Ok(mut a) = accesskit_adapter_cell.try_borrow_mut() {
@@ -3018,6 +3244,9 @@ impl WindowAdapterInternal for WinitWindowAdapter {
 
 impl Drop for WinitWindowAdapter {
     fn drop(&mut self) {
+        #[cfg(accesskit_unix)]
+        self.leave_accesskit();
+
         self.shared_backend_data.unregister_window(
             self.winit_window_or_none.borrow().as_window().map(|winit_window| winit_window.id()),
         );

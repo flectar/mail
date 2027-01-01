@@ -481,6 +481,15 @@ fn background_services(env: &mut JNIEnv, context: &JObject) -> Result<EngineServ
     })
 }
 
+/// The activity comes to the screen.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_flectar_mail_FlectarActivity_nativeStarted(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    flectar_mail::platform::app_was_shown();
+}
+
 /// The activity came to the front.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_flectar_mail_FlectarActivity_nativeResumed(

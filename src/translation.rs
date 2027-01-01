@@ -9,6 +9,7 @@ use super::*;
 use flectar_mail_core::Core;
 use flectar_mail_core::error::CoreError;
 use flectar_mail_core::models::TranslationSettings;
+use flectar_mail_core::tasks::SpawnTask as _;
 use flectar_mail_core::translate::{
     DEEPL, GOOGLE, LIBRETRANSLATE, LanguageChoice, MICROSOFT, MODEL, MessageTranslation,
     ReaderLanguages, TranslationError,
@@ -41,7 +42,7 @@ struct Open {
 
 /// A message shown translated.
 struct Shown {
-    html: String,
+    html: Arc<str>,
     source: Option<String>,
     target: String,
     /// The service left out parts, which are in the original.
@@ -72,7 +73,7 @@ thread_local! {
     /// app's language.
     static TARGETS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The settings as last loaded.
-    static SETTINGS: RefCell<TranslationSettings> = RefCell::new(TranslationSettings::default());
+    static SETTINGS: RefCell<Box<TranslationSettings>> = RefCell::default();
     /// Counts the times the settings were asked for or changed. An answer to
     /// an earlier time comes too late and changes nothing.
     static ASKED: Cell<u64> = const { Cell::new(0) };
@@ -162,7 +163,7 @@ pub(super) fn language_changed(app: &AppWindow, language: &str, chosen: bool) {
 }
 
 /// The translated body of a message shown translated, for the reader.
-pub(super) fn shown_html(message_id: i64) -> Option<String> {
+pub(super) fn shown_html(message_id: i64) -> Option<Arc<str>> {
     SHOWN.with_borrow(|shown| shown.get(&message_id).map(|shown| shown.html.clone()))
 }
 
@@ -276,7 +277,7 @@ fn ask_offer(key: ReaderKey, message_id: i64) {
         let Some(core) = core(&env.state) else { return };
         let app = env.app.clone();
         let languages = reader_languages();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let offer = core.translation_offer(message_id, languages).await;
             let always = core
                 .translation_settings()
@@ -345,7 +346,7 @@ fn translate(message_id: i64, asked: bool) {
         }
         let weak = env.app.clone();
         let languages = reader_languages();
-        let task = env.runtime.spawn(async move {
+        let task = env.runtime.spawn_task(async move {
             let result = core.translate_message(message_id, languages).await;
             let task = tokio::task::id();
             let _ = weak.upgrade_in_event_loop(move |_| ended(message_id, task, result));
@@ -446,7 +447,7 @@ pub(super) fn shown(message_id: i64, result: Result<MessageTranslation, CoreErro
                 shown.insert(
                     message_id,
                     Shown {
-                        html,
+                        html: html.into(),
                         source: translation.source.clone(),
                         target: translation.target.clone(),
                         partial: translation.partial,
@@ -533,7 +534,7 @@ fn choose(reader: &ReaderRef, choice: &str) {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let result = core.set_language_choice(language, choice).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if let Err(error) = result {
@@ -649,7 +650,7 @@ fn languages(tags: &[String]) -> ModelRc<TranslationLanguage> {
 
 /// Settings shows what the core has.
 fn project_settings(app: &AppWindow) {
-    let settings = SETTINGS.with_borrow(Clone::clone);
+    let settings = SETTINGS.with_borrow(|settings| (**settings).clone());
     let ui = app.global::<Translation>();
     let index = services()
         .position(|service| service == settings.service)
@@ -738,7 +739,7 @@ pub(super) fn refresh() {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let Ok(settings) = core.translation_settings().await else {
                 return;
             };
@@ -755,7 +756,7 @@ pub(super) fn refresh() {
                 if ASKED.get() != asked {
                     return;
                 }
-                SETTINGS.set(settings);
+                SETTINGS.set(Box::new(settings));
                 project_settings(&app);
                 app.global::<Translation>().set_key_saved(key_saved);
                 crate::composer::services_changed();
@@ -784,13 +785,13 @@ pub(super) fn refresh() {
 
 /// Saves the settings as `change` leaves them, without showing them again.
 fn save_settings_quietly(change: impl FnOnce(&mut TranslationSettings)) {
-    let mut settings = SETTINGS.with_borrow(Clone::clone);
+    let mut settings = SETTINGS.with_borrow(|settings| (**settings).clone());
     change(&mut settings);
-    SETTINGS.set(settings.clone());
+    SETTINGS.set(Box::new(settings.clone()));
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             if let Err(error) = core.set_translation_settings(settings).await {
                 tracing::warn!(%error, "saving the translation settings failed");
             }
@@ -804,12 +805,12 @@ pub(super) fn core_ready(core: Arc<Core>) {
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let Ok(settings) = core.translation_settings().await else {
                 return;
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
-                SETTINGS.set(settings);
+                SETTINGS.set(Box::new(settings));
                 project_settings(&app);
                 project_targets(&app, Vec::new());
             });
@@ -820,14 +821,14 @@ pub(super) fn core_ready(core: Arc<Core>) {
 /// Saves the settings as `change` leaves them, then shows them.
 fn save_settings(change: impl FnOnce(&mut TranslationSettings)) {
     ask();
-    let mut settings = SETTINGS.with_borrow(Clone::clone);
+    let mut settings = SETTINGS.with_borrow(|settings| (**settings).clone());
     change(&mut settings);
-    SETTINGS.set(settings.clone());
+    SETTINGS.set(Box::new(settings.clone()));
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let result = core.set_translation_settings(settings).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if let Err(error) = result {
@@ -849,16 +850,16 @@ fn save_service(app: &AppWindow, key: String) {
     let ui = app.global::<Translation>();
     let url = ui.get_libretranslate_url().trim().to_owned();
     let region = ui.get_microsoft_region().trim().to_owned();
-    let mut settings = SETTINGS.with_borrow(Clone::clone);
+    let mut settings = SETTINGS.with_borrow(|settings| (**settings).clone());
     settings.libretranslate_url = url;
     settings.microsoft_region = region;
-    SETTINGS.set(settings.clone());
+    SETTINGS.set(Box::new(settings.clone()));
     ui.set_settings_state("saving".into());
     ENV.with_borrow(|env| {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let service = settings.service.clone();
             let mut result = core.set_translation_settings(settings).await;
             if result.is_ok() && !key.trim().is_empty() {
@@ -895,7 +896,7 @@ fn remove_key() {
         let Some(env) = env else { return };
         let Some(core) = core(&env.state) else { return };
         let weak = env.app.clone();
-        env.runtime.spawn(async move {
+        env.runtime.spawn_task(async move {
             let result = core.set_translation_key(service, String::new()).await;
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if let Err(error) = result {

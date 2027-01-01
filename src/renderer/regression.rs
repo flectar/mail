@@ -92,7 +92,7 @@ fn plain_text_reads_and_copies_mixed_paragraphs_in_logical_order() {
         )
         .unwrap();
         message.text = Some(part.content);
-        let mut r = renderer(&crate::plain_text_view::shown_html(&message).unwrap());
+        let mut r = renderer(&crate::plain_text_view::shown_html(&message, None).unwrap());
         let email = r.email.as_ref().unwrap();
         assert_line_edge(&email.document, "body > div:first-child", true);
         assert_line_edge(&email.document, "body > blockquote > div", false);
@@ -816,12 +816,171 @@ fn releasing_paint_buffers_keeps_the_painter_and_its_pixels() {
     r.release_paint_buffers();
     assert!(
         r.backend.borrow().cpu_painter.is_some(),
-        "images and glyphs stay cached"
+        "the prepared glyphs stay"
     );
     r.tiles.clear();
     r.region_dirty = true;
     r.render_cpu_if_needed(520, 900, 1.0).unwrap();
     assert_eq!(pixels(&r), painted);
+}
+
+/// What the painter gives back at rest changes nothing in what it paints next,
+/// glyphs and a picture with the grain of a photo, scaled in and out.
+#[test]
+fn a_photo_and_text_painted_after_a_rest_are_the_same() {
+    use base64::Engine;
+    let mut grain = 1_u32;
+    let photo = image::RgbImage::from_fn(300, 200, |x, y| {
+        grain = grain.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let shade = (x / 3 + y / 4) as u8 + (grain >> 28) as u8;
+        image::Rgb([shade, 200 - shade, shade / 2 + 60])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    photo.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let html = format!(
+        "<body style='margin:0'>{}<img style='display:block;width:410px' src='data:image/png;base64,{}'></body>",
+        "<p style='margin:0;font-size:20px'>Cafe\u{301} hello <a href='https://example.com'>linked world</a></p>".repeat(6),
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut r = GpuEmailRenderer::default();
+    r.configure_resources(runtime.handle().clone(), false)
+        .unwrap();
+    let email = r.prepare_email_html(&html, false).unwrap();
+    r.set_email(email);
+    for _ in 0..200 {
+        if picture_loaded(&r) {
+            break;
+        }
+        runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        r.poll_resources();
+    }
+    assert!(picture_loaded(&r), "the picture should load");
+
+    let pixels = |r: &GpuEmailRenderer| {
+        r.tiles
+            .iter()
+            .map(|(index, tile)| {
+                let rgb = tile.image.to_rgb8().expect("tiles are RGB");
+                (*index, rgb.as_bytes().to_vec())
+            })
+            .collect::<Vec<_>>()
+    };
+    for scale in [1.0, 1.25, 2.0] {
+        r.render_cpu_if_needed(520, 900, scale).unwrap();
+        let painted = pixels(&r);
+        assert!(!painted.is_empty());
+
+        r.release_paint_buffers();
+        assert_eq!(pixels(&r), painted, "a rest leaves the tiles as they are");
+        r.tiles.clear();
+        r.region_dirty = true;
+        r.render_cpu_if_needed(520, 900, scale).unwrap();
+        assert!(pixels(&r) == painted, "at a scale of {scale}");
+    }
+}
+
+/// Whatever comes after a rest, or after a phone's app was off the screen, a
+/// message whose tiles were packed shows the same pictures as one whose tiles
+/// weren't, and paints no tile more.
+#[cfg(desktop)]
+#[test]
+fn packed_tiles_show_the_same_after_a_rest() {
+    type Step = fn(&mut GpuEmailRenderer);
+    const STEPS: [(&str, Step, f32); 7] = [
+        ("the same view", |_| {}, 1.0),
+        (
+            "a scroll",
+            |r| assert!(r.set_visible_region(700.0, 600.0)),
+            1.0,
+        ),
+        ("a selection", |r| assert!(r.select_all()), 1.0),
+        ("find", |r| assert!(r.find("linked", 1).1 > 0), 1.0),
+        ("a zoom", |r| r.set_zoom(1.5), 1.0),
+        ("another scale", |_| {}, 2.0),
+        (
+            "another message",
+            |r| r.set_email(prepare_email_html("<body>Another <b>one</b></body>").unwrap()),
+            2.0,
+        ),
+    ];
+    let html = format!(
+        "<body style='margin:0'>{}</body>",
+        "<p style='font-size:20px'>Cafe\u{301} hello <a href='https://example.com'>linked world</a></p>".repeat(60)
+    );
+    type Pack = fn(&mut GpuEmailRenderer);
+    // Whether tiles rest packed is up to the thread, so each has its own.
+    let pictures = |rest: bool, pack: Pack| {
+        let html = html.clone();
+        std::thread::spawn(move || {
+            if rest {
+                crate::packed_tiles::enable();
+            }
+            let mut r = renderer(&html);
+            r.set_visible_region(0.0, 600.0);
+            r.render_cpu_if_needed(520, 600, 1.0).unwrap();
+            STEPS.map(|(step, take, scale)| {
+                pack(&mut r);
+                take(&mut r);
+                r.render_cpu_if_needed(520, 600, scale).unwrap();
+                let tiles: Vec<_> = r
+                    .retained_tiles()
+                    .iter()
+                    .map(|tile| tile.image.to_rgba8().unwrap().as_bytes().to_vec())
+                    .collect();
+                assert!(!tiles.is_empty(), "{step}");
+                (step, tiles, r.tile_count)
+            })
+        })
+        .join()
+        .unwrap()
+    };
+    let kept = pictures(false, |_| {});
+    let rested = pictures(true, |_| crate::packed_tiles::pack_all());
+    let off_screen = pictures(false, GpuEmailRenderer::pack_tiles);
+    for ((kept, rested), off_screen) in kept.into_iter().zip(rested).zip(off_screen) {
+        assert!(kept == rested, "{} differs after a rest", kept.0);
+        assert!(kept == off_screen, "{} differs after a leave", kept.0);
+    }
+}
+
+/// While a phone's app is off the screen its tiles hold no pixels, and memory
+/// pressure has nothing to show. A photo that doesn't pack stays as it is.
+#[test]
+fn tiles_hold_no_pixels_off_the_screen() {
+    let pixels = |r: &GpuEmailRenderer| -> Vec<_> {
+        r.retained_tiles()
+            .iter()
+            .map(|tile| tile.image.to_rgba8().unwrap().as_bytes().to_vec())
+            .collect()
+    };
+    let mut r = renderer(&long_message());
+    r.set_visible_region(0.0, 900.0);
+    r.render_cpu_if_needed(520, 900, 1.0).unwrap();
+    let shown = pixels(&r);
+    assert!(shown.len() > 1);
+    r.pack_tiles();
+    r.pack_tiles();
+    assert!(r.tiles.values().all(|tile| tile.image.size().width == 0));
+    assert!(!r.release_caches(Instant::now()));
+    let left = r.tiles.len();
+    r.unpack_tiles();
+    assert!(left > 0 && pixels(&r) == shown[..left]);
+
+    let mut state = 0x2545_f491_u32;
+    let mut noise = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(600, 256);
+    for byte in noise.make_mut_bytes() {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        *byte = (state >> 11) as u8;
+    }
+    r.tiles.get_mut(&0).unwrap().image = slint::Image::from_rgba8_premultiplied(noise);
+    r.pack_tiles();
+    assert_eq!(r.tiles[&0].image.size().width, 600);
 }
 
 /// Tiles meet on whole device pixels whatever the display scale and the zoom,
@@ -1069,7 +1228,11 @@ fn a_smaller_view_gives_its_tiles_back() {
 }
 
 #[derive(Default)]
-struct DeferredImages(std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>);
+pub(super) struct DeferredImages(
+    std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>,
+    /// How often an image was decoded again.
+    std::sync::atomic::AtomicUsize,
+);
 impl blitz_traits::net::NetProvider for DeferredImages {
     fn fetch(
         &self,
@@ -1077,6 +1240,12 @@ impl blitz_traits::net::NetProvider for DeferredImages {
         request: blitz_traits::net::Request,
         handler: Box<dyn blitz_traits::net::NetHandler>,
     ) {
+        // One it has already, to decode at the size it shows.
+        if let blitz_traits::net::Body::Bytes(bytes) = request.body {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            handler.bytes(request.url.to_string(), bytes);
+            return;
+        }
         self.0
             .lock()
             .unwrap()
@@ -1084,7 +1253,7 @@ impl blitz_traits::net::NetProvider for DeferredImages {
     }
 }
 impl DeferredImages {
-    fn deliver(&self, suffix: &str, bytes: Vec<u8>) {
+    pub(super) fn deliver(&self, suffix: &str, bytes: Vec<u8>) {
         let mut queued = self.0.lock().unwrap();
         let index = queued
             .iter()
@@ -1093,6 +1262,80 @@ impl DeferredImages {
         let (url, handler) = queued.remove(index);
         drop(queued);
         handler.bytes(url, blitz_traits::net::Bytes::from(bytes));
+    }
+}
+
+/// A picture whose size the message doesn't give, as a phone's mail writes it,
+/// pushes nothing away that is read below it.
+#[test]
+fn a_picture_that_gets_its_size_above_the_view_leaves_the_text_in_place() {
+    const PICTURE: f32 = 300.0;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(90, PICTURE as u32, image::Rgb([0, 180, 0]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let lines = |name: &str| -> String { (0..60).map(|n| format!("{name} {n}<br>")).collect() };
+    let (before, after) = (lines("before"), lines("after"));
+    for html in [
+        // All of it is one paragraph, or the picture is a block of its own.
+        format!("{before}<img src='https://example.com/a.png'><br>{after}"),
+        format!(
+            "<p>{before}</p><img style='display:block' src='https://example.com/a.png'>\
+             <p>{after}</p>"
+        ),
+    ] {
+        // Where the line with `text` is in the document.
+        let line = |r: &GpuEmailRenderer, text: &str| {
+            let document = &r.email.as_ref().unwrap().document;
+            let found = r.unit_order.iter().find_map(|&id| {
+                let inline = super::text::inline(document, id)?;
+                let at = inline.text.find(text)?;
+                let mut lines = inline.layout.lines();
+                let line = lines.find(|line| line.text_range().contains(&at))?;
+                let y = line.metrics().block_min_coord / inline.layout.scale();
+                let node = document.get_node(id)?;
+                Some(node.absolute_position(0.0, 0.0).y + inline.block_offset + y)
+            });
+            found.unwrap()
+        };
+        let opened = |top: &str, above: f32| {
+            let (mut r, provider) = deferred(&html, 520, 1.0);
+            r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+            let top = line(&r, top) - above;
+            r.set_visible_region(top, 400.0);
+            r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+            (r, provider, top)
+        };
+        let arrives = |r: &mut GpuEmailRenderer, provider: &DeferredImages| {
+            let before = r.content_height;
+            provider.deliver("a.png", png.clone());
+            r.render_cpu_if_needed(520, 400, 1.0).unwrap().unwrap();
+            let grown = r.content_height - before;
+            assert!(grown > PICTURE / 2.0, "it had its size: {grown}");
+            grown
+        };
+
+        // It's above the view, and what shows stays.
+        let (mut r, provider, top) = opened("after 20", 7.0);
+        let grown = arrives(&mut r, &provider);
+        assert!((r.view_moved.get() - grown).abs() < 1.0, "{html}");
+        assert!((r.visible_region().0 - top - grown).abs() < 1.0, "{html}");
+        assert!((line(&r, "after 20") - r.visible_region().0 - 7.0).abs() < 1.0);
+
+        // It's in the view or below it, and what is before it stays.
+        for text in ["before 55", "before 10"] {
+            let (mut r, provider, top) = opened(text, 7.0);
+            arrives(&mut r, &provider);
+            assert_eq!(r.view_moved.get(), 0.0, "{html}");
+            assert_eq!(r.visible_region().0, top, "{html}");
+        }
+
+        // The start of a message stays at its start.
+        let (mut r, provider) = deferred(&html, 520, 1.0);
+        r.render_cpu_if_needed(520, 400, 1.0).unwrap();
+        arrives(&mut r, &provider);
+        assert_eq!((r.view_moved.get(), r.visible_region().0), (0.0, 0.0));
     }
 }
 
@@ -1131,7 +1374,7 @@ fn image_updates_preserve_fixed_layout_and_invalidate_only_affected_tiles() {
     );
 }
 
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn png(width: u32, height: u32) -> Vec<u8> {
     png_of([0, 180, 0, 255], width, height)
 }
 
@@ -1144,7 +1387,11 @@ fn png_of(color: [u8; 4], width: u32, height: u32) -> Vec<u8> {
 }
 
 /// A message whose images arrive when `deliver` says so, shown `width` wide.
-fn deferred(html: &str, width: u32, scale: f32) -> (GpuEmailRenderer, Arc<DeferredImages>) {
+pub(super) fn deferred(
+    html: &str,
+    width: u32,
+    scale: f32,
+) -> (GpuEmailRenderer, Arc<DeferredImages>) {
     let provider = Arc::new(DeferredImages::default());
     let mut r = GpuEmailRenderer::default();
     r.set_email(prepare_email_html_with_provider(html, Some(provider.clone())).unwrap());
@@ -1289,7 +1536,10 @@ fn a_css_image_keeps_its_table_cell_as_wide_as_an_ordinary_one() {
     );
     for side in ["before", "after"] {
         assert_eq!(
-            cell(&format!("#logo::{side}{{{url}}}"), "<span id='logo'></span>"),
+            cell(
+                &format!("#logo::{side}{{{url}}}"),
+                "<span id='logo'></span>"
+            ),
             ordinary,
             "{side}"
         );
@@ -1389,12 +1639,22 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
         original.write_to(&mut bytes, format).unwrap();
         provider.deliver("large", bytes.get_ref().clone());
         provider.deliver("background", bytes.into_inner());
+        r.render_cpu_if_needed(700, 700, 1.0).unwrap();
         let frame = r.render_cpu_if_needed(700, 700, 1.0).unwrap().unwrap();
         let doc = &r.email.as_ref().unwrap().document;
         let node = doc
             .get_node(doc.get_element_by_id("natural").unwrap())
             .unwrap();
         let decoded = node.element_data().unwrap().raster_image_data().unwrap();
+        assert_eq!((decoded.width, decoded.height), (4096, 1100));
+        assert_eq!(decoded.pixel_width, 700, "as wide as it shows");
+        let background = doc
+            .get_node(doc.get_element_by_id("background").unwrap())
+            .unwrap();
+        let layer = background.element_data().unwrap().background_images[0].as_ref();
+        let blitz_dom::node::ImageData::Raster(decoded) = &layer.unwrap().image else {
+            panic!("the background is here");
+        };
         assert_eq!((decoded.width, decoded.height), (4096, 1100));
         assert!(decoded.pixel_width < decoded.width);
         assert!(u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height) <= 2048 * 2048);
@@ -1408,9 +1668,6 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
         let size = node.final_layout().size;
         assert_eq!(size.width, 700.0);
         assert!((size.height - 188.0).abs() <= 1.0);
-        let background = doc
-            .get_node(doc.get_element_by_id("background").unwrap())
-            .unwrap();
         let sample_y = (background.absolute_position(0.0, 0.0).y + 50.0) as usize;
         let pixels = frame.picture();
         let red = pixels.as_slice()[sample_y * pixels.width() as usize + 100];
@@ -1418,6 +1675,22 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
         assert!(red.r > 180 && red.b < 30, "{format:?}: left background");
         assert!(blue.b > 180 && blue.r < 30, "{format:?}: right background");
     }
+}
+
+/// The painter leaves some pixels a little short of opaque. Those kept for
+/// Skia show the same colors as the ones without alpha.
+#[test]
+fn kept_pixels_are_opaque_in_either_format() {
+    let painted = [10, 20, 30, 255, 40, 50, 60, 254, 0, 0, 0, 0, 7, 8, 9, 128];
+    let rgba = opaque_rgba(&painted, 2, 2);
+    let rgb = opaque_pixels(&painted, 2, 2);
+    assert!(rgba.as_slice().iter().all(|pixel| pixel.a == 255));
+    let colors = rgba.as_slice().iter().map(|pixel| slint::Rgb8Pixel {
+        r: pixel.r,
+        g: pixel.g,
+        b: pixel.b,
+    });
+    assert!(colors.eq(rgb.as_slice().iter().copied()));
 }
 
 #[test]
@@ -1863,6 +2136,26 @@ fn mixed_find_and_handle_positions_survive_zoom_and_a_fresh_layout() {
 }
 
 #[test]
+fn clicks_in_a_message_count_by_when_they_were_made() {
+    let selected = |made: [u32; 3]| {
+        let mut r = renderer("<p>one two three</p>");
+        r.render_cpu_if_needed(540, 400, 1.).unwrap();
+        r.find("one", 0);
+        let (start, _) = r.selection_carets();
+        let (x, y) = (start.x + 2., start.y + start.height / 2.);
+        for made in made {
+            r.set_press_time(Some(PressTime::made_at(made)));
+            r.handle_pointer_event(x, y, "down", InputModifiers::default());
+            r.handle_pointer_event(x, y, "up", InputModifiers::default());
+        }
+        r.selected_text().unwrap_or_default()
+    };
+    assert_eq!(selected([5_000, 5_100, 5_200]), "one two three");
+    assert_eq!(selected([5_000, 6_000, 6_100]), "one");
+    assert_eq!(selected([5_000, 5_100, 6_000]), "");
+}
+
+#[test]
 fn shift_arrows_extend_from_rtl_into_ltr_in_logical_copy_order() {
     let mut r = renderer("<p dir=rtl>אב</p><p>CD</p>");
     let shift = InputModifiers::new(false, true, false, false);
@@ -1983,6 +2276,544 @@ fn blocked_images_keep_room_for_their_alt_text() {
     assert!(placeholders[0].width > 40.0 && placeholders[0].height >= 10.0);
 }
 
+/// The images of a message the reader won't load are failed before its first
+/// layout. It shows as one whose images fail once it is laid out.
+#[test]
+fn a_message_with_blocked_images_is_laid_out_once() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let image = |name: &str, rest: &str| format!("<img src='https://a.example/{name}.png' {rest}>");
+    let blocked = [
+        image("bare", ""),
+        image("alt", "alt='Weekly header'"),
+        image("empty", "alt=''"),
+        image("sized", "width='90' height='60' alt='A chart of the year'"),
+        image("wide", "width='100%' alt='Sale'"),
+        image(
+            "block",
+            "style='display:block;max-width:100%' alt='Our shop'",
+        ),
+        format!(
+            "<p>Text <a href='https://b.example'>{}</a> and more text</p>",
+            image("linked", "alt='Read on'")
+        ),
+        format!(
+            "<table border='1'><tr><td>{}</td><td width='200'>{}</td></tr></table>",
+            image("cell", "alt='Left'"),
+            image("cell", "alt='The same one again' width='40'")
+        ),
+        "<p style='background-image:url(https://a.example/back.png)'>Over a picture</p>".into(),
+    ]
+    .concat();
+    // Past the 64 images a message may hold itself, and one that fails later.
+    let mixed = format!(
+        "{blocked}<img src='data:image/png;base64,AQID' alt='Broken'>{}<p>End</p>",
+        (0..70)
+            .map(|index| format!(
+                "<img src='{}' alt='Number {index}'>",
+                solid_png([index, 9, 200])
+            ))
+            .collect::<String>()
+    );
+    let settle = |r: &mut GpuEmailRenderer| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while r
+            .resources
+            .lock()
+            .unwrap()
+            .values()
+            .any(|state| *state == crate::remote::ResourceState::Loading)
+            || r.email
+                .as_ref()
+                .unwrap()
+                .document
+                .pending_image_urls()
+                .next()
+                .is_some()
+        {
+            assert!(std::time::Instant::now() < deadline, "images still load");
+            std::thread::sleep(Duration::from_millis(5));
+            r.poll_resources();
+        }
+    };
+    let dark = EmailAppearance {
+        original: false,
+        dark: true,
+        ..EmailAppearance::default()
+    };
+    for (body, alone) in [(&blocked, true), (&mixed, false)] {
+        let html = format!("<body style='margin:0'>{body}</body>");
+        for (scale, colors) in [
+            (1.0, EmailAppearance::default()),
+            (2.0, EmailAppearance::default()),
+            (1.0, dark),
+        ] {
+            let shown = |before_layout: bool| {
+                let mut r = GpuEmailRenderer::default();
+                r.configure_resources(runtime.handle().clone(), false)
+                    .unwrap();
+                r.set_auto_fit(true);
+                r.set_appearance(colors);
+                r.prepare_for(520.0, 900.0, scale);
+                let email = if before_layout {
+                    r.prepare_email_html(&html, false)
+                } else {
+                    prepare_email_html_at(
+                        &ScannedHtml::new(&html),
+                        r.net_provider.clone(),
+                        r.preparation_size,
+                        colors,
+                    )
+                };
+                r.set_email(email.unwrap());
+                if alone {
+                    let frame = r.render_cpu_if_needed(520, 900, scale).unwrap().unwrap();
+                    let layouts = if before_layout { 1 } else { 2 };
+                    assert_eq!(r.layout_count, layouts, "{scale}");
+                    return (
+                        frame.picture(),
+                        r.image_placeholders(),
+                        r.missing_image_counts(),
+                    );
+                }
+                settle(&mut r);
+                r.render_cpu_if_needed(520, 900, scale).unwrap();
+                r.tiles.clear();
+                r.paint_dirty = true;
+                let frame = r.render_cpu_if_needed(520, 900, scale).unwrap().unwrap();
+                (
+                    frame.picture(),
+                    r.image_placeholders(),
+                    r.missing_image_counts(),
+                )
+            };
+            let (picture, placeholders, missing) = shown(true);
+            let (late_picture, late_placeholders, late_missing) = shown(false);
+            assert!(picture.as_bytes() == late_picture.as_bytes(), "{scale}");
+            assert_eq!(placeholders, late_placeholders);
+            // All but the two without a size and a text take room.
+            assert!(placeholders.len() >= 7, "{}", placeholders.len());
+            assert_eq!(missing, late_missing);
+            let (limited, failed) = if alone { (0, 0) } else { (7, 1) };
+            assert_eq!(missing, MissingImageCounts { failed, limited });
+        }
+    }
+}
+
+#[test]
+fn a_picture_in_the_message_is_decoded_once_and_shows_wherever_it_is_named() {
+    picture_shows_wherever_it_is_named(Kept::Page);
+}
+
+#[test]
+fn a_picture_in_a_file_is_read_once_and_shows_wherever_the_message_names_it() {
+    picture_shows_wherever_it_is_named(Kept::File);
+}
+
+#[test]
+fn a_picture_that_is_still_coming_shows_once_it_is_here() {
+    picture_shows_wherever_it_is_named(Kept::Coming);
+}
+
+/// The download goes on only while something waits for it.
+#[test]
+fn a_message_that_goes_waits_for_no_picture() {
+    use crate::email_document::pictures::PictureFile;
+    use flectar_mail_core::pictures::{Arrival, Outcome};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut r = GpuEmailRenderer::default();
+    let provider =
+        crate::remote::email_image_provider_tracked(Arc::new(|_| {}), false, r.resources.clone())
+            .unwrap();
+    let outcome = tokio::sync::watch::Sender::<Outcome>::new(None);
+    let address = "data:image/png;picture=1-2,";
+    let file = PictureFile {
+        path: Default::default(),
+        len: 1,
+        address_len: 2,
+        coming: Some(crate::remote::once_here(Arrival::of(&outcome))),
+    };
+    let html = format!("<img src='{address}'>");
+    let files = std::collections::HashMap::from([(address.to_owned(), file)]);
+    let files = Arc::new(files);
+    let email = prepare_email_html_at_with_font_ctx(
+        &ScannedHtml::with_files(html.as_str().into(), html.len(), files),
+        Some(provider),
+        Some(&r.resources),
+        initial_layout_size(),
+        build_email_font_ctx(),
+        EmailAppearance::default(),
+        &Repeated::default(),
+    );
+    r.set_email(email.unwrap());
+    let left = std::time::Duration::from_millis(300);
+    let left = || rt.block_on(async { tokio::time::timeout(left, outcome.closed()).await });
+    assert!(left().is_err(), "nothing waits for it");
+    r.clear();
+    assert!(left().is_ok(), "something still waits for it");
+}
+
+/// Where a message has its picture.
+#[derive(Clone, Copy, PartialEq)]
+enum Kept {
+    Page,
+    File,
+    /// In a file, which isn't here when the message is laid out.
+    Coming,
+}
+
+fn picture_shows_wherever_it_is_named(kept: Kept) {
+    use crate::email_document::pictures::PictureFile;
+    use base64::Engine as _;
+    use flectar_mail_core::pictures::{Arrival, Arrived};
+
+    let in_file = kept != Kept::Page;
+
+    const SIDE: u32 = 40;
+    let picture = image::RgbImage::from_fn(SIDE, SIDE, |x, y| {
+        let noise = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+        let [r, g, b, _] = noise.to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    let data = base64::engine::general_purpose::STANDARD.encode(&png);
+    let whole = format!("data:image/png;base64,{data}");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("picture");
+    std::fs::write(&path, &png).unwrap();
+    let outcome = tokio::sync::watch::Sender::new(None);
+    let file = PictureFile {
+        path: path.clone(),
+        len: png.len(),
+        address_len: whole.len(),
+        coming: None,
+    };
+    let file = match kept {
+        // Its message says another length.
+        Kept::Coming => PictureFile {
+            path: Default::default(),
+            len: 1,
+            coming: Some(crate::remote::once_here(Arrival::of(&outcome))),
+            ..file
+        },
+        _ => file,
+    };
+    let address = match in_file {
+        true => "data:image/png;picture=1-2,".to_owned(),
+        false => whole,
+    };
+    let size = format!("width:{SIDE}px;height:{SIDE}px");
+    let html = format!(
+        "<style>#sheet{{background:url('{address}')}}</style><body style='margin:0'>\
+         <img src='{address}' style='display:block'>\
+         <table cellspacing='0' cellpadding='0'><tr>\
+         <td background='{address}' style='{size}'></td></tr></table>\
+         <div style='{size};background:url({address})'></div>\
+         <div id='sheet' style='{size}'></div>\
+         <img src='{address}' style='display:block'></body>"
+    );
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut r = GpuEmailRenderer::default();
+    let provider =
+        crate::remote::email_image_provider_tracked(Arc::new(|_| {}), false, r.resources.clone())
+            .unwrap();
+    let html = match in_file {
+        true => {
+            let files = Arc::new(std::collections::HashMap::from([(address, file)]));
+            ScannedHtml::with_files(html.as_str().into(), html.len(), files)
+        }
+        false => ScannedHtml::new(&html),
+    };
+    let look = EmailAppearance::default();
+    let email = prepare_email_html_at_with_font_ctx(
+        &html,
+        Some(provider),
+        Some(&r.resources),
+        initial_layout_size(),
+        build_email_font_ctx(),
+        look,
+        &Repeated::default(),
+    );
+    r.set_email(email.unwrap());
+    let states = || -> Vec<_> { r.resources.lock().unwrap().values().copied().collect() };
+    if kept == Kept::Coming {
+        assert_eq!(states(), [crate::remote::ResourceState::Loading]);
+        outcome.send_replace(Some(Some(Arrived {
+            path,
+            len: png.len(),
+            mime_type: "image/png".into(),
+        })));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while states() != [crate::remote::ResourceState::Ready] {
+        assert!(std::time::Instant::now() < deadline, "{:?}", states());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    r.email.as_ref().unwrap().document.visit(|_, node| {
+        let attributes = node.element_data().map(|element| element.attrs.iter());
+        for attribute in attributes.into_iter().flatten() {
+            assert!(attribute.value.len() < 1024, "the document holds a picture");
+        }
+    });
+    r.resource_poll_ticks
+        .store(1, std::sync::atomic::Ordering::Release);
+    r.poll_resources();
+    let frame = r.render_cpu_if_needed(200, 400, 1.0).unwrap().unwrap();
+    let shown = frame.picture();
+    for (x, y, color) in (0..5).flat_map(|place| {
+        picture
+            .enumerate_pixels()
+            .map(move |(x, y, color)| (x, y + place * SIDE, color.0))
+    }) {
+        let pixel = shown.as_slice()[(y * shown.width() + x) as usize];
+        assert_eq!([pixel.r, pixel.g, pixel.b], color, "at {x}, {y}");
+    }
+    assert_eq!(r.missing_image_counts(), MissingImageCounts::default());
+}
+
+#[test]
+fn a_photo_in_the_message_is_decoded_at_the_size_it_shows() {
+    use base64::Engine as _;
+
+    let photo = |format| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(2400, 1200, |x, _| {
+            image::Rgb(if x < 1200 { [230, 0, 0] } else { [0, 0, 230] })
+        })
+        .write_to(&mut bytes, format)
+        .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+        format!("data:image/png;base64,{data}")
+    };
+    let jpeg = photo(image::ImageFormat::Jpeg);
+    let png = photo(image::ImageFormat::Png);
+    let html = format!(
+        "<body style='margin:0'><img id='photo' src='{jpeg}' style='display:block'>\
+         <img id='small' src='{png}' width='100' style='display:block'>\
+         <img id='hidden' src='{}' style='display:none'></body>",
+        // The same picture under another address.
+        jpeg.replace("image/png", "image/jpeg")
+    );
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _guard = rt.enter();
+    let mut r = GpuEmailRenderer::default();
+    let provider =
+        crate::remote::email_image_provider_tracked(Arc::new(|_| {}), false, r.resources.clone())
+            .unwrap();
+    r.set_email(prepare_email_html_with_provider(&html, Some(provider)).unwrap());
+
+    fn width(r: &GpuEmailRenderer, id: &str) -> Option<u32> {
+        let document = &r.email.as_ref().unwrap().document;
+        let node = document.get_node(document.get_element_by_id(id).unwrap())?;
+        let image = node.element_data()?.raster_image_data()?;
+        assert_eq!((image.width, image.height), (2400, 1200));
+        Some(image.pixel_width)
+    }
+    // Shows the message at `size` until `id` has as many pixels as `expected`.
+    fn show(r: &mut GpuEmailRenderer, size: (u32, f32), id: &str, expected: u32) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            r.resource_poll_ticks
+                .store(1, std::sync::atomic::Ordering::Release);
+            r.poll_resources();
+            r.render_cpu_if_needed(size.0, 600, size.1).unwrap();
+            let decoded = width(r, id);
+            if decoded == Some(expected) {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{id}: {decoded:?}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    show(&mut r, (600, 1.0), "photo", 600);
+    show(&mut r, (600, 1.0), "small", 100);
+    show(&mut r, (600, 1.0), "hidden", 0);
+    let shown = r.render_cpu_if_needed(600, 600, 1.0).unwrap();
+    assert!(shown.is_none(), "nothing is left to paint");
+    let pixel = |r: &GpuEmailRenderer, x: usize| {
+        let picture = r.tiles[&0].image.to_rgba8().unwrap();
+        let pixel = picture.as_slice()[100 * picture.width() as usize + x];
+        [pixel.r, pixel.g, pixel.b]
+    };
+    assert!(pixel(&r, 150)[0] > 200 && pixel(&r, 450)[2] > 200);
+
+    // A sharper screen needs more, and a smaller place no fewer.
+    show(&mut r, (600, 2.0), "photo", 1200);
+    show(&mut r, (600, 2.0), "small", 200);
+    show(&mut r, (300, 1.0), "photo", 1200);
+    // Close to its own size it is kept whole.
+    r.render_cpu_if_needed(1800, 600, 1.0).unwrap();
+    let layouts = r.layout_count;
+    show(&mut r, (1800, 1.0), "photo", 2400);
+    assert_eq!(r.layout_count, layouts, "other pixels move nothing");
+    assert_eq!(width(&r, "hidden"), Some(0));
+    assert_eq!(r.missing_image_counts(), MissingImageCounts::default());
+}
+
+#[test]
+fn a_picture_from_the_web_is_loaded_once_and_printed_at_full_size() {
+    let provider = Arc::new(DeferredImages::default());
+    let url = "https://example.com/offer.png";
+    let html = format!(
+        "<body style='margin:0'><img src='{url}' style='display:block;width:300px;height:150px'></body>"
+    );
+    let mut r = GpuEmailRenderer::default();
+    r.set_email(prepare_email_html_with_provider(&html, Some(provider.clone())).unwrap());
+    r.render_cpu_if_needed(600, 600, 1.0).unwrap();
+    provider.deliver("offer.png", png(1200, 600));
+    let decoded = |r: &GpuEmailRenderer| held_picture(r, url);
+    let printed = |r: &GpuEmailRenderer| {
+        let pictures = r.pictures_from_the_web();
+        let picture = pictures.get(url).expect("the picture is printed");
+        assert_eq!(picture.width, 1200);
+        let bytes = crate::remote::load_data_image(&picture.data).unwrap();
+        image::load_from_memory(&bytes).unwrap().width()
+    };
+    let bytes = Some(png(1200, 600).len());
+
+    r.render_cpu_if_needed(600, 600, 1.0).unwrap();
+    assert_eq!(decoded(&r), (0, bytes), "only its size at first");
+    assert_eq!(printed(&r), 1200);
+    r.render_cpu_if_needed(600, 600, 1.0).unwrap();
+    assert_eq!(decoded(&r), (300, bytes));
+    assert_eq!(printed(&r), 1200);
+    let pixel = r.tiles[&0].image.to_rgba8().unwrap().as_slice()[0];
+    assert!(pixel.r < 10 && pixel.g > 150 && pixel.b < 10);
+
+    // With all of its pixels it doesn't need its bytes any more.
+    for _ in 0..2 {
+        r.render_cpu_if_needed(600, 600, 4.0).unwrap();
+    }
+    assert_eq!(decoded(&r), (1200, None));
+    assert_eq!(printed(&r), 1200);
+    let asked = provider.0.lock().unwrap().len();
+    assert_eq!(asked, 0, "the server isn't asked again");
+}
+
+/// The only picture in a message: how many pixels wide it is held, and the
+/// size of the file kept beside it.
+fn held_picture(r: &GpuEmailRenderer, url: &str) -> (u32, Option<usize>) {
+    let document = &r.email.as_ref().unwrap().document;
+    let id = document.query_selector("img").unwrap().unwrap();
+    let image = document.get_node(id).unwrap().element_data().unwrap();
+    let bytes = document.image_bytes(url).map(<[u8]>::len);
+    (image.raster_image_data().unwrap().pixel_width, bytes)
+}
+
+#[test]
+fn a_picture_whose_file_is_larger_than_its_pixels_is_kept_whole() {
+    let mut state = 1_u32;
+    let noise = image::RgbaImage::from_fn(400, 400, |_, _| {
+        // xorshift32
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        image::Rgba(state.to_le_bytes())
+    });
+    let mut file = std::io::Cursor::new(Vec::new());
+    noise.write_to(&mut file, image::ImageFormat::Png).unwrap();
+    let file = file.into_inner();
+    assert!(file.len() > 400 * 400 * 4);
+
+    let html =
+        "<body style='margin:0'><img src='https://example.com/noise.png' width='100'></body>";
+    let (mut r, images) = deferred(html, 600, 1.0);
+    images.deliver("noise.png", file);
+    for _ in 0..2 {
+        r.render_cpu_if_needed(600, 400, 1.0).unwrap();
+    }
+    let held = held_picture(&r, "https://example.com/noise.png");
+    assert_eq!(held, (400, None));
+}
+
+#[test]
+fn a_window_made_wider_step_by_step_decodes_a_picture_a_few_times() {
+    let html = "<body style='margin:0'><img src='https://example.com/wide.png'></body>";
+    let (mut r, images) = deferred(html, 600, 1.0);
+    images.deliver("wide.png", png(2048, 1024));
+    for _ in 0..2 {
+        r.render_cpu_if_needed(600, 400, 1.0).unwrap();
+    }
+    let held = |r: &GpuEmailRenderer| held_picture(r, "https://example.com/wide.png").0;
+    assert_eq!(held(&r), 600);
+    for width in (600..=2048).step_by(8) {
+        r.render_cpu_if_needed(width, 400, 1.0).unwrap();
+    }
+    assert_eq!(held(&r), 2048);
+    let decoded = images.1.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(decoded <= 5, "decoded {decoded} times");
+}
+
+#[test]
+fn upright_photos_and_those_turned_by_their_camera_are_made_smaller() {
+    // Red above blue, stored upright, and lying on its side with the note that
+    // it has to be turned.
+    let colour = |red| image::Rgb(if red { [230, 0, 0] } else { [0, 0, 230] });
+    let jpeg = |picture: image::RgbImage| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut bytes, image::ImageFormat::Jpeg)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let upright = jpeg(image::RgbImage::from_fn(1200, 2400, |_, y| {
+        colour(y < 1200)
+    }));
+    let lying = jpeg(image::RgbImage::from_fn(2400, 1200, |x, _| {
+        colour(x < 1200)
+    }));
+    let note = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    let length = (note.len() as u16 + 2).to_be_bytes();
+    let turned = [&lying[..2], &[0xff, 0xe1], &length, note, &lying[2..]].concat();
+
+    for (name, photo) in [("upright", upright), ("turned", turned)] {
+        let html = "<body style='margin:0'><img src='https://example.com/photo.jpg' style='display:block' width='300'></body>";
+        let (mut r, images) = deferred(html, 600, 1.0);
+        images.deliver("photo.jpg", photo);
+        r.set_visible_region(0.0, 600.0);
+        r.render_cpu_if_needed(600, 600, 1.0).unwrap();
+        let frame = r.render_cpu_if_needed(600, 600, 1.0).unwrap().unwrap();
+        {
+            let document = &r.email.as_ref().unwrap().document;
+            let id = document.query_selector("img").unwrap().unwrap();
+            let node = document.get_node(id).unwrap();
+            let image = node.element_data().unwrap().raster_image_data().unwrap();
+            assert_eq!((image.width, image.height), (1200, 2400), "{name}");
+            let pixels = (image.pixel_width, image.pixel_height);
+            assert_eq!(pixels, (300, 600), "{name}");
+            assert_eq!(node.final_layout().size.height, 600.0, "{name}");
+        }
+        let shown = frame.picture();
+        let pixel = |y: usize| shown.as_slice()[y * shown.width() as usize + 150];
+        assert!(pixel(100).r > 200 && pixel(100).b < 30, "{name}: top");
+        assert!(pixel(500).b > 200 && pixel(500).r < 30, "{name}: bottom");
+    }
+}
+
 #[test]
 fn limited_images_are_counted_separately_from_failed_images() {
     use crate::remote::{ResourceState, resource_key};
@@ -2047,10 +2878,26 @@ fn limited_images_are_counted_separately_from_failed_images() {
          </body>",
     );
     mixed.render_cpu_if_needed(400, 300, 1.0).unwrap();
-    set_state(&mixed, "https://a.example/limited.png", ResourceState::Limited);
-    set_state(&mixed, "https://a.example/failed.png", ResourceState::Failed);
-    set_state(&mixed, "https://a.example/blocked.png", ResourceState::Blocked);
-    set_state(&mixed, "https://a.example/loading.png", ResourceState::Loading);
+    set_state(
+        &mixed,
+        "https://a.example/limited.png",
+        ResourceState::Limited,
+    );
+    set_state(
+        &mixed,
+        "https://a.example/failed.png",
+        ResourceState::Failed,
+    );
+    set_state(
+        &mixed,
+        "https://a.example/blocked.png",
+        ResourceState::Blocked,
+    );
+    set_state(
+        &mixed,
+        "https://a.example/loading.png",
+        ResourceState::Loading,
+    );
     let mixed_counts = mixed.missing_image_counts();
     assert_eq!(mixed_counts.limited, 1);
     assert_eq!(mixed_counts.failed, 1);
@@ -2117,6 +2964,27 @@ fn an_image_is_known_by_its_address_as_loaded() {
     );
     assert_eq!(r.missing_image_counts().limited, 1);
     assert_eq!(r.image_placeholders()[0].state.as_str(), "limited");
+}
+
+/// It is ready before the document takes it in, as with a large photo of which
+/// only the size is read at first.
+#[test]
+fn an_image_that_just_arrived_has_not_failed() {
+    use crate::remote::{ResourceState, resource_key};
+    let html = "<body style='margin:0'><img src='https://example.com/photo.png' width='100' height='100'></body>";
+    for (bytes, failed) in [(png(200, 200), 0), (b"no picture".to_vec(), 1)] {
+        let (mut r, images) = deferred(html, 400, 1.0);
+        let id = r.email.as_ref().unwrap().document.id();
+        r.resources.lock().unwrap().insert(
+            resource_key(id, "https://example.com/photo.png"),
+            ResourceState::Ready,
+        );
+        assert_eq!(r.missing_image_counts(), MissingImageCounts::default());
+        assert_eq!(r.image_placeholders()[0].state.as_str(), "loading");
+        images.deliver("photo.png", bytes);
+        r.render_cpu_if_needed(400, 400, 1.0).unwrap();
+        assert_eq!(r.missing_image_counts().failed, failed);
+    }
 }
 
 /// What is missing of a message with `count` embedded images, each `side`
@@ -2403,9 +3271,9 @@ fn marketing_precision_templates_render_text_and_links_without_fallback() {
         let prepared = prepare_email_html(html).unwrap();
         assert!(prepared.notice.is_none(), "{name}: {:?}", prepared.notice);
         assert!(
-            prepared.plain_text.contains(phrase),
+            prepared.plain_text().contains(phrase),
             "{name}: {}",
-            prepared.plain_text
+            prepared.plain_text()
         );
         assert!(!prepared.links.is_empty(), "{name} needs actionable links");
         let mut renderer = GpuEmailRenderer::default();
@@ -2460,7 +3328,7 @@ fn complex_template_recovery_paints_text_in_the_first_viewport() {
             .email
             .as_ref()
             .unwrap()
-            .plain_text
+            .plain_text()
             .contains("Readable recovery text")
     );
     std::fs::create_dir_all("tmp/render-followup").unwrap();
@@ -2767,7 +3635,7 @@ fn view(r: &GpuEmailRenderer) -> View {
         content_height: r.content_height,
         layout_width: r.layout_width,
         links: email.links.clone(),
-        plain_text: email.plain_text.clone(),
+        plain_text: email.plain_text(),
         tiles: r
             .tiles
             .iter()
@@ -3101,7 +3969,7 @@ fn relative_resource_urls_do_not_fail_the_message() {
     ] {
         let prepared = renderer.prepare_email_html(&html, false).unwrap();
         assert!(prepared.notice.is_none());
-        assert!(prepared.plain_text.contains("Order shipped"));
+        assert!(prepared.plain_text().contains("Order shipped"));
     }
 }
 
@@ -3550,6 +4418,8 @@ fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
             .write_to(&mut bytes, format)
             .unwrap();
         provider.deliver("infographic", bytes.into_inner());
+        // Its place first, and then the picture.
+        r.render_cpu_if_needed(557, 700, 1.0).unwrap().unwrap();
         r.render_cpu_if_needed(557, 700, 1.0).unwrap().unwrap();
 
         let (pixel_w, pixel_h, seam_row, layout_size) = {
@@ -3611,6 +4481,29 @@ fn tall_infographic_images_keep_readable_width_and_paint_seamlessly() {
     }
 }
 
+/// Email nests tables with one large cell each (patches/blitz, 0062).
+#[test]
+fn tables_keep_no_spare_room() {
+    use blitz_dom::node::SpecialElementData;
+
+    let card = "<table><tr><td>One</td></tr></table>";
+    let grid = "<tr><td>1</td><td>2</td><td>3</td></tr>".repeat(5);
+    let r = renderer(&format!(
+        "<table><tr><td>{card}{card}</td></tr></table><table>{grid}</table>"
+    ));
+    let mut sizes = Vec::new();
+    r.email.as_ref().unwrap().document.visit(|_, node| {
+        let data = node.element_data().map(|element| &element.special_data);
+        if let Some(SpecialElementData::TableRoot(table)) = data {
+            assert_eq!(table.cells.capacity(), table.cells.len());
+            assert_eq!(table.rows.capacity(), table.rows.len());
+            assert_eq!(table.columns.capacity(), table.columns.len());
+            sizes.push((table.rows.len(), table.cells.len()));
+        }
+    });
+    assert_eq!(sizes, [(1, 1), (1, 1), (1, 1), (5, 15)]);
+}
+
 #[cfg(feature = "gpu-renderer")]
 fn painted<R: anyrender::ImageRenderer>(
     email: &mut PreparedEmail,
@@ -3637,9 +4530,7 @@ fn a_tall_translucent_image_looks_the_same_on_the_gpu() {
         image::Rgba([x as u8 * 2, wave * 6, 200 - wave * 5, 128])
     });
     let mut bytes = std::io::Cursor::new(Vec::new());
-    image
-        .write_to(&mut bytes, image::ImageFormat::Png)
-        .unwrap();
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     for scale in [1.0_f32, 1.25, 1.5] {
         let provider = Arc::new(DeferredImages::default());
         let html = "<body style='margin:0;background:#fff'>\
@@ -3653,6 +4544,8 @@ fn a_tall_translucent_image_looks_the_same_on_the_gpu() {
             scale,
             prepared.appearance.colors.scheme(),
         ));
+        prepared.appearance.resolve(&mut prepared.document);
+        prepared.document.decode_shown_images();
         prepared.appearance.resolve(&mut prepared.document);
         // The part with the first edge between two strips.
         prepared
@@ -3699,4 +4592,94 @@ fn a_tall_css_image_shows_all_of_it() {
     }
     assert_eq!(seen.len(), 4500);
     assert_eq!(size_of(&r, "logo"), (300.0, 4500.0));
+}
+
+#[test]
+fn percent_padding_in_a_cell_lays_out_alike_from_any_width() {
+    const NESTED: &str = "<body><table width='600'><tr><td width='30%'>One <b>two</b> three</td><td><table><tr><td style='padding:5%'>Four five six seven eight nine ten</td></tr></table></td></tr></table></body>";
+    const WHOLE: &str = "<body><table width='100%'><tr><td style='padding:5%'>Four five six seven eight nine ten</td><td>Side</td></tr></table></body>";
+    fn boxes(r: &mut GpuEmailRenderer, width: u32) -> Vec<String> {
+        r.render_cpu_if_needed(width, 900, 1.0).unwrap();
+        let document = &r.email.as_ref().unwrap().document;
+        let nodes = document.query_selector_all("table, td").unwrap();
+        nodes
+            .iter()
+            .map(|&id| {
+                let node = document.get_node(id).unwrap();
+                let layout = node.final_layout();
+                let name = &node.element_data().unwrap().name.local;
+                format!("{name} {:?} {:?}", layout.location, layout.size)
+            })
+            .collect()
+    }
+    // A table as wide as its content doesn't count such padding, as in browsers.
+    let width = |html: &str| {
+        let mut r = renderer(html);
+        boxes(&mut r, 520);
+        let document = &r.email.as_ref().unwrap().document;
+        let cell = document.query_selector("table table td").unwrap().unwrap();
+        document.get_node(cell).unwrap().final_layout().size.width
+    };
+    assert_eq!(
+        width(NESTED),
+        width(&NESTED.replace("padding:5%", "padding:0"))
+    );
+    for html in [NESTED, WHOLE] {
+        for width in [520, 700] {
+            let opened = boxes(&mut renderer(html), width);
+            assert!(opened.len() > 2);
+            for other in [520, 700, width - 1, width + 1] {
+                let mut kept = renderer(html);
+                boxes(&mut kept, other);
+                assert_eq!(
+                    boxes(&mut kept, width),
+                    opened,
+                    "{other} to {width}: {html}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_measured_table_keeps_its_cells_in_their_places() {
+    const TEXT: &str = "Four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+    // A line measures the block in it, and the table around measures the line.
+    let block = format!(
+        "<div style='display:inline-block;max-width:300px'><table width='100%'><tr><td><p>{TEXT}</p></td></tr></table></div>"
+    );
+    let inside = format!("<table width='100%'><tr><td>{block}</td></tr></table>");
+    let twice =
+        format!("<table width='100%'><tr><td style='padding:10px'>{inside}</td></tr></table>");
+    let boxes = |r: &mut GpuEmailRenderer, width: u32| -> Vec<String> {
+        r.render_cpu_if_needed(width, 900, 1.0).unwrap();
+        assert_eq!(
+            r.layout_width, width as f32,
+            "nothing is wider than the reader"
+        );
+        let document = &r.email.as_ref().unwrap().document;
+        let nodes = document.query_selector_all("div, table, td, p").unwrap();
+        nodes
+            .iter()
+            .map(|&id| {
+                let layout = document.get_node(id).unwrap().final_layout();
+                format!("{:?} {:?}", layout.location, layout.size)
+            })
+            .collect()
+    };
+    for html in [&block, &inside, &twice] {
+        let html = format!("<body>{html}</body>");
+        for width in [520, 700] {
+            let opened = boxes(&mut renderer(&html), width);
+            for other in [520, 700, width - 1, width + 1] {
+                let mut kept = renderer(&html);
+                boxes(&mut kept, other);
+                assert_eq!(
+                    boxes(&mut kept, width),
+                    opened,
+                    "{other} to {width}: {html}"
+                );
+            }
+        }
+    }
 }

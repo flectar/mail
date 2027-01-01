@@ -1,0 +1,408 @@
+diff --git a/crates/rustls-platform-verifier/Cargo.toml b/crates/rustls-platform-verifier/Cargo.toml
+index ae92e9a..dc7f887 100644
+--- a/crates/rustls-platform-verifier/Cargo.toml
++++ b/crates/rustls-platform-verifier/Cargo.toml
+@@ -142,6 +142,9 @@ package = "rustls-webpki"
+ version = ">=0.52.0, <0.62.0"
+ features = [
+     "Win32_Foundation",
++    "Win32_Security",
+     "Win32_Security_Cryptography",
++    "Win32_System_Registry",
++    "Win32_System_Threading",
+ ]
+ default-features = false
+diff --git a/crates/rustls-platform-verifier/src/verification/windows.rs b/crates/rustls-platform-verifier/src/verification/windows.rs
+index 24fadc9..8e1b885 100644
+--- a/crates/rustls-platform-verifier/src/verification/windows.rs
++++ b/crates/rustls-platform-verifier/src/verification/windows.rs
+@@ -23,7 +23,8 @@ use std::{
+     mem::{self, MaybeUninit},
+     os::raw::c_void,
+     ptr::{self, NonNull},
+-    sync::Arc,
++    sync::{Arc, Mutex, MutexGuard, PoisonError},
++    time::{Duration, Instant},
+ };
+ 
+ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerifier};
+@@ -35,8 +36,9 @@ use rustls::{
+ };
+ use windows_sys::Win32::{
+     Foundation::{
+-        CERT_E_CN_NO_MATCH, CERT_E_EXPIRED, CERT_E_INVALID_NAME, CERT_E_UNTRUSTEDROOT,
+-        CERT_E_WRONG_USAGE, CRYPT_E_REVOKED, FILETIME, TRUE,
++        CloseHandle, CERT_E_CN_NO_MATCH, CERT_E_EXPIRED, CERT_E_INVALID_NAME, CERT_E_UNTRUSTEDROOT,
++        CERT_E_WRONG_USAGE, CRYPT_E_REVOKED, ERROR_SUCCESS, FALSE, FILETIME, HANDLE, TRUE,
++        WAIT_TIMEOUT,
+     },
+     Security::Cryptography::{
+         CertAddEncodedCertificateToStore, CertCloseStore, CertCreateCertificateChainEngine,
+@@ -53,6 +55,14 @@ use windows_sys::Win32::{
+         CERT_USAGE_MATCH, CRYPT_INTEGER_BLOB, CTL_USAGE, HCERTSTORE, USAGE_MATCH_TYPE_AND,
+         X509_ASN_ENCODING,
+     },
++    System::{
++        Registry::{
++            RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
++            HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_WOW64_64KEY, REG_NOTIFY_CHANGE_LAST_SET,
++            REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_THREAD_AGNOSTIC,
++        },
++        Threading::{CreateEventW, WaitForSingleObject},
++    },
+ };
+ 
+ use super::{log_server_cert, ALLOWED_EKUS};
+@@ -253,13 +263,22 @@ impl CertEngine {
+ 
+         let mut config = CERT_CHAIN_ENGINE_CONFIG::zeroed_with_size();
+         config.hExclusiveRoot = exclusive_store.inner.as_ptr();
++        Self::with_config(&config)
++    }
+ 
++    /// An engine that decides as the one Windows keeps for the process: with
++    /// nothing set, it reads the current user's system stores.
++    fn new_with_system_roots() -> Result<Self, TlsError> {
++        Self::with_config(&CERT_CHAIN_ENGINE_CONFIG::zeroed_with_size())
++    }
++
++    fn with_config(config: &CERT_CHAIN_ENGINE_CONFIG) -> Result<Self, TlsError> {
+         let mut engine = EnginePtr::NULL;
+ 
+         // XXX: Due to the redefinition of `CERT_CHAIN_ENGINE_CONFIG`, we need to do pointer casts
+         // in order to pass our expanded structure into `CertCreateCertificateChainEngine`.
+         // See also `CERT_CHAIN_PARA` casting below.
+-        let config = NonNull::from(&config).cast().as_ptr();
++        let config = NonNull::from(config).cast().as_ptr();
+         // SAFETY: `engine` is valid to be written to and the config is valid to be read.
+         let res = unsafe { CertCreateCertificateChainEngine(config, &mut engine) };
+ 
+@@ -548,8 +567,120 @@ pub struct Verifier {
+     /// Extra trust anchors to add to the verifier above and beyond those provided by
+     /// the system-provided trust stores.
+     extra_roots: Option<CertEngine>,
++    system_engine: Mutex<Option<SystemEngine>>,
++}
++
++/// The registry keys with the certificates that the system trusts and distrusts.
++/// <https://learn.microsoft.com/windows/win32/seccrypto/system-store-locations>
++const STORE_KEYS: &[(HKEY, &str)] = &[
++    (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\SystemCertificates"),
++    (
++        HKEY_LOCAL_MACHINE,
++        r"SOFTWARE\Policies\Microsoft\SystemCertificates",
++    ),
++    (
++        HKEY_LOCAL_MACHINE,
++        r"SOFTWARE\Microsoft\EnterpriseCertificates",
++    ),
++    (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\SystemCertificates"),
++    (
++        HKEY_CURRENT_USER,
++        r"SOFTWARE\Policies\Microsoft\SystemCertificates",
++    ),
++];
++
++/// Knows whether a certificate was installed, removed or distrusted since this
++/// was made. An engine of our own doesn't notice that by itself.
++#[derive(Debug)]
++struct StoreWatch {
++    /// An event that Windows sets with the first change, and that stays set.
++    changed: HANDLE,
++    keys: Vec<HKEY>,
++}
++
++impl StoreWatch {
++    /// `None` if Windows has no event to spare. A key that isn't there, as most
++    /// computers have no such policies, is left out.
++    fn new(keys: &[(HKEY, &str)]) -> Option<Self> {
++        // SAFETY: Neither attributes nor a name are needed.
++        let changed = unsafe { CreateEventW(ptr::null(), TRUE, FALSE, ptr::null()) };
++        // SAFETY: A handle may be zero, the value for none.
++        if changed == unsafe { mem::zeroed() } {
++            return None;
++        }
++        let mut watch = Self {
++            changed,
++            keys: Vec::with_capacity(keys.len()),
++        };
++        for (parent, name) in keys {
++            let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
++            // SAFETY: As above.
++            let mut key = unsafe { mem::zeroed() };
++            // SAFETY: `name` ends with a zero, and `key` is valid to be written to.
++            let opened = unsafe {
++                RegOpenKeyExW(
++                    *parent,
++                    name.as_ptr(),
++                    0,
++                    KEY_NOTIFY | KEY_WOW64_64KEY,
++                    &mut key,
++                )
++            };
++            if opened != ERROR_SUCCESS {
++                continue;
++            }
++            watch.keys.push(key);
++            // Without the last flag the event would be set as this thread ends.
++            let what =
++                REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC;
++            // SAFETY: The key and the event stay open for as long as `watch`.
++            unsafe { RegNotifyChangeKeyValue(key, TRUE, what, changed, TRUE) };
++        }
++        Some(watch)
++    }
++
++    fn has_changed(&self) -> bool {
++        // SAFETY: The event is open until this is dropped.
++        unsafe { WaitForSingleObject(self.changed, 0) != WAIT_TIMEOUT }
++    }
+ }
+ 
++impl Drop for StoreWatch {
++    fn drop(&mut self) {
++        for key in &self.keys {
++            // SAFETY: The key was opened for this alone.
++            unsafe { RegCloseKey(*key) };
++        }
++        // SAFETY: The event was made for this alone, and nothing sets it any more.
++        unsafe { CloseHandle(self.changed) };
++    }
++}
++
++// SAFETY: The handles belong to the process, not to a thread, and only `Drop` closes them.
++unsafe impl Send for StoreWatch {}
++
++/// The engine that checks against the system's trust stores, and when it was made.
++///
++/// Windows makes one for the process when it gets none, and keeps it and its
++/// caches, more than 2 MB, until the process ends.
++#[derive(Debug)]
++struct SystemEngine {
++    engine: Arc<CertEngine>,
++    made: Instant,
++    stores: Option<StoreWatch>,
++}
++
++impl SystemEngine {
++    fn is_current(&self) -> bool {
++        self.made.elapsed() < SYSTEM_ENGINE_AGE
++            && !self.stores.as_ref().is_some_and(StoreWatch::has_changed)
++    }
++}
++
++/// The longest that a new check takes the engine of an earlier one, for changes
++/// that [`StoreWatch`] doesn't learn of.
++const SYSTEM_ENGINE_AGE: Duration = Duration::from_secs(60);
++
+ impl Verifier {
+     /// Creates a new instance of a TLS certificate verifier that utilizes the
+     /// Windows certificate facilities.
+@@ -560,6 +691,7 @@ impl Verifier {
+             test_only_root_ca_override: None,
+             crypto_provider,
+             extra_roots: None,
++            system_engine: Mutex::new(None),
+         })
+     }
+ 
+@@ -576,6 +708,7 @@ impl Verifier {
+             test_only_root_ca_override: None,
+             crypto_provider,
+             extra_roots: Some(cert_engine),
++            system_engine: Mutex::new(None),
+         })
+     }
+ 
+@@ -589,7 +722,45 @@ impl Verifier {
+             test_only_root_ca_override: Some(root),
+             crypto_provider,
+             extra_roots: None,
++            system_engine: Mutex::new(None),
++        }
++    }
++
++    /// Lets go of what Windows keeps for checking certificates, and says whether
++    /// there was anything. A check that runs meanwhile keeps it until its end,
++    /// and the next one makes it again, which takes 15 to 40 ms.
++    #[cfg_attr(docsrs, doc(cfg(windows)))]
++    pub fn release_system_engine(&self) -> bool {
++        let engine = self.lock_system_engine().take();
++        engine.is_some()
++    }
++
++    fn lock_system_engine(&self) -> MutexGuard<'_, Option<SystemEngine>> {
++        self.system_engine
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++    }
++
++    /// The engine for a check, the same for checks at the same time. `None` if
++    /// Windows makes none, and then the check takes the process's own.
++    fn system_engine(&self) -> Option<Arc<CertEngine>> {
++        // Checks that start together wait here for the first to make it. None
++        // holds the lock while it checks, which can ask servers.
++        let mut held = self.lock_system_engine();
++        if let Some(held) = held.as_ref() {
++            if held.is_current() {
++                return Some(Arc::clone(&held.engine));
++            }
+         }
++        // First the watch, so that a change while the engine is made counts too.
++        let stores = StoreWatch::new(STORE_KEYS);
++        let engine = CertEngine::new_with_system_roots().map(Arc::new).ok();
++        *held = engine.clone().map(|engine| SystemEngine {
++            engine,
++            made: Instant::now(),
++            stores,
++        });
++        engine
+     }
+ 
+     /// Verifies a certificate and its chain for the specified `server`.
+@@ -645,7 +816,13 @@ impl Verifier {
+             .chain(Some(0))
+             .collect();
+ 
+-        let mut cert_chain = store.new_chain_in(&primary_cert, now, store.engine.as_ref())?;
++        // Dropped after the chain it makes.
++        let system_engine = match store.engine {
++            Some(_) => None,
++            None => self.system_engine(),
++        };
++        let engine = store.engine.as_ref().or(system_engine.as_deref());
++        let mut cert_chain = store.new_chain_in(&primary_cert, now, engine)?;
+ 
+         // We only use `TrustStatus` here because it hasn't had verification performed on it.
+         // SAFETY: The pointer is guaranteed to be non-null.
+@@ -796,3 +973,130 @@ unsafe trait ZeroedWithSize: Sized {
+     /// Returns a zeroed structure with its structure size (`cbSize`) field set to the correct value.
+     fn zeroed_with_size() -> Self;
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::Barrier;
++
++    const INTERMEDIATE: &[u8] = include_bytes!("../tests/verification_mock/root1-int1.crt");
++    const SERVER: &[u8] =
++        include_bytes!("../tests/verification_mock/root1-int1-ee_example.com-good.crt");
++
++    fn verifier() -> Verifier {
++        Verifier::new(Arc::new(rustls::crypto::aws_lc_rs::default_provider())).unwrap()
++    }
++
++    /// Checks a certificate whose issuer no system knows.
++    fn check(verifier: &Verifier) -> Result<(), TlsError> {
++        let now = pki_types::UnixTime::since_unix_epoch(Duration::from_secs(1_788_954_730));
++        verifier.verify_certificate(SERVER, &[INTERMEDIATE], b"example.com", None, now)
++    }
++
++    fn unknown_issuer() -> Result<(), TlsError> {
++        Err(InvalidCertificate(CertificateError::UnknownIssuer))
++    }
++
++    #[test]
++    fn a_check_makes_the_engine_again_once_it_was_let_go() {
++        let verifier = verifier();
++        assert!(!verifier.release_system_engine());
++        for _ in 0..3 {
++            assert_eq!(check(&verifier), unknown_issuer());
++            assert!(verifier.release_system_engine());
++            assert!(!verifier.release_system_engine());
++        }
++    }
++
++    #[test]
++    fn checks_at_the_same_time_share_an_engine() {
++        let verifier = verifier();
++        let start = Barrier::new(4);
++        let engines: Vec<_> = std::thread::scope(|scope| {
++            let checks: Vec<_> = (0..4)
++                .map(|_| {
++                    scope.spawn(|| {
++                        start.wait();
++                        let engine = verifier.system_engine().unwrap();
++                        assert_eq!(check(&verifier), unknown_issuer());
++                        engine
++                    })
++                })
++                .collect();
++            checks.into_iter().map(|c| c.join().unwrap()).collect()
++        });
++        assert!(engines.iter().all(|e| Arc::ptr_eq(e, &engines[0])));
++    }
++
++    #[test]
++    fn a_running_check_keeps_the_engine_that_is_let_go() {
++        let verifier = verifier();
++        let engine = verifier.system_engine().unwrap();
++        assert!(verifier.release_system_engine());
++        assert_eq!(Arc::strong_count(&engine), 1);
++        let mut store = CertificateStore::new().unwrap();
++        let certificate = store.add_cert(SERVER).unwrap();
++        let now = pki_types::UnixTime::now();
++        assert!(store.new_chain_in(&certificate, now, Some(&engine)).is_ok());
++    }
++
++    #[test]
++    fn a_check_takes_no_old_engine() {
++        let verifier = verifier();
++        let old = verifier.system_engine().unwrap();
++        let Some(made) = Instant::now().checked_sub(SYSTEM_ENGINE_AGE) else {
++            return; // The computer started less than a minute ago.
++        };
++        verifier.lock_system_engine().as_mut().unwrap().made = made;
++        let new = verifier.system_engine().unwrap();
++        assert!(!Arc::ptr_eq(&old, &new));
++        assert!(Arc::ptr_eq(&new, &verifier.system_engine().unwrap()));
++    }
++
++    /// Changes a key of its own, since the computer's trust is no test's to change.
++    #[test]
++    fn a_change_in_the_stores_makes_a_new_engine() {
++        use windows_sys::Win32::System::Registry::{RegCreateKeyW, RegDeleteTreeW};
++        let path = format!(r"SOFTWARE\rustls-platform-verifier-{}", std::process::id());
++        let create = |name: &str| {
++            let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
++            // SAFETY: `name` ends with a zero, and `key` is valid to be written to.
++            unsafe {
++                let mut key = mem::zeroed();
++                assert_eq!(
++                    RegCreateKeyW(HKEY_CURRENT_USER, name.as_ptr(), &mut key),
++                    ERROR_SUCCESS
++                );
++                RegCloseKey(key);
++            }
++        };
++        create(&path);
++        let keys = [
++            (HKEY_CURRENT_USER, path.as_str()),
++            (HKEY_CURRENT_USER, r"SOFTWARE\no such key"),
++        ];
++        // The thread that made a watch may end.
++        let watch = std::thread::scope(|scope| {
++            let made = scope.spawn(|| StoreWatch::new(&keys).unwrap());
++            made.join().unwrap()
++        });
++        assert_eq!(watch.keys.len(), 1);
++
++        let verifier = verifier();
++        let old = verifier.system_engine().unwrap();
++        verifier.lock_system_engine().as_mut().unwrap().stores = Some(watch);
++        assert!(Arc::ptr_eq(&old, &verifier.system_engine().unwrap()));
++        create(&format!(r"{path}\Disallowed\Certificates"));
++        let new = verifier.system_engine().unwrap();
++        let name: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
++        // SAFETY: `name` ends with a zero.
++        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, name.as_ptr()) };
++        assert!(!Arc::ptr_eq(&old, &new));
++    }
++
++    #[test]
++    fn the_stores_are_watched_where_windows_has_them() {
++        let watch = StoreWatch::new(STORE_KEYS).unwrap();
++        assert!(watch.keys.len() >= 2, "{watch:?}");
++    }
++}

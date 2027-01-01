@@ -1,6 +1,8 @@
 mod account_controller;
 mod account_discovery;
 mod account_mail_preferences;
+#[cfg(test)]
+mod account_removal_tests;
 mod account_status;
 mod address_books;
 #[cfg(any(desktop, http_agents))]
@@ -9,11 +11,11 @@ mod ai_features;
 #[cfg(any(test, all(glibc, target_arch = "aarch64")))]
 pub mod allocator_restart;
 mod app_icon;
-#[cfg(test)]
-mod account_removal_tests;
 mod app_runtime;
 mod archive_by_date;
 mod attachment_controller;
+#[cfg(all(test, desktop))]
+mod attachment_preview_tests;
 mod attachment_reminder;
 mod auto_replies;
 #[cfg(desktop)]
@@ -101,6 +103,7 @@ mod mail;
 mod mail_drop_tests;
 mod mail_groups;
 mod mail_limits;
+mod mail_list_model;
 mod mail_navigation;
 mod mail_render_projection;
 mod mail_rules;
@@ -151,8 +154,15 @@ mod number_format;
 mod privacy_consent;
 pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
+#[cfg(skia_window)]
+mod off_screen;
 mod older_encryption;
 mod open_messages;
+#[cfg(any(desktop, skia_window))]
+mod packed_pixels;
+#[cfg(desktop)]
+mod packed_tiles;
+mod pdf_pages;
 pub mod pdf_preview;
 mod photo_shrink;
 mod plain_text_view;
@@ -182,9 +192,9 @@ mod recipient_field;
 #[cfg(test)]
 mod screenshot_email;
 #[cfg(test)]
-mod screenshot_frameless;
-#[cfg(test)]
 mod screenshot_fixture;
+#[cfg(test)]
+mod screenshot_frameless;
 #[cfg(test)]
 mod test_support;
 // A look's pictures are taken where its font and icons are.
@@ -202,6 +212,7 @@ mod repeated_ends;
 mod retained_model;
 mod rich_compose;
 mod saved_searches;
+mod saved_start;
 mod sender_contact;
 mod sender_name;
 mod sender_picker;
@@ -221,6 +232,8 @@ mod sidebar_state;
 mod sidebar_views;
 #[cfg(desktop)]
 mod single_instance;
+#[cfg(desktop)]
+mod spare_frames;
 mod startup;
 mod startup_metrics;
 mod store_damage;
@@ -240,6 +253,7 @@ mod tile_rows;
 mod translation;
 mod tray;
 mod ui_dispatch;
+mod ui_fonts;
 mod ui_language;
 use ui_language::normalized_language_preference;
 mod ui_message;
@@ -284,8 +298,7 @@ use favicon::{
 };
 use filed::Filed;
 use flectar_mail_core::config::Paths;
-#[cfg(test)]
-use flectar_mail_core::models::{ContactRecord, ThreadCursor};
+use flectar_mail_core::message_page::MessagePage;
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
     CheckInterval, ConnectionSecurity, ContactRecordCursor, ContactRecordPage, CreateEventArgs,
@@ -294,15 +307,18 @@ use flectar_mail_core::models::{
     Snippet, UpdateEventArgs,
 };
 #[cfg(test)]
+use flectar_mail_core::models::{ContactRecord, ThreadCursor};
+use flectar_mail_core::tasks::SpawnTask as _;
+#[cfg(test)]
 use mail::fixture_messages;
 use mail::{
-    ComposeMessage, ComposeSource, CoreMailSource, MailCursor, MailMessage, MailMetadata,
-    MailTarget, MailboxEntry, SidebarBadges, display_preview, preview_document,
+    ComposeMessage, ComposeSource, CoreMailSource, MailContent, MailCursor, MailMessage,
+    MailMetadata, MailTarget, MailboxEntry, SidebarBadges, display_preview, preview_document,
 };
 use mail_groups::{
-    MailGroupState, earlier_entry, mail_group_key, mail_list_entry_key, project_mail_list,
-    same_mail_list_entry, server_only_entry,
+    MailGroupState, earlier_entry, mail_group_key, project_mail_list, server_only_entry,
 };
+use mail_list_model::{ListRow, MailListModel, RowLook};
 use mail_render_projection::*;
 use mail_scope::{Scope, StandardMailbox, accounts_to_check, spans_accounts};
 use mail_view_model::*;
@@ -312,14 +328,15 @@ use renderer_input_controller::{
     paint_margin_later, paint_reader, register_renderer_input_callbacks,
 };
 use rich_compose::{ComposeSelection, RichComposeDocument};
+use saved_start::{FirstList, List, SavedStart};
 use settings_controller::register_settings_preference_callbacks;
 use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sidebar_with_motion};
 use slint::{DataTransfer, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
 use startup::{
-    PendingCoreUpdates, SettingsChange, StartupCalendarSnapshot, StartupSnapshot, StartupUpdate,
-    WarmStartCacheWriter, WarmStartCursor, WarmStartProjection, WarmStartSnapshot, apply_settings,
+    FirstMessage, PendingCoreUpdates, SavedList, SettingsChange, StartupCalendarSnapshot,
+    StartupSnapshot, StartupUpdate, WarmStartCacheWriter, WarmStartSnapshot, apply_settings,
     apply_warm_start_snapshot, load_startup_calendar_snapshot, load_startup_mail_metadata,
-    load_startup_snapshot, load_warm_start_snapshot, spawn_core_event_listener,
+    load_startup_snapshot, spawn_core_event_listener,
 };
 use startup_metrics::StartupMetrics;
 use std::{
@@ -665,19 +682,27 @@ struct ContactLoadUpdate {
     cursor: Option<ContactRecordCursor>,
     generation: u64,
     result: Result<ContactRecordPage, String>,
-    photos: HashMap<String, ProfileAvatarImages>,
+    photo_side: Option<u32>,
+    photos: HashMap<String, FaviconImage>,
 }
 
+enum ContactUpdate {
+    Page(Box<ContactLoadUpdate>),
+    Photos(contacts::photos::PhotoUpdate),
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_contact_page(
     runtime: &tokio::runtime::Handle,
     core: CoreMailSource,
-    updates: UiSender<ContactLoadUpdate>,
+    updates: UiSender<ContactUpdate>,
     scope: String,
     query: String,
     cursor: Option<ContactRecordCursor>,
     generation: u64,
+    photo_side: Option<u32>,
 ) {
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         let result = core
             .load_contact_page(
                 scope.clone(),
@@ -686,30 +711,29 @@ fn spawn_contact_page(
                 PAGE_SIZE as i64,
             )
             .await;
-        let mut photos = HashMap::new();
-        if let Ok(page) = &result {
-            for record in &page.records {
-                if let Some(hash) = &record.details.photo_hash {
-                    if photos.contains_key(hash) {
-                        continue;
-                    }
-                    if let Ok(Some(bytes)) = core.contact_photo(hash.clone()).await
-                        && let Ok(images) = favicon::decode_profile_avatars(bytes, 88, 104).await
-                    {
-                        photos.insert(hash.clone(), images);
-                    }
-                }
+        // The page waits for its photos, so no row changes once it shows.
+        let photos = match (&result, photo_side) {
+            (Ok(page), Some(side)) => {
+                // Collected, as a boxed task can't hold the closure while it waits.
+                let hashes: Vec<_> = page
+                    .records
+                    .iter()
+                    .filter_map(|record| record.details.photo_hash.clone())
+                    .collect();
+                contacts::photos::make_photos(&core, hashes, side).await
             }
-        }
+            _ => HashMap::new(),
+        };
         let _ = updates
-            .send(ContactLoadUpdate {
+            .send(ContactUpdate::Page(Box::new(ContactLoadUpdate {
                 scope,
                 query,
                 cursor,
                 generation,
                 result,
+                photo_side,
                 photos,
-            })
+            })))
             .await;
     });
 }
@@ -841,12 +865,11 @@ struct InboxState {
     /// The messages open in the conversation, and the renderers of the ones
     /// kept open beside the active message in `email_renderer` (#435).
     kept: kept_messages::KeptMessages,
-    labels: Vec<Label>,
+    labels: Rc<Vec<Label>>,
     /// What the reader's label picker searches for, so that a refresh of the
     /// list leaves it the labels it found.
     label_search: String,
-    email_rows: Rc<VecModel<EmailRow>>,
-    mail_list_entries: Rc<VecModel<MailListEntry>>,
+    mail_list_entries: Rc<MailListModel>,
     mail_groups: MailGroupState,
     mailboxes: Vec<MailboxEntry>,
     unified_mailboxes: Vec<MailboxEntry>,
@@ -918,7 +941,7 @@ struct InboxState {
     rendered_from: Option<(Scope, bool, mail::ListedFor)>,
     preview_closed: bool,
     favicon_loader: Option<FaviconLoader>,
-    favicon_icons: HashMap<String, FaviconImages>,
+    favicon_icons: Rc<HashMap<String, FaviconImages>>,
     favicon_pending: HashSet<String>,
     favicon_missing: HashSet<String>,
     favicon_retry: HashMap<String, FaviconRetry>,
@@ -964,6 +987,7 @@ struct InboxState {
     /// The order of `messages`, which their date sections follow.
     list_order: ListOrder,
     warm_start_cache: WarmStartCacheWriter,
+    warm_start_change: startup::WarmStartChange,
 }
 
 #[derive(Debug)]
@@ -1946,10 +1970,9 @@ impl InboxState {
             conversation_selected_index: 0,
             conversation_rows: Rc::new(VecModel::default()),
             kept: kept_messages::KeptMessages::default(),
-            labels: Vec::new(),
+            labels: Rc::default(),
             label_search: String::new(),
-            email_rows: Rc::new(VecModel::default()),
-            mail_list_entries: Rc::new(VecModel::default()),
+            mail_list_entries: Rc::default(),
             mail_groups: MailGroupState::default(),
             scope: Scope::UNIFIED_INBOX,
             query: String::new(),
@@ -1970,7 +1993,7 @@ impl InboxState {
             rendered_from: None,
             preview_closed: false,
             favicon_loader,
-            favicon_icons: HashMap::new(),
+            favicon_icons: Rc::default(),
             favicon_pending: HashSet::new(),
             favicon_missing: HashSet::new(),
             favicon_retry: HashMap::new(),
@@ -2002,6 +2025,7 @@ impl InboxState {
             changing_send: false,
             list_order: ListOrder::NewestFirst,
             warm_start_cache,
+            warm_start_change: Default::default(),
         }
     }
 
@@ -2233,43 +2257,6 @@ impl InboxState {
         self.set_scope(previous);
         self.scope != previous
     }
-
-    fn queue_warm_start_update(&self) {
-        // A warm projection loaded before Core exists is not authoritative and
-        // must never overwrite a newer cache if startup subsequently fails.
-        let Some(core) = &self.core else {
-            return;
-        };
-        if self.connected_accounts.is_empty() {
-            self.warm_start_cache.clear();
-            return;
-        }
-        // Search results and temporary filters are intentionally session-only;
-        // keep the last ordinary mailbox page as the repeat-launch surface.
-        // A list opened further down starts at its start next time.
-        if !self.query.trim().is_empty()
-            || self.search_filter != "All mail"
-            || self.window_start.is_some()
-        {
-            return;
-        }
-        self.warm_start_cache
-            .save(WarmStartSnapshot::capture(WarmStartProjection {
-                scope: self.scope,
-                inbox_count: self.inbox_count,
-                grouping: self.grouping,
-                order: self.list_order,
-                columns: core.columns(self.scope).to_string(),
-                next_cursor: self.next_cursor.and_then(WarmStartCursor::of),
-                accounts: &self.connected_accounts,
-                profile_accounts: self.profile_accounts.as_deref(),
-                messages: &self.messages,
-                mailboxes: &self.mailboxes,
-                unified_mailboxes: &self.unified_mailboxes,
-                non_empty_views: &self.non_empty_views,
-                favorites: &self.favorites,
-            }));
-    }
 }
 
 /// Everything the shared application needs from its host. Desktop builds use
@@ -2449,6 +2436,7 @@ fn startup_diagnostics(
     text
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_startup_load(
     runtime: &tokio::runtime::Handle,
     paths: Paths,
@@ -2456,8 +2444,10 @@ fn spawn_startup_load(
     oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
     startup_tx: UiSender<StartupUpdate>,
     metrics: StartupMetrics,
+    first_list: FirstList,
+    first_message: tokio::sync::oneshot::Receiver<Option<FirstMessage>>,
 ) {
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         for obsolete in paths.obsolete_warm_start_files() {
             match tokio::fs::remove_file(obsolete).await {
                 Ok(()) => {}
@@ -2467,54 +2457,56 @@ fn spawn_startup_load(
                 }
             }
         }
-        // Rows saved in the other grouping would be replaced at once.
-        let grouping = flectar_mail_core::startup_presentation(&paths).grouping;
-        let warm = load_warm_start_snapshot(&paths.warm_start_file())
-            .await
-            .filter(|snapshot| snapshot.grouping == grouping);
-        let preferred_scope = warm
-            .as_ref()
-            .map_or(Scope::UNIFIED_INBOX, |snapshot| snapshot.scope);
-        metrics.emit(
-            "warm_cache_loaded",
-            serde_json::json!({
-                "hit": warm.is_some(),
-            }),
-        );
-        // The store opens while the window paints the saved rows. What it
-        // holds waits until they had the time of a frame on the screen.
-        let painted = async {
-            let Some(warm) = warm else {
-                return true;
-            };
-            let (applied_tx, applied_rx) = tokio::sync::oneshot::channel();
-            if startup_tx
-                .send(StartupUpdate::Warm {
-                    snapshot: Box::new(warm),
-                    applied: applied_tx,
-                })
-                .await
-                .is_err()
-            {
-                return false;
-            }
-            // The timeout preserves startup progress if a platform suspends
-            // or tears down the window.
-            let _ = tokio::time::timeout(Duration::from_millis(250), applied_rx).await;
-            true
+        let loaded = |hit: bool| {
+            metrics.emit("warm_cache_loaded", serde_json::json!({ "hit": hit }));
         };
-        let (window_open, result) = tokio::join!(
-            painted,
-            load_startup_snapshot(
+        let (scope, painted) = match first_list {
+            FirstList::Shown { scope, painted } => {
+                loaded(true);
+                (Some(scope), painted)
+            }
+            FirstList::NotYet(list) => {
+                let snapshot = list.into_shown(&paths).await;
+                loaded(snapshot.is_some());
+                let scope = snapshot.as_ref().map(|snapshot| snapshot.scope);
+                // Without a list there is nothing to wait for: the sender is
+                // gone at once.
+                let (applied, painted) = tokio::sync::oneshot::channel();
+                if let Some(snapshot) = snapshot
+                    && startup_tx
+                        .send(StartupUpdate::Warm { snapshot, applied })
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
+                (scope, painted)
+            }
+        };
+        // The store opens while the window paints the saved rows. What it
+        // holds waits until they are on the screen. The timeout preserves
+        // startup progress if a platform suspends or tears down the window.
+        let load = async {
+            let result = load_startup_snapshot(
                 paths,
                 credentials,
                 oauth_redirects,
-                preferred_scope,
+                scope.unwrap_or(Scope::UNIFIED_INBOX),
                 &metrics,
-            ),
+            )
+            .await;
+            let first = first_message.await.ok().flatten();
+            let message = result.as_ref().ok().zip(first).and_then(|(snapshot, first)| {
+                first.read(&snapshot.core, snapshot.page.as_ref()?)
+            });
+            (result, message)
+        };
+        let (_, (mut result, message)) = tokio::join!(
+            tokio::time::timeout(Duration::from_millis(250), painted),
+            load,
         );
-        if !window_open {
-            return;
+        if let Ok(snapshot) = &mut result {
+            snapshot.opens = FirstMessage::if_read(message).await;
         }
         metrics.emit(
             "local_startup_loaded",
@@ -2535,16 +2527,46 @@ fn spawn_startup_load(
 
         let metadata_tx = startup_tx.clone();
         let metadata_core = core.clone();
-        tokio::spawn(async move {
+        flectar_mail_core::tasks::spawn(async move {
             let result = load_startup_mail_metadata(&metadata_core, scope).await;
             let _ = metadata_tx.send(StartupUpdate::MailMetadata(result)).await;
         });
         // Once the mail is there, so that nothing waits for it.
         if cfg!(desktop) {
-            tokio::task::spawn_blocking(|| {
+            flectar_mail_core::tasks::spawn_blocking(|| {
                 account_controller::delete_left_temporary_html(&std::env::temp_dir());
             });
         }
+    });
+}
+
+/// Puts the list the last run saved into the window, and calls `painted` once
+/// it is on the screen.
+fn show_saved_list(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    metrics: &StartupMetrics,
+    snapshot: WarmStartSnapshot,
+    painted: tokio::sync::oneshot::Sender<()>,
+) {
+    let saved_at_ms = snapshot.saved_at_ms;
+    apply_warm_start_snapshot(app, state, runtime, snapshot);
+    mail_view_model::saved_list_shows();
+    metrics.emit_once(
+        "warm_cache_applied",
+        serde_json::json!({
+            "saved_at_ms": saved_at_ms,
+            "accounts": app.get_connected_accounts().row_count(),
+            "rows": state.borrow().messages.len(),
+        }),
+    );
+    metrics.schedule_rendered_frame(app.as_weak(), "warm_cache_frame");
+    // The first timer runs with the event loop, which makes the window.
+    Timer::single_shot(Duration::ZERO, move || {
+        next_frame::once_shown(move || {
+            let _ = painted.send(());
+        });
     });
 }
 
@@ -2630,6 +2652,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let benchmark_disable_background =
         std::env::var("FLECTAR_BENCHMARK_DISABLE_SYNC").as_deref() == Ok("1");
     normalize_appimage_environment();
+    // Threads read the environment, so they come after the line above.
+    let mut saved_start = SavedStart::read(&platform.paths);
+    let ui_fonts = ui_fonts::UiFonts::collect();
     #[cfg(linux_desktop)]
     launch_code::read_ahead();
     // Overlaps the system's font lookups with the rest of startup.
@@ -2688,6 +2713,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         }
     };
+    // Not before here, as a second launch has no title bar.
+    #[cfg(linux_desktop)]
+    let title_bar = window_chrome::ask(&runtime);
     #[cfg(desktop)]
     app_log::keep(Paths::log_dir());
     // Set up by the process that owns the profile, before any window: Windows
@@ -2733,7 +2761,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Read before the backend is selected: native frame attributes are fixed
     // when the window is created. This is the same zero-wait lookup used for
     // the rest of the first frame's presentation state.
-    let mut startup_presentation = flectar_mail_core::startup_presentation(&platform.paths);
+    // Meanwhile the thread that reads it goes on.
+    #[cfg(linux_desktop)]
+    slint::winit_030::winit::platform::x11::connect_early();
+    let mut startup_presentation = saved_start.settings();
     let window_frame = startup_presentation.window_frame.as_deref().map_or_else(
         window_chrome::WindowFrame::default,
         window_chrome::WindowFrame::parse,
@@ -2754,6 +2785,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     #[cfg(desktop)]
     gpu_start::returned();
+    #[cfg(desktop)]
+    if !use_wgpu {
+        packed_tiles::enable();
+    }
     // The platform layer installs the mobile backend and names its renderer.
     #[cfg(mobile)]
     let (use_wgpu, cpu_renderer) = (false, platform::select_renderer()?);
@@ -2779,14 +2814,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ))]
     slint::set_xdg_app_id("com.flectar.mail")?;
 
-    // Register the deterministic emoji face and the Han fallback before any
-    // initial text is measured.
-    let noto_emoji = emoji_font::use_for_emoji()?;
-    let mut fonts = slint::fontique_012::shared_collection();
-    han_fallback::install_ui(&mut fonts);
-    let symbols = emoji_font::symbols(&mut fonts);
-    emoji_font::ask_last(&mut fonts, symbols.into_iter().chain([noto_emoji]));
-    renderer::share_system_fonts(&fonts);
+    // Before any initial text is measured.
+    ui_fonts.finish()?;
 
     // Construct the window before opening or migrating either database. Seed
     // the presentation preferences visible in the inert mailbox shell from
@@ -2813,7 +2842,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         look::material::show(&app, schemes);
     }
     app.global::<MailListNavigation>()
-        .on_target(mail_navigation::target);
+        .on_target(mail_list_model::navigation_target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
     if let Some(width) = startup_presentation.workspace_list_pane_width {
         app.set_workspace_list_pane_width(width as f32);
@@ -2821,7 +2850,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if let Some(width) = startup_presentation.workspace_sidebar_width {
         app.global::<SidebarPane>().set_chosen(width as f32);
     }
-    window_chrome::register(&app, &runtime);
+    window_chrome::register(
+        &app,
+        #[cfg(linux_desktop)]
+        title_bar,
+    );
     // The window comes back at the size and place it had (#254).
     #[cfg(desktop)]
     {
@@ -2946,8 +2979,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         startup_metrics.emit("started_in_tray", serde_json::Value::Null);
     } else if !start_for_reader {
         renderer_preferences::initialize_step(use_wgpu, || app.show())?;
-        #[cfg(desktop)]
-        window_places::shown(window_places::Kind::Main, &app);
         startup_metrics.emit(
             "window_shown",
             serde_json::json!({
@@ -2985,7 +3016,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         }
     };
-    let warm_start_cache = WarmStartCacheWriter::spawn(&runtime, platform.paths.warm_start_file());
+    let warm_start_cache = WarmStartCacheWriter::new(&runtime, platform.paths.warm_start_file());
     let mut initial_state = InboxState::empty(
         None,
         favicon_tx,
@@ -3038,9 +3069,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let _tray = create_and_register_window_lifecycle(
         &app,
         &runtime,
+        start_hidden,
         #[cfg(desktop)]
         instance.clone(),
     )?;
+    #[cfg(linux_desktop)]
+    window_controller::when_first_shown(&app, || {
+        next_frame::after_first_frame(renderer::prepare_message_fonts);
+    });
     // They open once the mail store is ready and the composer connected.
     #[cfg(desktop)]
     mailto_links::open_noted(&app, "launch", launch_links.unwrap_or_default());
@@ -3259,7 +3295,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }).map_err(|error| renderer_preferences::startup_error(error, true))?;
     }
 
-    app.set_emails(Rc::clone(&initial_state.email_rows).into());
     app.set_mail_list_entries(Rc::clone(&initial_state.mail_list_entries).into());
     // The reader is empty until the first message shows.
     app.set_has_selected(false);
@@ -3502,11 +3537,41 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // generation discards a stale search/scope result without ever replacing
     // the retained Slint model.
     let contact_load_generation = Rc::new(Cell::new(0_u64));
-    let (contact_load_raw_tx, contact_load_rx) = bounded_ui_channel::<ContactLoadUpdate>();
+    let (contact_load_raw_tx, contact_load_rx) = bounded_ui_channel::<ContactUpdate>();
     let contact_load_tx = UiSender::new(
         contact_load_raw_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_contact_load_updates()),
     );
+    let inbox_for_photos = Rc::clone(&state);
+    let runtime_for_photos = runtime.clone();
+    let photo_tx = contact_load_tx.clone();
+    contact_state.borrow_mut().photos.maker = Some(Rc::new(move |request| {
+        let Some(core) = inbox_for_photos
+            .try_borrow()
+            .ok()
+            .and_then(|state| state.core.clone())
+        else {
+            return;
+        };
+        let updates = photo_tx.clone();
+        runtime_for_photos.spawn(async move {
+            let pictures =
+                contacts::photos::make_photos(&core, request.hashes.clone(), request.side).await;
+            let _ = updates
+                .send(ContactUpdate::Photos(contacts::photos::PhotoUpdate {
+                    request,
+                    pictures,
+                }))
+                .await;
+        });
+    }));
+    let photos_app = app.as_weak();
+    let contacts_for_photos = Rc::clone(&contact_state);
+    app.on_refresh_contact_photos(move || {
+        if let Some(app) = photos_app.upgrade() {
+            contacts::photos::refresh_photos(&app, &contacts_for_photos);
+        }
+    });
     let contact_load_rx = Rc::new(RefCell::new(contact_load_rx));
     let contact_load_app = app.as_weak();
     let contact_load_state = Rc::clone(&contact_state);
@@ -3515,6 +3580,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_generation_for_result = Rc::clone(&contact_load_generation);
     app.on_drain_contact_load_updates(move || {
         while let Ok(update) = contact_load_rx.borrow_mut().try_recv() {
+            let update = match update {
+                ContactUpdate::Page(update) => *update,
+                ContactUpdate::Photos(update) => {
+                    if let Some(app) = contact_load_app.upgrade() {
+                        contacts::photos::photos_arrived(&app, &contact_load_state, update);
+                    }
+                    continue;
+                }
+            };
             if update.generation != contact_load_generation_for_result.get() {
                 continue;
             }
@@ -3536,26 +3610,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_contact_loading_more(false);
             match update.result {
                 Ok(page) => {
-                    {
-                        let mut directory = contact_load_state.borrow_mut();
-                        if update.cursor.is_none() {
-                            directory.photos.clear();
-                        }
-                        for (hash, images) in update.photos {
-                            let image = |data: FaviconImage| {
-                                Image::from_rgba8(
-                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                                        &data.pixels,
-                                        data.width,
-                                        data.height,
-                                    ),
-                                )
-                            };
-                            directory
-                                .photos
-                                .insert(hash, (image(images.small), image(images.regular)));
-                        }
-                    }
+                    contact_load_state.borrow_mut().photos.take_page(
+                        update.cursor.is_none(),
+                        update.photo_side,
+                        update.photos,
+                    );
                     if contact_load_state
                         .borrow_mut()
                         .apply_core_page(update.cursor.as_ref(), page)
@@ -3565,6 +3624,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             &contact_load_state.borrow(),
                         ));
                         apply_contact_directory(&app, &contact_load_state);
+                        // The screen or the setting may have changed while
+                        // the page loaded.
+                        contacts::photos::refresh_photos(&app, &contact_load_state);
                         app.set_contact_list_revision(
                             app.get_contact_list_revision().wrapping_add(1),
                         );
@@ -3612,7 +3674,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(core) = inbox_for_contact_show.borrow().core.clone() else {
             return;
         };
-        let task = runtime_for_contact_show.spawn({
+        let task = runtime_for_contact_show.spawn_task({
             let core = core.clone();
             async move { core.contact_record(i64::from(id)).await }
         });
@@ -3672,6 +3734,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 query,
                 None,
                 generation,
+                contacts::photos::row_side(&app),
             );
             // On phones it opens on the contact rather than the list.
             app.invoke_show_contact_editor();
@@ -3732,6 +3795,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             query,
             None,
             generation,
+            contacts::photos::row_side(&app),
         );
     });
 
@@ -3785,6 +3849,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             query,
             None,
             generation,
+            contacts::photos::row_side(&app),
         );
     });
 
@@ -3835,6 +3900,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             query,
             Some(cursor),
             contact_load_generation_for_more.get(),
+            contacts::photos::row_side(&app),
         );
     });
 
@@ -4046,6 +4112,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 query,
                 None,
                 generation,
+                contacts::photos::row_side(&app),
             );
             return;
         }
@@ -4120,6 +4187,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 query,
                 None,
                 generation,
+                contacts::photos::row_side(&app),
             );
             return;
         }
@@ -4145,13 +4213,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_tx_for_load = contact_load_tx.clone();
     let contact_load_generation_for_load = Rc::clone(&contact_load_generation);
     app.on_load_contacts(move || {
-        if contacts_loaded_for_load.get() || contacts_loading_for_load.replace(true) {
-            return;
-        }
         let Some(app) = app_weak.upgrade() else {
-            contacts_loading_for_load.set(false);
             return;
         };
+        if contacts_loaded_for_load.get() {
+            // Kept for unsaved changes while another view was open.
+            contacts::photos::refresh_photos(&app, &contacts_for_load);
+            return;
+        }
+        if contacts_loading_for_load.replace(true) {
+            return;
+        }
         let Some(core) = inbox_for_contact_load.borrow().core.clone() else {
             contacts_loading_for_load.set(false);
             app.set_contact_save_status(UiMessage::plain(
@@ -4177,6 +4249,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             query,
             None,
             generation,
+            contacts::photos::row_side(&app),
         );
     });
 
@@ -4199,7 +4272,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         app.set_contacts_refreshing(true);
         let app = app.as_weak();
-        runtime_for_contact_refresh.spawn(async move {
+        runtime_for_contact_refresh.spawn_task(async move {
             core.sync_contacts_now().await;
             let _ = app.upgrade_in_event_loop(|app| app.set_contacts_refreshing(false));
         });
@@ -4260,7 +4333,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             let weak = app.as_weak();
-            runtime_for_categories.spawn(async move {
+            runtime_for_categories.spawn_task(async move {
                 let result = core
                     .event_category_suggestions(account_id, calendar_id)
                     .await;
@@ -4344,7 +4417,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         app.set_calendar_refreshing(true);
         let app = app.as_weak();
-        runtime_for_calendar_refresh.spawn(async move {
+        runtime_for_calendar_refresh.spawn_task(async move {
             core.refresh_calendars().await;
             let _ = app.upgrade_in_event_loop(|app| app.set_calendar_refreshing(false));
         });
@@ -5150,7 +5223,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let body_generation = Rc::new(Cell::new(0_u64));
     let body_pending = Rc::new(mail_view_model::PendingBody::default());
     let body_updates = message_load_tx.clone();
-    runtime.spawn(latest_load::run(
+    runtime.spawn_task(latest_load::run(
         body_request_rx,
         |(core, row, selected_message_id)| async move {
             let result = core.load_conversation(&row, selected_message_id).await;
@@ -5331,7 +5404,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let scope = create_folder_state.borrow().scope;
         let updates = create_folder_updates.clone();
         let parent_id = place.and_then(|(_, parent_id)| parent_id);
-        create_folder_runtime.spawn(async move {
+        create_folder_runtime.spawn_task(async move {
             let result = match place {
                 Some((account_id, parent_id)) => {
                     core.create_folder(account_id, parent_id, name).await
@@ -5402,7 +5475,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let scope = rename_folder_state.borrow().scope;
         let updates = rename_folder_updates.clone();
         let name = name.to_string();
-        rename_folder_runtime.spawn(async move {
+        rename_folder_runtime.spawn_task(async move {
             let result = core.rename_folder(i64::from(folder_id), name).await;
             let metadata = if result.is_ok() {
                 core.load_mail_metadata(scope).await.ok()
@@ -5449,7 +5522,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             current_scope
         };
         let updates = delete_folder_updates.clone();
-        delete_folder_runtime.spawn(async move {
+        delete_folder_runtime.spawn_task(async move {
             let result = core.delete_folder(folder_id).await;
             let metadata = if result.is_ok() {
                 core.load_mail_metadata(scope).await.ok()
@@ -5493,7 +5566,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             current_scope
         };
         let updates = hide_folder_updates.clone();
-        hide_folder_runtime.spawn(async move {
+        hide_folder_runtime.spawn_task(async move {
             let result = core.set_folder_hidden(folder_id, true).await;
             let metadata = if result.is_ok() {
                 core.load_mail_metadata(scope).await.ok()
@@ -5528,7 +5601,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let scope = label_listing_state.borrow().scope;
         let updates = label_listing_updates.clone();
-        label_listing_runtime.spawn(async move {
+        label_listing_runtime.spawn_task(async move {
             use flectar_mail_core::models::LabelListVisibility;
             let visibility = if listed {
                 LabelListVisibility::Show
@@ -5781,7 +5854,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let core = repair_state.borrow().core.as_ref()?.file_core();
             let (ended_tx, ended) = tokio::sync::oneshot::channel();
             let repairing = Arc::clone(&core);
-            repair_runtime.spawn(async move {
+            repair_runtime.spawn_task(async move {
                 let _ = ended_tx.send(repairing.repair_store(store).await);
             });
             Some(store_damage::Repair {
@@ -5798,7 +5871,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             else {
                 return;
             };
-            told_runtime.spawn(async move {
+            told_runtime.spawn_task(async move {
                 if let Err(error) = core.start_over_told().await {
                     tracing::warn!(%error, "the next launch says again what a start over kept");
                 }
@@ -5871,7 +5944,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 mail_metadata_refresh_in_progress_for_core.set(true);
                 metadata_last_started.set(Some(std::time::Instant::now()));
                 let updates = mail_metadata_tx.clone();
-                mail_update_runtime.spawn(async move {
+                mail_update_runtime.spawn_task(async move {
                     let result = core.load_mail_metadata(scope).await;
                     let _ = updates.send(MailMetadataUpdate { result }).await;
                 });
@@ -5900,7 +5973,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 mail_list_refresh_in_progress_for_core.set(true);
                 let view_generation = mail_work::generation(&mail_update_state.borrow());
                 let updates = mail_list_tx_for_core.clone();
-                mail_update_runtime.spawn(async move {
+                mail_update_runtime.spawn_task(async move {
                     let result = core.refresh_page(scope, &query, start, limit, open).await;
                     let _ = updates
                         .send(MailListUpdate {
@@ -6025,8 +6098,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let (selected_thread, selected_body_changed) =
             reader_host::mail_changed(&mail_update_state, &changed);
-        // A change behind another view waits for mail to show.
-        if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_active) {
+        // A change behind another view, or while the window is hidden, waits
+        // for mail to show.
+        let mail_shown = mail_update_app
+            .upgrade()
+            .is_some_and(|app| mail_view_model::mail_shows(&app));
+        if !open_changed_unseen.read_again(selected_thread, selected_body_changed, mail_shown) {
             return;
         }
 
@@ -6146,7 +6223,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     state.favicon_retry.remove(&update.domain);
                     let state = &mut *state;
                     insert_bounded_favicon_result(
-                        &mut state.favicon_icons,
+                        Rc::make_mut(&mut state.favicon_icons),
                         &mut state.favicon_missing,
                         update.domain,
                         icons,
@@ -6213,7 +6290,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 if state.favicon_pixel_sides != (0, 0) && state.favicon_pixel_sides != pixel_sides {
                     state.favicon_pixel_sides = pixel_sides;
                     state.favicon_generation = state.favicon_generation.wrapping_add(1);
-                    state.favicon_icons.clear();
+                    state.favicon_icons = Rc::default();
                     state.favicon_pending.clear();
                     state.favicon_missing.clear();
                     changed = true;
@@ -6317,22 +6394,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             match update {
                 StartupUpdate::Warm { snapshot, applied } => {
-                    let snapshot = *snapshot;
-                    let saved_at_ms = snapshot.saved_at_ms;
-                    apply_warm_start_snapshot(&app, &startup_state, &startup_runtime, snapshot);
-                    startup_metrics_for_ui.emit_once(
-                        "warm_cache_applied",
-                        serde_json::json!({
-                            "saved_at_ms": saved_at_ms,
-                            "accounts": app.get_connected_accounts().row_count(),
-                            "rows": startup_state.borrow().messages.len(),
-                        }),
+                    show_saved_list(
+                        &app,
+                        &startup_state,
+                        &startup_runtime,
+                        &startup_metrics_for_ui,
+                        *snapshot,
+                        applied,
                     );
-                    startup_metrics_for_ui
-                        .schedule_rendered_frame(app.as_weak(), "warm_cache_frame");
-                    Timer::single_shot(Duration::from_millis(16), move || {
-                        let _ = applied.send(());
-                    });
                 }
                 StartupUpdate::Ready(result) => {
                     let snapshot = match result {
@@ -6403,6 +6472,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         local_mail,
                         settings,
                         started_over,
+                        opens,
                     } = snapshot;
 
                     // What a start over kept is said once this launch is
@@ -6426,7 +6496,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     if startup_attachment_text_lost.take() {
                         let core = core.file_core();
                         startup_runtime
-                            .spawn(async move { core.take_attachment_text_again().await });
+                            .spawn_task(async move { core.take_attachment_text_again().await });
                     }
                     {
                         let mut state = startup_state.borrow_mut();
@@ -6470,7 +6540,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             }
                             state.messages = page.messages;
                             state.list_order = page.order;
-                            state.labels = page.labels;
+                            state.labels = Rc::new(page.labels);
                             state.set_mailboxes(page.mailboxes);
                             state.unified_mailboxes = page.unified_mailboxes;
                             state.next_cursor = page.next_cursor;
@@ -6482,7 +6552,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         } else {
                             state.using_core = true;
                             state.messages.clear();
-                            state.labels.clear();
+                            state.labels = Rc::default();
                             state.mailboxes.clear();
                             state.unified_mailboxes.clear();
                             state.inbox_count = 0;
@@ -6533,6 +6603,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     block_sender::refresh();
                     mail_rules::refresh();
                     app.invoke_product_changed(app.get_active_view());
+                    if let Some((row, conversation)) = opens {
+                        body_prefetch::put(&row, conversation);
+                    }
                     app.global::<TabsUi>().invoke_restore_active();
                     app.set_startup_failed(false);
                     schedule_profile_avatar_fetches(
@@ -6635,12 +6708,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     calendar,
                     contacts,
                     jmap_contacts,
+                    answers_choice,
                 } => {
                     let mut state = startup_state.borrow_mut();
                     state.calendar_connections = calendar;
                     state.carddav_connections = contacts;
                     state.jmap_contacts = jmap_contacts;
                     drop(state);
+                    if answers_choice {
+                        account_controller::renew_account_rows(&app);
+                    }
                     refresh_connected_accounts(&app, &startup_state);
                 }
             }
@@ -6672,7 +6749,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = connections_updates.clone();
-        connections_runtime.spawn(async move {
+        connections_runtime.spawn_task(async move {
             let (calendar, contacts, jmap_contacts) = tokio::join!(
                 core.load_calendar_connections(),
                 core.load_carddav_connections(),
@@ -6687,6 +6764,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         calendar,
                         contacts,
                         jmap_contacts,
+                        answers_choice: false,
                     })
                     .await;
             }
@@ -6705,7 +6783,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if previous != view.as_str() {
             if previous == "mail" {
                 // Tabs keep where mail was before its reader goes.
-                app.global::<TabsUi>().invoke_mail_hidden();
+                if app.get_view_released() {
+                    app.global::<TabsUi>().invoke_mail_released();
+                } else {
+                    app.global::<TabsUi>().invoke_mail_hidden();
+                }
                 product_body_generation.set(product_body_generation.get().wrapping_add(1));
                 // A read this stops is asked again when mail shows.
                 let read_stopped = product_body_pending.take().is_some();
@@ -6754,7 +6836,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let store_core = core.file_core();
         let active = view.to_string();
-        product_runtime.spawn(async move {
+        product_runtime.spawn_task(async move {
             if active != "calendar" {
                 let _ = store_core.calendar_db.release_idle_connections().await;
             }
@@ -6771,7 +6853,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
         if view == "settings" {
             let updates = product_updates.clone();
-            product_runtime.spawn(async move {
+            product_runtime.spawn_task(async move {
                 let (calendar, contacts, jmap_contacts) = tokio::join!(
                     core.load_calendar_connections(),
                     core.load_carddav_connections(),
@@ -6782,6 +6864,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         calendar: calendar.unwrap_or_default(),
                         contacts: contacts.unwrap_or_default(),
                         jmap_contacts: jmap_contacts.unwrap_or_default(),
+                        answers_choice: false,
                     })
                     .await;
             });
@@ -6794,7 +6877,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             let accounts = product_state.borrow().connected_accounts.clone();
             let updates = product_updates.clone();
-            product_runtime.spawn(async move {
+            product_runtime.spawn_task(async move {
                 let snapshot = load_startup_calendar_snapshot(&core, &accounts, month, date).await;
                 let _ = updates
                     .send(StartupUpdate::Calendar {
@@ -6841,6 +6924,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             retry_oauth_redirects.clone(),
             retry_tx.clone(),
             retry_metrics.clone(),
+            FirstList::NotYet(SavedStart::read(&retry_paths).list(Duration::ZERO)),
+            tokio::sync::oneshot::channel().1,
         );
     });
     // The launch failure screen repairs the damaged mail database (#948).
@@ -6863,7 +6948,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let paths = repair_paths.clone();
         let progress = flectar_mail_core::db::repair::Progress::default();
         let watched = progress.clone();
-        repair_runtime.spawn_blocking(move || {
+        repair_runtime.spawn_blocking_task(move || {
             let _ = ended_tx.send(flectar_mail_core::repair_mail_store(&paths, &progress));
         });
         let (progress_app, ended_app) = (repair_app.clone(), repair_app.clone());
@@ -6946,7 +7031,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let paths = start_over_paths.clone();
         let progress = flectar_mail_core::db::repair::Progress::default();
         let watched = progress.clone();
-        start_over_runtime.spawn_blocking(move || {
+        start_over_runtime.spawn_blocking_task(move || {
             let _ = ended_tx.send(flectar_mail_core::start_over::mail(
                 &paths, &folder, &progress,
             ));
@@ -6990,10 +7075,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             },
         );
     });
+    // The saved list, for the window's first picture.
+    let mut list_to_show = None;
+    let (tell_first_message, first_message) = tokio::sync::oneshot::channel();
     if flectar_mail_core::start_over::asked(&platform.paths) {
         // The launch waits for it: nothing reads the database meanwhile.
         app.invoke_start_over_startup();
     } else {
+        let first_list = if start_hidden {
+            FirstList::NotYet(saved_start.list(Duration::ZERO))
+        } else {
+            match saved_start.list(saved_start::LONGEST_WAIT) {
+                List::Read(SavedList {
+                    snapshot: Some(snapshot),
+                    ..
+                }) => {
+                    let scope = snapshot.scope;
+                    let (shown, painted) = tokio::sync::oneshot::channel();
+                    list_to_show = Some((snapshot, shown));
+                    FirstList::Shown { scope, painted }
+                }
+                list => FirstList::NotYet(list),
+            }
+        };
         spawn_startup_load(
             &runtime,
             platform.paths.clone(),
@@ -7001,10 +7105,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             platform.oauth_redirects.clone(),
             startup_tx,
             startup_metrics.clone(),
+            first_list,
+            first_message,
         );
     }
 
     render_current(&app, &state, &runtime)?;
+    let list_state = Rc::clone(&state);
 
     let ui_task_rx = Rc::new(RefCell::new(ui_task_rx));
     let ui_task_state = Rc::clone(&state);
@@ -7098,6 +7205,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     .is_some_and(|core| core.account_revision() == snapshot.revision)
             }) {
                 ui_task_state.borrow_mut().using_core = true;
+                account_controller::renew_account_rows(&app);
                 update_connected_accounts(
                     &app,
                     &ui_task_state,
@@ -7141,6 +7249,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 refresh_account_rows = true;
             }
             if refresh_account_rows {
+                account_controller::renew_account_rows(&app);
                 refresh_connected_accounts(&app, &ui_task_state);
             }
             if update.clear_account_form {
@@ -7189,7 +7298,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         state.messages = page.messages;
                         state.new_list = true;
                         state.list_order = page.order;
-                        state.labels = page.labels;
+                        state.labels = Rc::new(page.labels);
                         state.next_cursor = page.next_cursor;
                     }
                     current && has_page
@@ -7243,7 +7352,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     register_window_preference_callbacks(&app, &state, &runtime);
-    tabs::register(
+    let opens = tabs::register(
         &app,
         tabs::TabContext {
             app: app.as_weak(),
@@ -7255,6 +7364,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             path: tabs_path,
         },
     );
+    // The load waits for this, so it is told of no message too.
+    let _ = tell_first_message.send(opens.map(|(row, message)| FirstMessage {
+        row,
+        message,
+        colors: message_appearance::EmailAppearance::from_app(&app),
+    }));
 
     app.on_make_account_transfer(DataTransfer::from);
     app.on_read_account_transfer(|data| data.plain_text().unwrap_or_default());
@@ -7288,7 +7403,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
         app.set_sync_status(UiMessage::plain("Saving account order…"));
         let updates = ui_task_tx_for_account_order.clone();
-        runtime_for_account_order.spawn(async move {
+        runtime_for_account_order.spawn_task(async move {
             let result = core.reorder_account(source_id, target_id, after).await;
             // Always reload the authoritative order. On failure this also
             // rolls back the optimistic drag shown by the Slint model.
@@ -7393,7 +7508,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             UiMessage::plain("Removing account…")
         });
         let updates = ui_task_tx_for_account_delete.clone();
-        runtime_for_account_delete.spawn(async move {
+        runtime_for_account_delete.spawn_task(async move {
             let result = core.remove_account(account_id).await;
             crate::notifications::accounts_removed();
             let accounts = core.load_account_snapshot().await.ok();
@@ -7475,7 +7590,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let value = value.to_string();
         app.set_sync_status(UiMessage::plain("Updating mail history…"));
         let updates = ui_task_tx_for_mail_history.clone();
-        runtime_for_mail_history.spawn(async move {
+        runtime_for_mail_history.spawn_task(async move {
             let message = match core.set_account_mail_history(account_id, &value).await {
                 Ok(_) => {
                     UiMessage::plain("Mail history updated. Background sync is adjusting now.")
@@ -7519,7 +7634,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let value = value.to_string();
         app.set_sync_status(UiMessage::plain("Updating server mail settings…"));
         let updates = ui_task_tx_for_keep_on_server.clone();
-        runtime_for_keep_on_server.spawn(async move {
+        runtime_for_keep_on_server.spawn_task(async move {
             let message = match core.set_account_keep_on_server(account_id, &value).await {
                 Ok(()) => UiMessage::plain("Server mail settings updated."),
                 Err(error) => UiMessage::detail("Could not update server mail settings: {}", error),
@@ -7557,7 +7672,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let account_id = i64::from(account_id);
         app.set_sync_status(UiMessage::plain("Updating folder settings…"));
         let updates = ui_task_tx_for_subscribed_folders.clone();
-        runtime_for_subscribed_folders.spawn(async move {
+        runtime_for_subscribed_folders.spawn_task(async move {
             let message = match core
                 .set_account_subscribed_folders_only(account_id, enabled)
                 .await
@@ -7599,7 +7714,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let interval = account_controller::check_interval_from_choice(value.as_str());
         app.set_sync_status(UiMessage::plain("Updating sync settings…"));
         let updates = ui_task_tx_for_check_interval.clone();
-        runtime_for_check_interval.spawn(async move {
+        runtime_for_check_interval.spawn_task(async move {
             let saved = match interval {
                 Some(interval) => core.set_account_check_interval(account_id, interval).await,
                 None => Err(format!("unsupported check interval: {value}")),
@@ -7641,7 +7756,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let account_id = i64::from(account_id);
         app.set_sync_status(UiMessage::plain("Saving the account name…"));
         let updates = ui_task_tx_for_name.clone();
-        runtime_for_name.spawn(async move {
+        runtime_for_name.spawn_task(async move {
             let message = match core.set_account_name(account_id, &name).await {
                 Ok(()) => UiMessage::plain("Account name saved."),
                 Err(error) => UiMessage::detail("Could not save the account name: {}", error),
@@ -7679,7 +7794,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let account_id = i64::from(account_id);
         app.set_sync_status(UiMessage::plain("Updating sync settings…"));
         let updates = ui_task_tx_for_push.clone();
-        runtime_for_push.spawn(async move {
+        runtime_for_push.spawn_task(async move {
             let message = match core.set_account_push(account_id, enabled).await {
                 Ok(()) => UiMessage::plain("Sync settings updated."),
                 Err(error) => UiMessage::detail("Could not update sync settings: {}", error),
@@ -7717,7 +7832,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let account_id = i64::from(account_id);
         app.set_sync_status(UiMessage::plain("Updating sync settings…"));
         let updates = ui_task_tx_for_server_timeout.clone();
-        runtime_for_server_timeout.spawn(async move {
+        runtime_for_server_timeout.spawn_task(async move {
             let saved = match u32::try_from(seconds) {
                 Ok(seconds) => core.set_account_server_timeout(account_id, seconds).await,
                 Err(_) => Err(format!("unsupported server timeout: {seconds}")),
@@ -7760,7 +7875,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let value = value.to_string();
         app.set_sync_status(UiMessage::plain("Updating download settings…"));
         let updates = ui_task_tx_for_download.clone();
-        runtime_for_download.spawn(async move {
+        runtime_for_download.spawn_task(async move {
             let message = match core.set_account_download(account_id, &value).await {
                 Ok(()) => UiMessage::plain("Download settings updated."),
                 Err(error) => UiMessage::detail("Could not update download settings: {}", error),
@@ -7799,7 +7914,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let value = value.to_string();
         app.set_sync_status(UiMessage::plain("Updating Sent copy settings…"));
         let updates = ui_task_tx_for_sent_copy_policy.clone();
-        runtime_for_sent_copy_policy.spawn(async move {
+        runtime_for_sent_copy_policy.spawn_task(async move {
             let message = match core.set_account_sent_copy_policy(account_id, &value).await {
                 Ok(_) => {
                     UiMessage::plain("Sent copy settings updated.")
@@ -7858,7 +7973,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let mut state = state_for_remote_images.borrow_mut();
             state.remote_images_enabled = enabled;
             state.kept.open.reset_images();
-            state.favicon_icons.clear();
+            state.favicon_icons = Rc::default();
             state.favicon_pending.clear();
             state.favicon_missing.clear();
             state.favicon_retry.clear();
@@ -7942,7 +8057,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = retry_app.upgrade() else {
             return;
         };
-        retry_state.borrow().email_renderer.borrow_mut().loaded_key = None;
+        let state = retry_state.borrow();
+        state.email_renderer.borrow_mut().loaded_key = None;
+        let thread_id = selected_row(&state).and_then(|row| row.thread_id);
+        if let (Some(core), Some(thread_id)) = (&state.core, thread_id) {
+            core.ask_for_pictures_again(thread_id);
+        }
+        drop(state);
         if let Err(error) = render_current(&app, &retry_state, &retry_runtime) {
             app.set_render_status(UiMessage::detail(
                 "Could not load message images: {}",
@@ -8061,7 +8182,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 _ => UiMessage::plain("Synchronizing accounts…"),
             });
             let sync_tx = sync_tx.clone();
-            runtime.spawn(async move {
+            runtime.spawn_task(async move {
                 let result = core.sync_accounts(accounts.as_deref()).await;
                 let metadata = if result.is_ok() {
                     core.load_mail_metadata(scope).await.ok()
@@ -8096,7 +8217,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             core.file_core().ask_for_credentials_again();
             let folder_id = i64::from(folder_id);
-            runtime.spawn(async move {
+            runtime.spawn_task(async move {
                 if let Err(error) = core.check_folder(folder_id).await {
                     tracing::debug!(folder_id, %error, "a refused folder couldn't be checked");
                 }
@@ -8118,11 +8239,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let rows = Rc::clone(&state_for_check.borrow().email_rows);
-        let is_visible = (0..rows.row_count())
-            .filter_map(|index| rows.row_data(index))
-            .any(|row| row.id == id);
-        if !is_visible {
+        if !mail_view_model::listed_ids(&state_for_check.borrow()).contains(&id) {
             return;
         }
         {
@@ -8144,11 +8261,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         if checked {
-            let rows = Rc::clone(&state_for_check_all.borrow().email_rows);
-            let loaded = (0..rows.row_count())
-                .filter_map(|index| rows.row_data(index))
-                .map(|row| row.id)
-                .collect();
+            let loaded = mail_view_model::listed_ids(&state_for_check_all.borrow());
             whole_list::select(&app, &state_for_check_all, &runtime_for_check_all, loaded);
         } else {
             state_for_check_all.borrow_mut().clear_checks();
@@ -8166,14 +8279,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let entries = Rc::clone(&state_for_range.borrow().mail_list_entries);
-        let range = mail_navigation::range(&*entries, anchor, target);
+        let ids = state_for_range.borrow().mail_list_entries.ids();
+        let range = mail_navigation::range(&ids, anchor, target);
         if range.is_empty() {
             return;
         }
         let range = range.into_iter().collect::<HashSet<_>>();
         let reached = if previous >= 0 {
-            mail_navigation::range(&*entries, anchor, previous)
+            mail_navigation::range(&ids, anchor, previous)
         } else {
             Vec::new()
         };
@@ -8203,8 +8316,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let header_exists = state_for_mail_group
             .borrow()
             .mail_list_entries
-            .iter()
-            .any(|entry| entry.is_header && entry.group_key.as_str() == key);
+            .has_section(&key);
         if !header_exists {
             return;
         }
@@ -8335,7 +8447,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let app = app_weak.clone();
-        runtime_for_mark_all.spawn(async move {
+        runtime_for_mark_all.spawn_task(async move {
             let marked = core.mark_all_read(scope).await;
             let _ = app.upgrade_in_event_loop(move |app| match marked {
                 Ok(acted) => undo::tell_refusals(&app, &acted),
@@ -8459,7 +8571,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let shown = {
                 let mut state = state_for_delete_label.borrow_mut();
                 // Tabs on the label now reopen at the inbox.
-                state.labels.retain(|label| label.id != label_id);
+                Rc::make_mut(&mut state.labels).retain(|label| label.id != label_id);
                 state.scope.label_id() == Some(label_id)
             };
             if shown {
@@ -8542,31 +8654,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_print = Rc::clone(&state);
+    let runtime_for_print = runtime.clone();
     app.on_print_message(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match print_shown_message(&app, &state_for_print, ReaderKey::Main) {
-            Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
-            Err(error) => undo::tell(&app, error),
-        }
+        print_shown_message(&app, &state_for_print, &runtime_for_print, ReaderKey::Main);
     });
 
     let app_weak = app.as_weak();
     let state_for_browser = Rc::clone(&state);
+    let runtime_for_browser = runtime.clone();
     app.on_open_message_in_browser(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match open_shown_message_in_browser(&state_for_browser, ReaderKey::Main) {
-            Ok(()) => {
-                app.set_render_status(UiMessage::plain("Opened the message in your browser."))
-            }
-            Err(error) => app.set_render_status(UiMessage::detail(
-                "Could not open message in browser: {}",
-                error,
-            )),
-        }
+        open_shown_message_in_browser(&app, &state_for_browser, &runtime_for_browser, ReaderKey::Main);
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);
@@ -8927,7 +9030,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             older_encryption::dismiss(&app);
             let updates = ui_task_tx_for_account.clone();
             let window = app.as_weak();
-            runtime_for_account.spawn(async move {
+            runtime_for_account.spawn_task(async move {
                 let mut args = args;
                 let added = match exchange_setup::find_web_services(&window, &mut args).await {
                     Ok(()) => loop {
@@ -9083,7 +9186,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let browser_app = app.as_weak();
         let failed_app = app.as_weak();
         let opener = opener_for_oauth.clone();
-        runtime_for_oauth.spawn(async move {
+        runtime_for_oauth.spawn_task(async move {
             let result = core
                 .start_oauth_with_calendar(provider, connect_calendar, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
@@ -9190,7 +9293,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let browser_app = app.as_weak();
         let failed_app = app.as_weak();
         let opener = opener_for_reauth.clone();
-        runtime_for_reauth.spawn(async move {
+        runtime_for_reauth.spawn_task(async move {
             let result = core
                 .reauth_account(i64::from(account_id), move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
@@ -9295,7 +9398,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = updates_for_calendar_connect.clone();
         let browser_app = app.as_weak();
         let opener = opener_for_calendar_connect.clone();
-        runtime_for_calendar_connect.spawn(async move {
+        runtime_for_calendar_connect.spawn_task(async move {
             let result = core
                 .connect_provider_calendar(i64::from(account_id), provider, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
@@ -9331,7 +9434,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_calendar_toggle.clone();
-        runtime_for_calendar_toggle.spawn(async move {
+        runtime_for_calendar_toggle.spawn_task(async move {
             let message = match core
                 .set_calendar_connection_enabled(i64::from(connection_id), enabled)
                 .await
@@ -9370,7 +9473,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_calendar_removal.clone();
-        runtime_for_calendar_removal.spawn(async move {
+        runtime_for_calendar_removal.spawn_task(async move {
             let message = match core
                 .remove_calendar_connection(i64::from(connection_id))
                 .await
@@ -9403,7 +9506,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_jmap_calendars.clone();
-        runtime_for_jmap_calendars.spawn(async move {
+        runtime_for_jmap_calendars.spawn_task(async move {
             let message = match core.use_jmap_calendars(i64::from(account_id)).await {
                 Ok(()) => UiMessage::plain("Calendars now sync over JMAP."),
                 Err(error) => UiMessage::detail("Could not switch calendars to JMAP: {}", error),
@@ -9443,7 +9546,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_caldav_connecting(true);
         let updates = updates_for_caldav.clone();
         let app = app_for_caldav.clone();
-        runtime_for_caldav.spawn(async move {
+        runtime_for_caldav.spawn_task(async move {
             let result = core
                 .connect_caldav(
                     i64::from(account_id),
@@ -9504,7 +9607,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_carddav_connecting(true);
         let updates = updates_for_carddav.clone();
         let app = app_for_carddav.clone();
-        runtime_for_carddav.spawn(async move {
+        runtime_for_carddav.spawn_task(async move {
             let result = core
                 .connect_carddav(
                     i64::from(account_id),
@@ -9552,7 +9655,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_carddav_toggle.clone();
-        runtime_for_carddav_toggle.spawn(async move {
+        runtime_for_carddav_toggle.spawn_task(async move {
             let message = match core
                 .set_account_carddav_enabled(i64::from(account_id), enabled)
                 .await
@@ -9586,7 +9689,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let updates = updates_for_carddav_disconnect.clone();
-        runtime_for_carddav_disconnect.spawn(async move {
+        runtime_for_carddav_disconnect.spawn_task(async move {
             let message = match core.disconnect_carddav(i64::from(account_id)).await {
                 Ok(()) => UiMessage::plain("Contacts disconnected."),
                 Err(error) => UiMessage::detail("Could not disconnect contacts: {}", error),
@@ -9618,7 +9721,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let updates = updates_for_jmap_contacts_toggle.clone();
         let connections = connections_for_jmap_contacts_toggle.clone();
-        runtime_for_jmap_contacts_toggle.spawn(async move {
+        runtime_for_jmap_contacts_toggle.spawn_task(async move {
             let message = match core
                 .set_jmap_contacts_enabled(i64::from(account_id), enabled)
                 .await
@@ -9654,7 +9757,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let updates = updates_for_jmap_contacts_move.clone();
         let connections = connections_for_jmap_contacts_move.clone();
-        runtime_for_jmap_contacts_move.spawn(async move {
+        runtime_for_jmap_contacts_move.spawn_task(async move {
             let message = match core.use_jmap_contacts(i64::from(account_id)).await {
                 Ok(()) => UiMessage::plain("Contacts now sync over JMAP."),
                 Err(error) => UiMessage::detail("Could not switch contacts to JMAP: {}", error),
@@ -9709,7 +9812,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let browser_app = app.as_weak();
         let error_app = app.as_weak();
         let opener = opener_for_provider_contacts.clone();
-        runtime_for_provider_contacts.spawn(async move {
+        runtime_for_provider_contacts.spawn_task(async move {
             let result = core
                 .connect_provider_contacts(i64::from(account_id), outlook, move |url| {
                     oauth_browser::begin(browser_app.clone(), url, opener.clone())
@@ -9777,7 +9880,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         use_wgpu,
         platform.external_urls.clone(),
     );
+    reader_host::offer_texts(&ReaderRef::main(&app), &state, &runtime);
     let state_for_report = Rc::clone(&state);
+    let state_for_reported_source = Rc::clone(&state);
+    let runtime_for_reported_source = runtime.clone();
     rendering_report::register(
         &app,
         move || {
@@ -9786,6 +9892,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .core
                 .as_ref()
                 .map(|core| core.file_core())
+        },
+        move |reader, then| {
+            reader_host::with_html_source(&state_for_reported_source, &runtime_for_reported_source, reader, then)
         },
         &runtime,
         platform.documents.clone(),
@@ -9893,7 +10002,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
         }
         let app = app.as_weak();
-        runtime_for_order.spawn(async move {
+        runtime_for_order.spawn_task(async move {
             if let Err(error) = core.save_order(scope, order).await {
                 let _ = app.upgrade_in_event_loop(move |app| {
                     app.set_render_status(UiMessage::detail(
@@ -9928,7 +10037,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if let Scope::Folder(folder_id) = scope
             && let Some(core) = state_for_scope.borrow().core.clone()
         {
-            runtime_for_scope.spawn(async move {
+            runtime_for_scope.spawn_task(async move {
                 if let Err(error) = core.check_folder(folder_id).await {
                     tracing::debug!(folder_id, %error, "an opened folder couldn't be checked");
                 }
@@ -10044,7 +10153,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_mail_loading_more(true);
         let view_generation = mail_work::generation(&state_for_more.borrow());
         let updates = mail_list_tx_for_more.clone();
-        runtime_for_more.spawn(async move {
+        runtime_for_more.spawn_task(async move {
             let result = core
                 .load_page(scope, &query, Some(cursor), PAGE_SIZE as i64, false)
                 .await;
@@ -10087,7 +10196,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let generation = mail_pagination_generation_for_earlier.get();
         let view_generation = mail_work::generation(&state_for_earlier.borrow());
         let updates = mail_list_tx_for_earlier.clone();
-        runtime_for_earlier.spawn(async move {
+        runtime_for_earlier.spawn_task(async move {
             let result = core.load_earlier(scope, first, PAGE_SIZE as i64).await;
             let _ = updates
                 .send(MailListUpdate {
@@ -10112,7 +10221,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         read_result_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_read_updates()),
     );
-    runtime.spawn(async move {
+    runtime.spawn_task(async move {
         while let Some((core, target)) = mark_read_rx.recv().await {
             let result = core.mark_opened(target).await.map(|_| ());
             let _ = read_results.send((target, result)).await;
@@ -10358,6 +10467,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         }
         app.set_render_suspended(suspended);
+        // A hidden app may end without closing, as one the system ends.
+        if suspended
+            && let Some(state) = visibility_state.upgrade()
+            && let Ok(state) = state.try_borrow()
+        {
+            state.save_warm_start(false);
+        }
         visibility_renderer.borrow_mut().set_suspended(suspended);
         // Messages kept open give their pixels back too, and paint again on
         // the way back (#435).
@@ -10390,7 +10506,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let pressure_renderer = Rc::downgrade(&email_renderer);
     let pressure_state = Rc::downgrade(&state);
     let pressure_runtime = runtime.clone();
-    memory::on_memory_pressure(move |level| {
+    memory::on_memory_pressure(move |level, overscan_off| {
         let (Some(app), Some(renderer), Some(state)) = (
             pressure_app.upgrade(),
             pressure_renderer.upgrade(),
@@ -10398,7 +10514,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         ) else {
             return;
         };
-        let until = std::time::Instant::now() + memory::PRESSURE_WINDOW;
+        let until = std::time::Instant::now() + overscan_off;
         if renderer.borrow_mut().release_caches(until) {
             let tiles = renderer.borrow().retained_tiles();
             let host = ReaderRef::main(&app);
@@ -10409,8 +10525,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.kept.release_caches(until);
         }
         mail_view_model::release_sender_images();
+        #[cfg(desktop)]
+        spare_frames::return_now();
         let core = state.borrow().core.clone();
-        pressure_runtime.spawn(async move {
+        pressure_runtime.spawn_task(async move {
             if let Some(core) = core {
                 let _ = core.file_core().release_cache_memory().await;
             }
@@ -10418,20 +10536,53 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
     memory::watch_pressure(&runtime);
+    #[cfg(skia_window)]
+    {
+        let app = app.as_weak();
+        let renderer = Rc::downgrade(&email_renderer);
+        let state = Rc::downgrade(&state);
+        off_screen::on_change(move |on_screen| {
+            let (Some(app), Some(renderer), Some(state)) =
+                (app.upgrade(), renderer.upgrade(), state.upgrade())
+            else {
+                return;
+            };
+            let host = ReaderRef::main(&app);
+            if on_screen {
+                renderer.borrow_mut().unpack_tiles();
+                if host.ui().get_email_tiles().row_count() == 0 {
+                    let tiles = renderer.borrow().retained_tiles();
+                    mail_render_projection::show_email_tiles(&host, tiles);
+                }
+            } else {
+                renderer.borrow_mut().pack_tiles();
+                release_email_tiles(&host);
+            }
+            if let Ok(mut state) = state.try_borrow_mut() {
+                state.kept.set_on_screen(on_screen);
+            }
+        });
+    }
     let idle_renderer = Rc::downgrade(&email_renderer);
     let idle_state = Rc::downgrade(&state);
     let idle_runtime = runtime.clone();
+    #[cfg(desktop)]
+    let resting_app = app.as_weak();
     memory::on_ui_idle(move || {
         if let Some(renderer) = idle_renderer.upgrade()
             && let Ok(mut renderer) = renderer.try_borrow_mut()
         {
             renderer.release_paint_buffers();
         }
+        // The next picture works out again which avatars and shadows it shows.
+        slint::platform::software_renderer::clear_shape_cache();
+        slint::platform::software_renderer::drop_old_glyphs();
+        form_focus::let_go_of_closed();
         let core = idle_state
             .upgrade()
             .and_then(|state| state.try_borrow().ok()?.core.clone());
         if let Some(core) = core {
-            idle_runtime.spawn(async move {
+            idle_runtime.spawn_task(async move {
                 // A trim of its own, as the one that follows here doesn't
                 // wait for the stores.
                 let freed = core.file_core().release_read_pages().await;
@@ -10440,6 +10591,21 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
             });
         }
+        #[cfg(skia_window)]
+        off_screen::follow_after_rest();
+        #[cfg(desktop)]
+        {
+            packed_tiles::pack_resting();
+            spare_frames::return_after_rest();
+        }
+    });
+    #[cfg(desktop)]
+    spare_frames::on_rest(move || {
+        use slint::winit_030::WinitWindowAccessor;
+        packed_tiles::pack_all();
+        resting_app
+            .upgrade()
+            .is_some_and(|app| app.window().release_spare_frames())
     });
 
     if start_hidden {
@@ -10467,6 +10633,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // Timers stop with the event loop, so a pending tab save is written
         // now.
         app.global::<TabsUi>().invoke_flush();
+        // So is the list for the next start.
+        state.borrow().save_warm_start(true);
         // And where the windows were.
         #[cfg(desktop)]
         window_places::flush();
@@ -10503,6 +10671,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     }
 
+    // The window is made and drawn once the event loop runs, so its first
+    // picture has the list. By now every callback the list needs is set.
+    if let Some((snapshot, painted)) = list_to_show {
+        show_saved_list(
+            &app,
+            &list_state,
+            &runtime,
+            &startup_metrics,
+            *snapshot,
+            painted,
+        );
+    }
+
+    #[cfg(desktop)]
+    if !start_hidden {
+        window_chrome::opening(&app);
+    }
+
     // iOS may keep the app waiting here before it runs it, with nothing
     // guarded meanwhile (src/system_look.rs).
     system_look::entering_event_loop();
@@ -10530,7 +10716,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 }
 
 /// Sends what Settings shows of the accounts' calendar and contacts
-/// servers, read again. A failed read keeps what it shows.
+/// servers, read again, as the answer to a choice about JMAP contacts that
+/// was saved or refused. A failed read keeps what it shows.
 async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<StartupUpdate>) {
     let (calendar, contacts, jmap_contacts) = tokio::join!(
         core.load_calendar_connections(),
@@ -10543,6 +10730,7 @@ async fn send_contact_connections(core: &CoreMailSource, updates: &UiSender<Star
                 calendar,
                 contacts,
                 jmap_contacts,
+                answers_choice: true,
             })
             .await;
     }
@@ -10651,7 +10839,7 @@ mod calendar_tests {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+            WarmStartCacheWriter::new(runtime.handle(), dir.path().join("warm.json")),
         )));
         undo::install(&app, &state, runtime.handle(), ExternalUrlOpener::default());
         let core = runtime.block_on(crate::test_support::start_core(

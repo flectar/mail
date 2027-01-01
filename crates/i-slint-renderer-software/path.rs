@@ -4,7 +4,9 @@
 //! Path rendering support for the software renderer using zeno
 
 use super::PhysicalRect;
-use super::draw_functions::{LineClip, PremultipliedRgbaColor, TargetPixel, interpolate_color};
+use super::draw_functions::{
+    LineClip, PremultipliedRgbaColor, SpanCache, TargetPixel, interpolate_color,
+};
 use super::{
     AnyGradientCommand, PhysicalLength, PhysicalPoint, PhysicalRegion, PhysicalSize, RoundedClip,
     ShapeClip, region_line_ranges, shape_clips,
@@ -152,7 +154,9 @@ fn draw_mask<T: TargetPixel>(
     for screen_y in y_start..y_end {
         let row_start = (screen_y as isize - mask_y_origin) as usize * mask_width + mask_x;
         let mut mask_row = &mask_buffer[row_start..row_start + (x_end - x_start)];
+        let mut spans = SpanCache::default();
         if let Some(line_clip) = LineClip::new(
+            &mut spans,
             clip_geometry,
             PhysicalLength::new(screen_y as i16),
             clips,

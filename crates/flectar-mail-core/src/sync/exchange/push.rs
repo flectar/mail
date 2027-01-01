@@ -88,6 +88,9 @@ const UNSUBSCRIBE_WAIT: Duration = Duration::from_secs(30);
 pub(super) enum Scope {
     /// The folder tree and every folder the account syncs.
     Everything,
+    /// The folder tree and the folders whose values changed (see
+    /// [`super::values`]), and those events named in any case.
+    Check(Changes),
     /// The folders events named, by id, and the tree when they said it
     /// changed.
     Pushed(Changes),
@@ -97,18 +100,23 @@ impl Scope {
     /// What this and `other` cover together.
     pub(super) fn and(self, other: Scope) -> Scope {
         match (self, other) {
+            (Scope::Everything, _) | (_, Scope::Everything) => Scope::Everything,
             (Scope::Pushed(mut changes), Scope::Pushed(more)) => {
                 changes.add(more);
                 Scope::Pushed(changes)
             }
-            _ => Scope::Everything,
+            (Scope::Check(mut changes), Scope::Check(more) | Scope::Pushed(more))
+            | (Scope::Pushed(mut changes), Scope::Check(more)) => {
+                changes.add(more);
+                Scope::Check(changes)
+            }
         }
     }
 
     /// Whether the pass reads the folder tree's changes.
     pub(super) fn tree(&self) -> bool {
         match self {
-            Scope::Everything => true,
+            Scope::Everything | Scope::Check(_) => true,
             Scope::Pushed(changes) => changes.tree,
         }
     }
@@ -116,8 +124,16 @@ impl Scope {
     /// Whether the pass syncs the folder whose id is `ews_id`.
     pub(super) fn covers(&self, ews_id: &str) -> bool {
         match self {
-            Scope::Everything => true,
+            Scope::Everything | Scope::Check(_) => true,
             Scope::Pushed(changes) => changes.folders.contains(ews_id),
+        }
+    }
+
+    /// Whether the pass asks about that folder whatever its values are.
+    pub(super) fn names(&self, ews_id: &str) -> bool {
+        match self {
+            Scope::Everything => true,
+            Scope::Check(changes) | Scope::Pushed(changes) => changes.folders.contains(ews_id),
         }
     }
 
