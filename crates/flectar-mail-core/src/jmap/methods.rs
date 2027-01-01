@@ -30,6 +30,17 @@ pub(crate) struct Changes {
     pub more: bool,
 }
 
+impl Changes {
+    /// Whether nothing changed since `since`.
+    pub fn none_since(&self, since: &str) -> bool {
+        !self.more
+            && self.state == since
+            && self.objects.is_empty()
+            && self.created.is_empty()
+            && self.destroyed.is_empty()
+    }
+}
+
 /// A /changes call of `kind` in the server's `account` since `since`, and
 /// gets of what it created and updated, to go at position `first` of a
 /// request. At most `page` changes come at once, so the gets keep to the

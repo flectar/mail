@@ -8325,6 +8325,55 @@ fn sync_state(record: &crate::models::ContactRecord) -> crate::models::ContactSy
     record.details.sync.clone()
 }
 
+/// A sync that finds nothing new looks once before it asks the server, and
+/// notes in one job that it did.
+#[cfg(desktop)]
+#[tokio::test]
+async fn contacts_without_news_take_two_jobs_of_the_store() {
+    let (_dir, ctx, _config) = fixture().await;
+    let pause = Pause::at("ContactCard/changes");
+    let (mut mock, server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        vec![contact_card(
+            "ada",
+            "Ada",
+            "ada@example.test",
+            &["personal"],
+        )],
+    );
+    mock.pause = Some(pause.clone());
+    let mock = mock.start().await;
+    let sync = || super::super::contacts::sync(&ctx, 1, &mock.connected);
+    assert!(sync().await);
+    let writes = ctx.db.writes();
+    let (jobs, requests) = (ctx.db.jobs(), mock.calls("request").len());
+    assert!(sync().await);
+    assert_eq!(ctx.db.jobs() - jobs, 2);
+    assert_eq!(mock.calls("request").len() - requests, 1);
+    assert!(!writes.has_changed().unwrap());
+
+    // News is asked for once.
+    server.lock().unwrap().put_card(contact_card(
+        "bob",
+        "Bob",
+        "bob@example.test",
+        &["personal"],
+    ));
+    let requests = mock.calls("request").len();
+    assert!(sync().await);
+    assert_eq!(mock.calls("request").len() - requests, 1);
+    assert_eq!(saved_contacts(&ctx).await.len(), 2);
+
+    // An edit made while the server answers goes up with the same sync.
+    let edit = edit_contact(&ctx, "Ada", |record| {
+        record.details.emails[0].value = "ada@new.example".into();
+    });
+    assert!(pause.during(sync(), edit).await);
+    assert_eq!(mock.calls("ContactCard/set").len(), 1);
+    assert_eq!(contact(&ctx, "Ada").await.email, "ada@new.example");
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn contact_edits_upload_and_read_back() {
     let (_dir, ctx, _config) = fixture().await;
