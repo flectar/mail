@@ -6955,6 +6955,17 @@ impl Core {
         self.credentials.ask_again();
     }
 
+    /// The user asks for a check of these accounts, or of every account with
+    /// `None`: [`Self::sync_accounts`], which reads the accounts' folders too.
+    pub async fn check_accounts(&self, account_ids: Option<&[i64]>) -> Result<()> {
+        for (id, handle) in self.handles.read().await.iter() {
+            if account_ids.is_none_or(|ids| ids.contains(id)) {
+                handle.ask_for_folder_list();
+            }
+        }
+        self.sync_accounts(account_ids).await
+    }
+
     /// Checks these accounts for new mail now, or every account with `None`,
     /// and waits until each has finished its Inbox pass. The accounts sync in
     /// parallel. Accounts without a running worker, such as one still waiting
@@ -22710,6 +22721,16 @@ mod sync_accounts_tests {
         // An account still waiting for its sign-in has no worker to ask.
         core.sync_accounts(Some(&[1, 9])).await.unwrap();
         assert_eq!(take(), [1]);
+        // Only a check the user asks for reads the folder lists too (#2156).
+        let folders = async || {
+            let handles = core.handles.read().await;
+            [1, 2].map(|id| handles[&id].takes_folder_list_ask())
+        };
+        assert_eq!(folders().await, [false, false]);
+        core.check_accounts(Some(&[2])).await.unwrap();
+        assert_eq!((take(), folders().await), (vec![2], [false, true]));
+        core.check_accounts(None).await.unwrap();
+        assert_eq!((take(), folders().await), (vec![1, 2], [true, true]));
         assert!(matches!(
             core.sync_accounts(Some(&[9])).await,
             Err(CoreError::NotFound(_))
@@ -34471,6 +34492,52 @@ mod body_read_again_tests {
         };
         assert_eq!(file.filename.as_deref(), Some("Original message.eml"));
         assert!(!marked(&core, id).await);
+    }
+
+    /// A message whose HTML shows nothing shows its plain text, also one kept
+    /// before, and a reply, a forward and a translation take the text too
+    /// (#2153). What is stored stays, and so does a draft.
+    #[tokio::test]
+    async fn html_that_shows_nothing_gives_way_to_the_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let id = kept(&core, None).await;
+        let blank = "<html><head></head><body><p><br></p></body></html>";
+        let picture = "<p><img src=\"https://example.com/a.png\"></p>";
+        let store = async |html: &'static str, draft: bool| {
+            let stored = core.db.write(move |conn| {
+                conn.execute("DELETE FROM bodies_to_read_again", [])?;
+                conn.execute("UPDATE messages SET is_draft = ?1", [draft])?;
+                conn.execute("UPDATE message_bodies SET html_body = ?1", [html])?;
+                Ok(())
+            });
+            stored.await.unwrap();
+        };
+        let taken = async || {
+            let shown = core.get_body(id).await.unwrap();
+            assert_eq!(shown.text_body.as_deref(), Some("Outer body."));
+            let quoted = core.get_body_for_compose(id).await.unwrap();
+            assert_eq!(quoted.html_body, shown.html_body);
+            let stored = core.get_stored_body_for_compose(id).await.unwrap();
+            assert_eq!(stored.detail.html_body, shown.html_body);
+            let thread = core.get_thread(shown.thread_id).await.unwrap();
+            assert_eq!(thread.messages[0].html_body, shown.html_body);
+            shown.html_body
+        };
+        store(blank, false).await;
+        assert_eq!(taken().await, None);
+        let stored = core.db.read(|conn| {
+            let html = "SELECT html_body FROM message_bodies";
+            Ok(conn.query_row(html, [], |row| row.get::<_, String>(0))?)
+        });
+        assert_eq!(stored.await.unwrap(), blank);
+        store(picture, false).await;
+        assert_eq!(taken().await.as_deref(), Some(picture));
+        store(blank, true).await;
+        let draft = core.get_body(id).await.unwrap();
+        assert_eq!(draft.html_body.as_deref(), Some(blank));
     }
 
     /// A reply, a forward and Edit as New take the body as it was written,

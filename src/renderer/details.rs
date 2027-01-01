@@ -5,7 +5,10 @@
 //! gets a default one, and find in page and links within the message open the
 //! sections that hide what they land on.
 
-use super::{quotes, semantics::visible};
+use super::{
+    quotes,
+    semantics::{shows, visible},
+};
 use blitz_dom::{BaseDocument, Node, NodeId, local_name, qual_name};
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
@@ -264,15 +267,14 @@ pub(super) fn searchable(document: &BaseDocument) -> Vec<Searchable> {
             continue;
         };
         // A child of a `visibility: hidden` element may be visible again.
-        let shown = visible(node);
-        if shown
+        if shows(document, node)
             && node
                 .element_data()
                 .is_some_and(|element| element.inline_layout_data.is_some())
         {
             runs.push(Searchable::Shown(id));
         }
-        if shown && is_details(node) && !is_open(node) {
+        if visible(node) && is_details(node) && !is_open(node) {
             stack.push(Step::Hidden(id));
         }
         if let Some(children) = node.layout_children.borrow().as_deref() {

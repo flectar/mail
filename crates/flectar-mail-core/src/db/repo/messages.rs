@@ -1744,12 +1744,15 @@ pub fn store_written_body(
 /// message. A draft keeps what was written here.
 pub(crate) const READ_WHOLE: &str = "(m.raw_path IS NOT NULL AND m.is_draft = 0)";
 
-/// The text and HTML of a kept body, from its columns and [`READ_WHOLE`].
+/// The text and HTML of a kept body, from its columns and [`READ_WHOLE`]. HTML
+/// that shows nothing beside the text is left out, here and in
+/// [`detail_from_row`], so that all that takes a body takes the same (#2153).
 pub(crate) fn kept_body(row: &rusqlite::Row) -> rusqlite::Result<(Option<String>, Option<String>)> {
     let (text, mut html): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
     if row.get(2)? {
         html = crate::mime::without_parsed_text(html, text.as_deref());
     }
+    let html = crate::mime::without_blank_html(html, text.as_deref());
     Ok((text, html))
 }
 
@@ -2480,6 +2483,10 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     let mut html_body: Option<String> = row.get("html_body")?;
     if row.get("read_whole")? {
         html_body = crate::mime::without_parsed_text(html_body, text_body.as_deref());
+    }
+    // A draft stays as it was written.
+    if !row.get::<_, bool>("is_draft")? {
+        html_body = crate::mime::without_blank_html(html_body, text_body.as_deref());
     }
     let text_repair = super::text_readings::text_repair(
         row.get("text_repair")?,

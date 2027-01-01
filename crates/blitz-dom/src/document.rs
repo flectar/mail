@@ -2980,15 +2980,28 @@ impl BaseDocument {
         }
     }
 
-    /// The text of `range` in an inline formatting context, leaving out text
-    /// whose `visibility` hides it, as browsers do when copying.
-    fn visible_text(
+    /// Whether `visibility` hides the text of `id`. It inherits, so the nearest
+    /// node with a style has the value.
+    pub fn hides_text(&self, id: NodeId) -> bool {
+        use style::computed_values::visibility::T as Visibility;
+        let mut current = Some(id);
+        while let Some(node) = current.and_then(|id| self.get_node(id)) {
+            if let Some(styles) = node.primary_styles() {
+                return styles.get_inherited_box().visibility != Visibility::Visible;
+            }
+            current = node.parent;
+        }
+        false
+    }
+
+    /// The parts of `range` in an inline formatting context that show nothing,
+    /// sorted: text that `visibility` hides, and what the layout added.
+    pub fn unseen_text(
         &self,
         inline_layout: &crate::node::TextLayout,
         range: std::ops::Range<usize>,
-    ) -> String {
-        use style::computed_values::visibility::T as Visibility;
-        let mut hidden: Vec<std::ops::Range<usize>> = Vec::new();
+    ) -> Vec<std::ops::Range<usize>> {
+        let mut unseen: Vec<std::ops::Range<usize>> = Vec::new();
         let mut last: Option<(NodeId, bool)> = None;
         for line in inline_layout.layout.lines() {
             for run in line.runs() {
@@ -2999,38 +3012,42 @@ impl BaseDocument {
                     }
                     // A run can mix styles, so each cluster is checked.
                     let brush = cluster.style().brush;
-                    if brush.generated != crate::node::GeneratedText::None {
-                        // An inline element's edge is laid out as a
-                        // placeholder character that isn't the document's.
-                        hidden
-                            .push(text_range.start.max(range.start)..text_range.end.min(range.end));
-                        continue;
-                    }
-                    let id = brush.id;
-                    let is_hidden = match last {
-                        Some((last_id, is_hidden)) if last_id == id => is_hidden,
-                        _ => {
-                            let is_hidden = self
-                                .get_node(id)
-                                .and_then(|node| node.primary_styles())
-                                .is_some_and(|styles| {
-                                    styles.get_inherited_box().visibility != Visibility::Visible
-                                });
-                            last = Some((id, is_hidden));
-                            is_hidden
-                        }
-                    };
-                    if is_hidden {
-                        hidden
+                    // An inline element's edge is laid out as a placeholder
+                    // character that isn't the document's.
+                    let is_unseen = brush.generated != crate::node::GeneratedText::None
+                        || match last {
+                            Some((id, hidden)) if id == brush.id => hidden,
+                            _ => {
+                                let hidden = self.hides_text(brush.id);
+                                last = Some((brush.id, hidden));
+                                hidden
+                            }
+                        };
+                    if is_unseen {
+                        unseen
                             .push(text_range.start.max(range.start)..text_range.end.min(range.end));
                     }
                 }
             }
         }
+        unseen.sort_by_key(|range| range.start);
+        unseen
+    }
+
+    /// The text of `range` in an inline formatting context, leaving out text
+    /// whose `visibility` hides it, as browsers do when copying.
+    fn visible_text(
+        &self,
+        inline_layout: &crate::node::TextLayout,
+        range: std::ops::Range<usize>,
+    ) -> String {
         // A preserved tab is laid out as the spaces up to its tab stop, and
         // copies as the tab.
-        let mut replaced: Vec<(std::ops::Range<usize>, &str)> =
-            hidden.into_iter().map(|hidden| (hidden, "")).collect();
+        let mut replaced: Vec<(std::ops::Range<usize>, &str)> = self
+            .unseen_text(inline_layout, range.clone())
+            .into_iter()
+            .map(|hidden| (hidden, ""))
+            .collect();
         for tab in &inline_layout.tabs {
             let tab = tab.start.max(range.start)..tab.end.min(range.end);
             if !tab.is_empty()

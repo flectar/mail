@@ -10,7 +10,10 @@
 //! without changing how the message looks, and in a message that adds
 //! nothing to it.
 
-use super::{details, semantics::visible};
+use super::{
+    details,
+    semantics::{left_out, visible},
+};
 use blitz_dom::{
     Attribute, BaseDocument, LocalName, Node, NodeId, QualName, local_name, qual_name,
 };
@@ -181,11 +184,13 @@ impl super::GpuEmailRenderer {
         let summary = details::summary_of(document, section(document)?)?;
         // It can lie in a part that the sender hid or in a closed section.
         let hidden = document.node_chain(summary).into_iter().any(|id| {
-            document.get_node(id).is_none_or(|node| !visible(node))
+            document.get_node(id).is_none_or(left_out)
                 || details::hidden_by_closed_section(document, id)
         });
         let drawn = words_of_button(document).unwrap_or(summary);
-        let node = document.get_node(drawn).filter(|_| !hidden)?;
+        let node = document
+            .get_node(drawn)
+            .filter(|node| !hidden && visible(node))?;
         let origin = node.absolute_position(0.0, 0.0);
         let size = node.final_layout().size;
         let (_, open) = details::summarized_section(document, summary)?;

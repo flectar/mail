@@ -277,6 +277,8 @@ struct LineRun {
     /// The run's advance across the line's height.
     extent: Rect,
     shadows: Option<Arc<[TextShadow]>>,
+    /// `visibility` hides it: it takes its room and nothing of it is drawn.
+    hidden: bool,
 }
 
 /// A glyph run under an underline or overline on the current line.
@@ -648,7 +650,7 @@ fn ink_gaps(
     bottom: f64,
     dilation: f64,
 ) -> Vec<(f64, f64)> {
-    let mut gaps = Vec::new();
+    let mut gaps = inked.hidden.to_vec();
     let (band_top, band_bottom) = (top + 0.5, (bottom - 0.5).max(top + 0.5));
     for run in inked.runs {
         if !inked.boxes[run.boxes.clone()].contains(&index) {
@@ -674,15 +676,32 @@ fn ink_gaps(
             }
         }
     }
-    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(gaps.len());
-    for gap in gaps {
+    merged(gaps)
+}
+
+/// `spans` sorted, with those that touch made one.
+fn merged(mut spans: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
+    for span in spans {
         match merged.last_mut() {
-            Some(last) if gap.0 <= last.1 => last.1 = last.1.max(gap.1),
-            _ => merged.push(gap),
+            Some(last) if span.0 <= last.1 => last.1 = last.1.max(span.1),
+            _ => merged.push(span),
         }
     }
     merged
+}
+
+/// Where text that `visibility` hides lies on a line, sorted and merged.
+fn hidden_spans(doc: &BaseDocument, line: &Line<'_, TextBrush>) -> Vec<(f64, f64)> {
+    let spans = line.items().filter_map(|item| match item {
+        PositionedLayoutItem::GlyphRun(run) if doc.hides_text(run.style().brush.id) => {
+            let start = f64::from(run.offset());
+            Some((start, start + f64::from(run.advance())))
+        }
+        _ => None,
+    });
+    merged(spans.collect())
 }
 
 /// Paint the decorations accumulated for one line, one line per decorating
@@ -853,7 +872,7 @@ fn flush_line_decorations(
                     brush: &brush,
                     style: deco.style,
                     double_offset: (thickness + 1.0).floor(),
-                    gaps: &[],
+                    gaps: inked.hidden,
                 },
             );
         }
@@ -980,7 +999,8 @@ pub(crate) fn stroke_text<'a>(
                 }
 
                 // Highlights repaint text without its shadows.
-                let shadows = if color_override.is_some() {
+                let hidden = doc.hides_text(style.brush.id);
+                let shadows = if color_override.is_some() || hidden {
                     None
                 } else {
                     stack.last().and_then(|entry| entry.text_shadows.clone())
@@ -988,9 +1008,9 @@ pub(crate) fn stroke_text<'a>(
 
                 // The run's ink, to skip runs that can't reach the viewport and
                 // to place shadows. A font without usable bounds is never skipped.
-                let mut culled = false;
+                let mut culled = hidden;
                 let mut ink = None;
-                if viewport.is_some() || shadows.is_some() {
+                if !hidden && (viewport.is_some() || shadows.is_some()) {
                     let mut glyphs = glyph_run.positioned_glyphs();
                     match glyphs.next() {
                         None => culled = true,
@@ -1048,6 +1068,7 @@ pub(crate) fn stroke_text<'a>(
                         f64::from(line_metrics.block_max_coord),
                     ),
                     shadows,
+                    hidden,
                 });
 
                 // Accumulate this run's contribution to each decorating box on its ancestor
@@ -1108,7 +1129,8 @@ pub(crate) fn stroke_text<'a>(
 
                 // Keep the glyphs an underline or overline over this run skips.
                 // CJK text keeps the line whole, as in Blink.
-                let skips_ink = inked_boxes.len() > boxes_start
+                let skips_ink = !hidden
+                    && inked_boxes.len() > boxes_start
                     && !text.get(run.text_range()).is_some_and(|run_text| {
                         run_text.chars().any(crate::ink_skip::never_skips_ink)
                     });
@@ -1160,7 +1182,15 @@ pub(crate) fn stroke_text<'a>(
             acc.max_x = acc.max_x.min(content_x1.max(acc.min_x));
         }
 
+        let hidden = merged(
+            line_runs
+                .iter()
+                .filter(|run| run.hidden)
+                .map(|run| (run.extent.x0, run.extent.x1))
+                .collect(),
+        );
         let inked = InkedLine {
+            hidden: &hidden,
             runs: inked_runs,
             glyphs: inked_glyphs,
             coords: inked_coords,
@@ -1453,6 +1483,10 @@ fn outside_viewport(painted: Rect, viewport: Rect) -> bool {
 
 /// The glyphs a line's underlines and overlines skip.
 struct InkedLine<'a> {
+    /// Where the line's hidden text is, sorted and disjoint. Decorations leave
+    /// it out, and are placed as if it were visible (CSS Text Decoration 3,
+    /// section 2).
+    hidden: &'a [(f64, f64)],
     runs: &'a [InkedRun],
     glyphs: &'a [(u32, f32, f32)],
     coords: &'a [i16],
@@ -1479,14 +1513,16 @@ fn synthetic_bold(font_size: f64) -> kurbo::Vec2 {
 /// is selected: after a `<br>` (where Parley draws a narrower box), after a
 /// word wrapped within itself, and after the text when the selection
 /// `continues` beyond it. A wrap after white space needs none, as the
-/// highlighted space shows it.
+/// highlighted space shows it. Hidden text isn't marked, nor a line break
+/// after it.
 pub fn text_selection_rects(
+    doc: &BaseDocument,
     layout: &Layout<TextBrush>,
     selection_start: usize,
     selection_end: usize,
     continues: bool,
 ) -> Vec<(usize, Rect)> {
-    let mut rects = text_range_rects(layout, selection_start, selection_end);
+    let mut rects = text_range_rects(doc, layout, selection_start, selection_end);
 
     let line_count = layout.len();
     for (index, line) in layout.lines().enumerate() {
@@ -1523,6 +1559,7 @@ pub fn text_selection_rects(
             .end
             .checked_sub(1)
             .and_then(|index| parley::Cluster::from_byte_index(layout, index))
+            .filter(|cluster| !doc.hides_text(cluster.style().brush.id))
             .and_then(|cluster| space_advance(&cluster.run()))
         else {
             continue;
@@ -1551,8 +1588,10 @@ pub fn text_selection_rects(
 
 /// The rectangles of a byte range of a layout's text, with the line each is
 /// on, from Parley's selection geometry. A letter is marked with all that is
-/// drawn as one with it, also where the range ends before its vowel sign.
+/// drawn as one with it, also where the range ends before its vowel sign, and
+/// hidden text isn't marked.
 pub(crate) fn text_range_rects(
+    doc: &BaseDocument,
     layout: &Layout<TextBrush>,
     start: usize,
     end: usize,
@@ -1565,11 +1604,28 @@ pub(crate) fn text_range_rects(
     let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
     let focus = Cursor::from_byte_index(layout, end, Affinity::Upstream);
     let mut rects = Vec::new();
+    let mut hidden = (usize::MAX, Vec::new());
     Selection::new(anchor, focus).geometry_with(layout, |rect, line_idx| {
-        rects.push((
-            line_idx,
-            kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1),
-        ));
+        if hidden.0 != line_idx {
+            let spans = layout
+                .get(line_idx)
+                .map(|line| hidden_spans(doc, &line))
+                .unwrap_or_default();
+            hidden = (line_idx, spans);
+        }
+        let mut start = rect.x0;
+        for &(hidden_start, hidden_end) in &hidden.1 {
+            if hidden_end <= start || hidden_start >= rect.x1 {
+                continue;
+            }
+            if hidden_start > start {
+                rects.push((line_idx, Rect::new(start, rect.y0, hidden_start, rect.y1)));
+            }
+            start = hidden_end;
+        }
+        if start < rect.x1 || start == rect.x0 {
+            rects.push((line_idx, Rect::new(start, rect.y0, rect.x1, rect.y1)));
+        }
     });
     rects
 }

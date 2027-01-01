@@ -1561,7 +1561,8 @@ fn whole_paragraph_handles_touch_the_letters_inside_the_isolate() {
     let first = text::handle_cursor(inline, 0, Affinity::Downstream);
     let last = text::handle_cursor(inline, inline.text.len(), Affinity::Upstream);
     assert_eq!(&inline.text[first.index()..last.index()], "Ada");
-    let rects = blitz_paint::text_selection_rects(&inline.layout, 0, inline.text.len(), false);
+    let rects =
+        blitz_paint::text_selection_rects(&doc, &inline.layout, 0, inline.text.len(), false);
     assert_eq!(rects.len(), 1);
     close(
         first.geometry(&inline.layout, 1.).x0 as f32,
@@ -1606,7 +1607,7 @@ fn arrow_keys_take_one_press_for_each_letter_across_a_line_wrap() {
     assert!(layout.get(1).unwrap().text_range().contains(&down.0));
     let up = step(down.0, down.1, NamedKey::ArrowUp);
     assert!(up.0 < wrap);
-    let rects = blitz_paint::text_selection_rects(layout, 0, wrap, false);
+    let rects = blitz_paint::text_selection_rects(&doc, layout, 0, wrap, false);
     assert!(!rects.is_empty() && rects.iter().all(|(line, _)| *line == 0));
 }
 
@@ -1620,13 +1621,13 @@ fn mixed_search_and_touch_use_the_same_visible_clusters_as_links() {
     let a = node(&doc, "#a");
     let inline = text::inline(&doc, r.id).unwrap();
     let matches: Vec<_> =
-        text::matches(inline, &text_search::Sought::new("مرحبا ada اليوم")).collect();
+        text::matches(&doc, inline, &text_search::Sought::new("مرحبا ada اليوم")).collect();
     assert_eq!(matches.len(), 1);
     assert_eq!(
         inline.document_text(matches[0].clone()).unwrap(),
         "مرحبا Ada اليوم"
     );
-    let word = text::matches(inline, &text_search::Sought::new("ada"))
+    let word = text::matches(&doc, inline, &text_search::Sought::new("ada"))
         .next()
         .unwrap();
     let at =
@@ -1660,7 +1661,7 @@ fn logical_copy_spans_and_disjoint_find_highlights_cover_the_same_letters() {
     );
     let p = node(&doc, "#p").id;
     let inline = text::inline(&doc, p).unwrap();
-    let range = text::matches(inline, &text_search::Sought::new("ום ada"))
+    let range = text::matches(&doc, inline, &text_search::Sought::new("ום ada"))
         .next()
         .unwrap();
     let parts = text::spans(inline, range.clone());
@@ -1669,7 +1670,7 @@ fn logical_copy_spans_and_disjoint_find_highlights_cover_the_same_letters() {
     // The logical prefix of the LTR link lies to the left of the *unselected*
     // suffix. Neither the selection nor the search paint may fill that gap.
     let mut rects =
-        blitz_paint::text_selection_rects(&inline.layout, range.start, range.end, false);
+        blitz_paint::text_selection_rects(&doc, &inline.layout, range.start, range.end, false);
     rects.sort_by(|a, b| a.1.x0.total_cmp(&b.1.x0));
     assert_eq!(rects.len(), 2, "{rects:?}");
     let (left, right) = (rects[0].1, rects[1].1);
@@ -1710,11 +1711,11 @@ fn a_match_that_ends_inside_a_cluster_is_marked_whole() {
     {
         let inline = text::inline(&doc, node(&doc, id).id).unwrap();
         let sought = text_search::Sought::new(words);
-        let mut found = text::matches(inline, &sought);
+        let mut found = text::matches(&doc, inline, &sought);
         assert_eq!(found.next(), Some(0..words.len()));
         assert_eq!(found.next(), None);
         let marks = |end| {
-            let rects = blitz_paint::text_selection_rects(&inline.layout, 0, end, false);
+            let rects = blitz_paint::text_selection_rects(&doc, &inline.layout, 0, end, false);
             rects.iter().map(|(_, rect)| rect.width()).sum::<f64>()
         };
         assert!(marks(words.len()) > 0.0, "{words}");
@@ -4257,4 +4258,150 @@ fn a_tall_image_is_not_decoded_for_a_closed_document() {
         let content = doc.get_node(content).unwrap().element_data().unwrap();
         assert_eq!(!content.has_loaded_content_image(), close, "content: url()");
     }
+}
+
+/// Whether anything but the white page is painted in a column of `pixels`.
+fn columns_with_paint(pixels: &[u8]) -> Vec<bool> {
+    (0..400)
+        .map(|x| {
+            (0..300).any(|y| {
+                let pixel = &pixels[(y * 400 + x) * 4..][..4];
+                pixel[3] != 0 && pixel != [255; 4]
+            })
+        })
+        .collect()
+}
+
+/// CSS Display 3, section 4: hidden text takes its room and shows nothing,
+/// and neither do the lines, shadows and hyphens that belong to it.
+#[test]
+fn hidden_words_leave_a_gap_in_their_line() {
+    let words = |style: &str, hidden: &str| {
+        format!(
+            "<p style='margin:0;font:20px/30px sans-serif;{style}'>one \
+             <span id=h style='{hidden}'>gypsy</span> two</p>"
+        )
+    };
+    for style in [
+        "",
+        "text-decoration:underline",
+        "text-decoration:line-through",
+        "text-decoration:overline double",
+        "text-decoration:underline dashed",
+        "text-shadow:1px 1px red;text-decoration:underline",
+    ] {
+        for hidden in [
+            "visibility:hidden",
+            "visibility:collapse",
+            "visibility:hidden;text-decoration:underline;background:blue",
+        ] {
+            let mut shown = document(&words(style, ""));
+            let mut doc = document(&words(style, hidden));
+            let inline = text::inline(&doc, node(&doc, "p").id).unwrap();
+            let x = |at| {
+                Cursor::from_byte_index(&inline.layout, at, Affinity::Downstream)
+                    .geometry(&inline.layout, 1.0)
+                    .x0
+            };
+            let gap = x(4).ceil() as usize + 2..x(9).floor() as usize - 2;
+            let after = x(10).ceil() as usize;
+            assert!(gap.len() > 30);
+            let before = columns_with_paint(&paint(&mut shown));
+            assert!(before[gap.clone()].contains(&true), "{style}");
+            let painted = columns_with_paint(&paint(&mut doc));
+            assert!(!painted[gap.clone()].contains(&true), "{style} {hidden}");
+            // The words around it stay where they were.
+            assert_eq!(painted[..gap.start - 4], before[..gap.start - 4]);
+            assert_eq!(painted[after + 2..], before[after + 2..]);
+        }
+    }
+    let soft = "<p style='margin:0;width:60px;font:20px/30px sans-serif;visibility:hidden'>\
+                extra&shy;ordinary</p>";
+    assert!(!columns_with_paint(&paint(&mut document(soft))).contains(&true));
+}
+
+/// CSS Display 3, section 4: what is visible in something hidden shows.
+#[test]
+fn visible_content_in_a_hidden_box_shows_and_is_hit() {
+    let mut doc = document(
+        "<div id=hidden style='visibility:hidden;background:red;border:5px solid red;\
+         outline:3px solid red;box-shadow:0 0 0 4px red;width:200px;height:100px'>\
+         <div id=shown style='visibility:visible;background:rgb(0,0,255);width:50px;height:40px'>\
+         </div></div>\
+         <p id=line style='visibility:hidden;margin:0;font:20px/30px sans-serif'>no \
+         <b id=b style='visibility:visible'>yes</b></p>\
+         <ul style='visibility:hidden'><li>no</li></ul>\
+         <table style='border-spacing:0;visibility:hidden'>\
+         <tr style='background:red'><td style='width:60px;height:30px;border:2px solid red'></td></tr>\
+         <tr style='background:rgb(0,255,0);visibility:visible'><td style='height:20px'></td></tr>\
+         </table>",
+    );
+    let pixels = paint(&mut doc);
+    let red = |pixel: &[u8; 4]| pixel[0] > 200 && pixel[1] < 90 && pixel[2] < 90;
+    assert_eq!(bounds_where(&pixels, red), None);
+    let blue = bounds_where(&pixels, |pixel| *pixel == [0, 0, 255, 255]);
+    assert_eq!(blue, Some((5, 5, 54, 44)));
+    let green = bounds_where(&pixels, |pixel| *pixel == [0, 255, 0, 255]).unwrap();
+    assert_eq!(green.3 - green.1, 19);
+
+    let hit = |x, y| doc.hit(x, y).map(|hit| hit.node_id);
+    assert_eq!(hit(20.0, 20.0), Some(node(&doc, "#shown").id));
+    assert_ne!(hit(150.0, 80.0), Some(node(&doc, "#hidden").id));
+    let line = node(&doc, "#line");
+    let inline = text::inline(&doc, line.id).unwrap();
+    let at = |at| {
+        Cursor::from_byte_index(&inline.layout, at, Affinity::Downstream)
+            .geometry(&inline.layout, 1.0)
+            .x0 as f32
+    };
+    let y = line.absolute_position(0.0, 0.0).y + 15.0;
+    let b = node(&doc, "#b").id;
+    assert!(
+        doc.hit(at(4), y)
+            .is_some_and(|hit| hit.is_text && doc.node_chain(hit.node_id).contains(&b))
+    );
+    assert!(doc.hit(at(0) + 2.0, y).is_none_or(|hit| !hit.is_text));
+    // The words in the hidden part aren't painted, the bold one is.
+    let columns: Vec<bool> = (0..400)
+        .map(|x| {
+            (y as usize - 15..y as usize + 15).any(|y| {
+                let pixel = &pixels[(y * 400 + x) * 4..][..4];
+                pixel[3] != 0 && pixel != [255; 4]
+            })
+        })
+        .collect();
+    assert!(!columns[..at(3) as usize - 1].contains(&true));
+    assert!(columns[at(3) as usize..].contains(&true));
+}
+
+/// A selection and the marks of a search leave hidden words out, as copying does.
+#[test]
+fn hidden_words_are_neither_marked_nor_found() {
+    let mut doc = document(
+        "<p id=p style='margin:0;font:20px/30px sans-serif'>one \
+         <span style='visibility:hidden'>secret</span> two</p>",
+    );
+    let p = node(&doc, "#p").id;
+    {
+        let inline = text::inline(&doc, p).unwrap();
+        let end = inline.text.len();
+        let hidden = inline.text.find("secret").unwrap();
+        assert_eq!(
+            doc.unseen_text(inline, 0..end).first().unwrap().start,
+            hidden
+        );
+        let found = |words| text::matches(&doc, inline, &text_search::Sought::new(words)).count();
+        assert_eq!((found("one"), found("secret"), found("two")), (1, 0, 1));
+        let rects = blitz_paint::text_selection_rects(&doc, &inline.layout, 0, end, false);
+        assert_eq!(rects.len(), 2, "{rects:?}");
+        let at = |at| {
+            Cursor::from_byte_index(&inline.layout, at, Affinity::Downstream)
+                .geometry(&inline.layout, 1.0)
+                .x0 as f32
+        };
+        close(rects[0].1.x1 as f32, at(hidden));
+        close(rects[1].1.x0 as f32, at(hidden + 6));
+        doc.set_text_selection(p, 0, p, end);
+    }
+    assert_eq!(doc.get_selected_text().as_deref(), Some("one  two"));
 }

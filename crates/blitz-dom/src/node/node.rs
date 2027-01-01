@@ -1461,21 +1461,17 @@ impl Node {
         use style::computed_values::pointer_events::T as PointerEvents;
         use style::computed_values::visibility::T as Visibility;
 
-        // Don't hit on visbility:hidden elements
-        if let Some(style) = self.primary_styles() {
-            if matches!(
-                style.clone_visibility(),
-                Visibility::Hidden | Visibility::Collapse
-            ) {
-                return None;
-            }
-        }
-
         // pointer-events:none makes this element transparent to hits, but its
         // descendants are still tested (one may restore pointer-events:auto).
-        let pointer_events_none = self
+        // So does visibility:hidden, as a descendant can be visible again (CSS
+        // Display 3, section 4).
+        let hidden = self
             .primary_styles()
-            .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
+            .is_some_and(|style| style.clone_visibility() != Visibility::Visible);
+        let pointer_events_none = hidden
+            || self
+                .primary_styles()
+                .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
 
         let mut x = x - self.final_layout().location.x + self.scroll_offset().x as f32;
         let mut y = y - self.final_layout().location.y + self.scroll_offset().y as f32;
@@ -1535,6 +1531,7 @@ impl Node {
         // Descendants overwrite, so the innermost scroll container's thumb
         // wins. Thumb coords are border-box relative (unscrolled).
         if matches_self
+            && !hidden
             && let Some(sb) = self.scrollbar_at_local(
                 (x - self.scroll_offset().x as f32) as f64,
                 (y - self.scroll_offset().y as f32) as f64,
@@ -1658,6 +1655,7 @@ impl Node {
     fn inline_content_at(&self, inline: &TextLayout, x: f32, y: f32) -> Option<(NodeId, bool)> {
         use parley::{GlyphRun, PositionedLayoutItem};
         use style::computed_values::pointer_events::T as PointerEvents;
+        use style::computed_values::visibility::T as Visibility;
 
         let layout = &inline.layout;
         let scale = layout.scale();
@@ -1672,8 +1670,10 @@ impl Node {
             )
         };
         let hittable = |node: &Node| {
-            node.primary_styles()
-                .is_none_or(|style| style.clone_pointer_events() != PointerEvents::None)
+            node.primary_styles().is_none_or(|style| {
+                style.clone_pointer_events() != PointerEvents::None
+                    && style.clone_visibility() == Visibility::Visible
+            })
         };
         let mut beside_text = None;
         for line in (0..layout.len()).rev().filter_map(|i| layout.get(i)) {

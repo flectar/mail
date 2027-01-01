@@ -253,16 +253,28 @@ pub(super) fn move_cursor(
     target.or(Some((id, cursor)))
 }
 
-/// The places in `inline` that say `sought`, without what the layout added to the text, such
-/// as the box of a picture.
+/// The characters of `inline` that the reader shows, with their byte offsets: without hidden
+/// ones, and without what the layout added to the text, such as the box of a picture.
+pub(super) fn shown_chars<'a>(
+    document: &BaseDocument,
+    inline: &'a TextLayout,
+) -> impl Iterator<Item = (usize, char)> + use<'a> {
+    let all = 0..inline.text.len();
+    let mut unseen = document
+        .unseen_text(inline, all.clone())
+        .into_iter()
+        .peekable();
+    inline.document_char_indices(all).filter(move |(at, _)| {
+        while unseen.next_if(|range| range.end <= *at).is_some() {}
+        unseen.peek().is_none_or(|range| *at < range.start)
+    })
+}
+
+/// The places in `inline` that say `sought`, in the text that it shows.
 pub(super) fn matches<'a>(
+    document: &BaseDocument,
     inline: &'a TextLayout,
     sought: &'a Sought,
 ) -> impl Iterator<Item = Range<usize>> + 'a {
-    text_search::places(
-        &inline.text,
-        inline.document_char_indices(0..inline.text.len()),
-        sought,
-        true,
-    )
+    text_search::places(&inline.text, shown_chars(document, inline), sought, true)
 }

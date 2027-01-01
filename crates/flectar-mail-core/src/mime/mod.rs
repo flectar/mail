@@ -9,6 +9,7 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
 mod authentication;
+mod blank;
 mod calendar_files;
 mod embedded;
 pub mod flowed;
@@ -22,6 +23,7 @@ pub mod tnef;
 
 pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
+pub(crate) use blank::without_blank_html;
 pub(crate) use calendar_files::{CalendarPart, Calendars, calendar_part};
 pub use embedded::{
     EmbeddedHeaders, EmbeddedMessage, is_message_type, message_file_name, message_file_stem,
