@@ -1,0 +1,14 @@
+one_line_fields
+composer_focus
+composer_suggestions
+contact_form
+emoji_in_fields
+keyboard_between_fields
+password_field
+recipient_row
+right_to_left
+search_fields
+surrounding_deletion
+tall_text_fields
+text_cursor_repaint
+text_menu
