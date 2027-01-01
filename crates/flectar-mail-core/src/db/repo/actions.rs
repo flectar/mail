@@ -918,9 +918,17 @@ pub fn failed_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<serde_
 }
 
 /// End every change to occurrences of event `event_id`, those that failed
-/// for good too, as the event takes its server's copy back. Returns their
-/// payloads, oldest first.
-pub fn end_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<serde_json::Value>> {
+/// for good too, as the event takes its server's copy back.
+pub fn end_occurrences(conn: &Connection, event_id: i64) -> Result<()> {
+    for (id, _) in open_occurrences(conn, event_id)? {
+        set_state(conn, id, "done", None)?;
+    }
+    Ok(())
+}
+
+/// The changes to occurrences of event `event_id` that wait to go up or
+/// failed for good, by their ids and payloads, oldest first.
+pub fn open_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<(i64, serde_json::Value)>> {
     let mut statement = conn.prepare(&format!(
         "SELECT a.id, a.payload FROM pending_actions a
          WHERE json_extract(a.payload, '$.eventId') = ?1
@@ -936,12 +944,7 @@ pub fn end_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<serde_jso
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut ended = Vec::new();
-    for (id, payload) in changes {
-        set_state(conn, id, "done", None)?;
-        ended.push(payload);
-    }
-    Ok(ended)
+    Ok(changes)
 }
 
 /// The payloads of the account's changes to occurrences still to reach the

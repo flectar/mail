@@ -202,10 +202,12 @@ pub enum CoreEvent {
     /// meeting of a change made here, which this app tells them of by mail
     /// then (see [`crate::calendar_mail`]).
     CalendarMailOwed,
-    /// A local edit lost against the server (kept as a conflict copy).
+    /// A change made here lost against the server's version of the event. It
+    /// stays in a conflict copy when `kept`, unlike what was only deleted.
     CalendarConflict {
         event_id: i64,
         summary: Option<String>,
+        kept: bool,
     },
     /// CardDAV pull or push changed the unified contact directory.
     ContactsUpdated {

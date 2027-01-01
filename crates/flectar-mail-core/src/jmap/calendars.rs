@@ -1943,18 +1943,21 @@ impl GivenBack {
             summary,
         } = self;
         tracing::warn!(event_id, "the user may not change these dates of a series");
-        if kept {
-            bus.emit(CoreEvent::CalendarConflict { event_id, summary });
-        }
+        bus.emit(CoreEvent::CalendarConflict {
+            event_id,
+            summary,
+            kept,
+        });
     }
 }
 
 /// Gives the series `event_id` the server's copy back over the changes of
 /// its dates, as the user may not change them there, in a read-only calendar
 /// or a meeting someone else organizes, and couldn't take them back here: the
-/// server would refuse them every time, or did so for good before. Changed dates stay in a copy of the series that only
-/// this device has (see [`keep_conflict_copy`]), one for all of them, and
-/// deleted ones come back. None when no date has a change left.
+/// server would refuse them every time, or did so for good before. Changed
+/// dates stay in a copy of the series that only this device has (see
+/// [`keep_conflict_copy`]), one for all of them, and deleted ones come back.
+/// None when no date has a change left.
 fn give_dates_back(
     tx: &Connection,
     connection: &JmapConnection,
@@ -1982,27 +1985,53 @@ fn give_dates_back(
 
 /// Ends the changes of the dates of the series `row`, and writes them into
 /// its copy there, which lacks one that failed once the server's copy came
-/// over it. Whether a date is changed by them, rather than only deleted,
-/// or None without any.
+/// over it. A change whose date the series no longer has stays as it is, as
+/// nothing else would have what it says. Whether a date is changed by them,
+/// rather than only deleted, or None when none was written.
 fn end_dates(tx: &Connection, row: &mut SyncRow) -> Result<Option<bool>> {
-    let ended = repo::actions::end_occurrences(tx, row.event.id)?;
-    if ended.is_empty() {
-        return Ok(None);
-    }
+    let (ids, payloads): (Vec<_>, Vec<_>) = repo::actions::open_occurrences(tx, row.event.id)?
+        .into_iter()
+        .unzip();
+    let dates = read_dates(payloads);
     // The last change of a date says whether it is there.
     let mut changed = HashMap::new();
-    for payload in ended {
-        let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload) else {
-            continue;
-        };
-        if let Some(raw) = &row.ical_raw
-            && let Some(copy) = queued.applied(raw, &row.ical_uid, false)
+    for (at, (id, date)) in ids.into_iter().zip(&dates).enumerate() {
+        if let Some(date) = date
+            && !changed_again(date, &dates[at + 1..])
         {
-            row.ical_raw = Some(copy);
+            let copy = row
+                .ical_raw
+                .as_deref()
+                .and_then(|raw| date.applied(raw, &row.ical_uid, false));
+            if copy.is_some() {
+                row.ical_raw = copy;
+                changed.insert(date.occurrence, date.change.is_some());
+            } else if date.change.is_some() {
+                continue;
+            }
         }
-        changed.insert(queued.occurrence, queued.change.is_some());
+        repo::actions::set_state(tx, id, "done", None)?;
     }
-    Ok(Some(changed.into_values().any(|changed| changed)))
+    Ok((!changed.is_empty()).then(|| changed.into_values().any(|changed| changed)))
+}
+
+/// The queued changes of dates in `payloads`, None for one that can't be
+/// read.
+fn read_dates(payloads: Vec<Value>) -> Vec<Option<QueuedOccurrence>> {
+    payloads
+        .into_iter()
+        .map(|payload| serde_json::from_value(payload).ok())
+        .collect()
+}
+
+/// Whether `date` is a deletion that one of the `later` changes took back,
+/// made once the server's copy had brought the date here again.
+fn changed_again(date: &QueuedOccurrence, later: &[Option<QueuedOccurrence>]) -> bool {
+    date.change.is_none()
+        && later
+            .iter()
+            .flatten()
+            .any(|later| later.occurrence == date.occurrence && later.change.is_some())
 }
 
 /// Reads back the event a change just went to, `what`, with the state the
@@ -2368,35 +2397,41 @@ fn origin_takes(server: &Map<String, Value>, patch: &Map<String, Value>) -> bool
     server.get("isOrigin") != Some(&Value::Bool(false)) || changes::per_user_only(patch, server)
 }
 
-/// Whether the changes of dates of the series `event_id` that failed for good
-/// are only the organizer's to make (see [`origin_takes`]). The server has the
-/// series as `server`, and as `current` in iCalendar.
-fn failed_for_origin(
+/// What the changes of dates of the series `event_id` that failed for good
+/// change of it together, now that the server has it as `server`, and as
+/// `current` in iCalendar: nothing once it has them already, or no longer has
+/// the dates they delete. None when that can't be told, or a changed date is
+/// gone from the series, as what was changed is nowhere else.
+fn failed_patch(
     conn: &Connection,
     event_id: i64,
     server: &Map<String, Value>,
     current: Option<&str>,
-) -> Result<bool> {
-    if server.get("isOrigin") != Some(&Value::Bool(false)) {
-        return Ok(false);
-    }
+) -> Result<Option<Map<String, Value>>> {
     let (Some(row), Some(current)) = (repo::calendar::sync_row_for(conn, event_id)?, current)
     else {
-        return Ok(false);
+        return Ok(None);
     };
     let uid = &row.ical_uid;
     let mut copy = current.to_owned();
-    for payload in repo::actions::failed_occurrences(conn, event_id)? {
-        if let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload)
-            && let Some(changed) = queued.applied(&copy, uid, false)
-        {
-            copy = changed;
+    let dates = read_dates(repo::actions::failed_occurrences(conn, event_id)?);
+    for (at, date) in dates.iter().enumerate() {
+        let Some(date) = date else {
+            return Ok(None);
+        };
+        if changed_again(date, &dates[at + 1..]) {
+            continue;
+        }
+        match date.applied(&copy, uid, false) {
+            Some(changed) => copy = changed,
+            None if date.change.is_some() => return Ok(None),
+            None => {}
         }
     }
-    Ok(matches!(
-        changes::edits(current, &copy, current, server, uid),
-        Ok(Edit::Patch(patch)) if !origin_takes(server, &patch)
-    ))
+    Ok(match changes::edits(current, &copy, current, server, uid) {
+        Ok(Edit::Patch(patch)) => Some(patch),
+        _ => None,
+    })
 }
 
 /// What uploading changes came to.
@@ -2462,13 +2497,14 @@ enum Outcome {
     /// id: the copy of it here goes, so that the edit goes up as a new
     /// event next time, as when a pull tells of it.
     Lost(String),
-    /// The event deleted here stays, as the server has it: the server
-    /// changed it since, it is also in calendars this app can't take it out
-    /// of.
+    /// The event deleted here stays, as the server has it: it is also in
+    /// calendars this app can't take it out of.
     Restored(i64),
+    /// The event deleted here comes back, as the server changed it since.
+    ChangedSince(i64, Option<String>),
     /// The event deleted here stays too, as its calendar turned read-only.
     /// The changes of its dates made before that go.
-    MayNotDelete(i64),
+    MayNotDelete(i64, Option<String>),
     /// The server changed what an edit here changes, or lets only the
     /// organizer change it: the server's copy wins, and the edit stays as an
     /// event of its own (see [`keep_conflict_copy`]).
@@ -2585,7 +2621,10 @@ fn sending_of(
         // Its calendar may have turned read-only since the deletion. The
         // user can't take it back there, so the event comes back.
         if !all_writable(home, known) {
-            return Plan::Record(Outcome::MayNotDelete(row.event.id));
+            return Plan::Record(Outcome::MayNotDelete(
+                row.event.id,
+                row.event.summary.clone(),
+            ));
         }
         let changed = match (&base, &events.ical) {
             (Some(base), Some(current)) => {
@@ -2594,7 +2633,10 @@ fn sending_of(
             _ => false,
         };
         if changed {
-            return Plan::Record(Outcome::Restored(row.event.id));
+            return Plan::Record(Outcome::ChangedSince(
+                row.event.id,
+                row.event.summary.clone(),
+            ));
         }
         // An event also in calendars this app can't take it out of, as
         // those that don't show here (draft section 5: an event belongs to
@@ -3267,22 +3309,27 @@ impl<'a> Source<'a> {
                         Outcome::Restored(event_id) => {
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
                         }
-                        Outcome::MayNotDelete(event_id) => {
+                        Outcome::ChangedSince(event_id, summary) => {
+                            repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+                            conflicts.push((event_id, summary, false));
+                        }
+                        Outcome::MayNotDelete(event_id, summary) => {
                             repo::actions::end_occurrences(&tx, event_id)?;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+                            conflicts.push((event_id, summary, false));
                         }
                         Outcome::Conflict(push) => {
                             keep_conflict_copy(&tx, &push.row)?;
                             let event_id = push.row.event.id;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
-                            conflicts.push((event_id, push.row.event.summary));
+                            conflicts.push((event_id, push.row.event.summary, true));
                         }
                         Outcome::MayNotChange(mut push) => {
                             end_dates(&tx, &mut push.row)?;
                             keep_conflict_copy(&tx, &push.row)?;
                             let event_id = push.row.event.id;
                             repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
-                            conflicts.push((event_id, push.row.event.summary));
+                            conflicts.push((event_id, push.row.event.summary, true));
                         }
                         Outcome::Refused(..) => {}
                     }
@@ -3294,8 +3341,12 @@ impl<'a> Source<'a> {
         if owed {
             bus.emit(CoreEvent::CalendarMailOwed);
         }
-        for (event_id, summary) in conflicts {
-            bus.emit(CoreEvent::CalendarConflict { event_id, summary });
+        for (event_id, summary, kept) in conflicts {
+            bus.emit(CoreEvent::CalendarConflict {
+                event_id,
+                summary,
+                kept,
+            });
         }
         synced.changed = true;
         Ok(())
@@ -3303,10 +3354,12 @@ impl<'a> Source<'a> {
 
     /// Gives the series whose changed or deleted dates failed for good the
     /// server's copy back where the user may not make those changes (see
-    /// [`give_dates_back`]): no later one there would make up for them.
-    /// Whether there were any.
+    /// [`give_dates_back`]): no later one there would make up for them. Those
+    /// that change nothing of the server's any more end too. Whether there
+    /// were any.
     async fn give_failed_dates_back(&self, bus: &EventBus) -> Result<bool> {
         let connection_id = self.connection.id;
+        // Most syncs find none, and need no write.
         let failed = self
             .db
             .read(move |conn| repo::actions::events_with_failed_occurrences(conn, connection_id))
@@ -3315,29 +3368,44 @@ impl<'a> Source<'a> {
             return Ok(false);
         }
         let connection = self.connection.clone();
-        let given = self
+        let (given, settled) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let known = repo::jmap_calendars::calendars(&tx, connection_id)?;
                 let mut given = Vec::new();
-                for event_id in failed {
+                let mut settled = false;
+                // Read again, as another change of a date may wait by now.
+                for event_id in repo::actions::events_with_failed_occurrences(&tx, connection_id)? {
                     let events = repo::jmap_calendars::row_events(&tx, &connection, event_id)?;
                     let Some((_, object, current)) = events.series else {
                         continue;
                     };
                     let server: Map<String, Value> = serde_json::from_str(&object)?;
-                    if !all_writable(&calendar_ids(&server), &known)
-                        || failed_for_origin(&tx, event_id, &server, current.as_deref())?
-                    {
-                        given.extend(give_dates_back(&tx, &connection, event_id)?);
+                    let writable = all_writable(&calendar_ids(&server), &known);
+                    match failed_patch(&tx, event_id, &server, current.as_deref())? {
+                        // They end without a word, like ones that wait.
+                        Some(patch) if patch.is_empty() => {
+                            repo::actions::end_occurrences(&tx, event_id)?;
+                            repo::jmap_calendars::take_server_copy(&tx, &connection, event_id)?;
+                            settled = true;
+                        }
+                        patch
+                            if !writable
+                                || patch
+                                    .as_ref()
+                                    .is_some_and(|patch| !origin_takes(&server, patch)) =>
+                        {
+                            given.extend(give_dates_back(&tx, &connection, event_id)?);
+                        }
+                        _ => {}
                     }
                 }
                 tx.commit()?;
-                Ok(given)
+                Ok((given, settled))
             })
             .await?;
-        let any = !given.is_empty();
+        let any = settled || !given.is_empty();
         for given in given {
             given.tell(bus);
         }

@@ -1785,6 +1785,11 @@ fn apply_language(app: &AppWindow, preference: &str) {
         app,
         &UiMessage::plain("Forwarded message"),
     ));
+    // The core writes it into the title of the copy (#2046).
+    flectar_mail_core::caldav::push::name_conflict_copies(line(UiMessage::detail(
+        "{} (conflict copy)",
+        "{}",
+    )));
     app.set_language_mode(language_mode.into());
     app.global::<ContactNameForm>().set_surname_first(
         ["ja", "ko", "zh"]
@@ -5880,6 +5885,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && let Some(app) = mail_update_app.upgrade()
         {
             undo::drafts_moved(&app, moved);
+        }
+        if !pending.overruled.is_empty()
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            undo::overruled(&app, pending.overruled);
         }
         // Moves and copies to another account can't be undone, so the
         // notice tells how they went, and a failure stays until it's read.
