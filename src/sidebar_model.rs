@@ -2608,7 +2608,7 @@ mod interaction_tests {
         assert_eq!(*selected_scope.borrow(), "Favorites");
         let account = control_centre(&app, "Account 1");
         click(account.0, account.1);
-        assert!(contacts.borrow().collapsed_sections.contains("account:1"));
+        assert!(contacts.borrow().collapsed_sections.contains("Account:1"));
         for delta_y in [-10_000., 1_000_000.] {
             app.window().dispatch_event(WindowEvent::PointerScrolled {
                 position: slint::LogicalPosition::new(140., 500.),
@@ -2621,10 +2621,10 @@ mod interaction_tests {
         draw();
         app.set_contacts_sidebar_collapsed(false);
         draw();
-        assert!(contacts.borrow().collapsed_sections.contains("account:1"));
+        assert!(contacts.borrow().collapsed_sections.contains("Account:1"));
         let account = control_centre(&app, "Account 1");
         click(account.0, account.1);
-        assert!(!contacts.borrow().collapsed_sections.contains("account:1"));
+        assert!(!contacts.borrow().collapsed_sections.contains("Account:1"));
 
         // Calendar source toggles survive recycling and unrelated date changes.
         let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 8).unwrap();

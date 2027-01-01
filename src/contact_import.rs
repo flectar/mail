@@ -5,7 +5,9 @@
 
 use super::*;
 use flectar_mail_core::carddav::import::MAX_FILE_BYTES;
-use flectar_mail_core::models::{ContactFileProblem, ContactImportPreview, ImportedDuplicates};
+use flectar_mail_core::models::{
+    ContactFileProblem, ContactImportPreview, ImportedDuplicates, NewContactsFor,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -143,7 +145,13 @@ impl Controller {
             let file = read_file(document.path(), MAX_FILE_BYTES).await?;
             let preview = core.preview_contact_import(file.clone()).await?;
             let destination = match account {
-                Some(account) => core.contact_destination(account).await?,
+                Some(account_id) => {
+                    let new = NewContactsFor {
+                        account_id,
+                        shared_by: None,
+                    };
+                    core.contact_destination(new).await?
+                }
                 None => None,
             };
             Ok(Some(ReadFile {

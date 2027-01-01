@@ -422,7 +422,8 @@ async fn real_server_shares_calendars_and_address_books_with_mail() {
             .await
             .unwrap();
         let id = book.clone();
-        core.change_jmap_address_books(shared, AddressBookChange::Subscribe { id, subscribed })
+        let turn_on = AddressBookChange::Subscribe { id, subscribed };
+        core.change_jmap_address_books(shared, None, turn_on)
             .await
             .unwrap();
     }
@@ -539,7 +540,11 @@ async fn real_server_shares_calendars_and_address_books_with_mail() {
         )
         .await;
     once(&core, shared, "contacts may be added", async || {
-        core.contact_destination(shared).await.unwrap()
+        let new = NewContactsFor {
+            account_id: shared,
+            shared_by: None,
+        };
+        core.contact_destination(new).await.unwrap()
     })
     .await;
     let mut grace = ada.clone();

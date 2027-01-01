@@ -21,11 +21,12 @@ use flectar_mail_core::{
         JmapAddressBooks, JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner,
         ListedMail, MailGrouping, MailHistory, MailProfile, MailProtocol, MailRights, MailRule,
         MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
-        MissingFile, PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs,
-        QueueSendResult, RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
-        SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
-        ThreadCursor, ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome,
-        View, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
+        MissingFile, NewContactsFor, PerformActionArgs, PortableAccountConfig, Provider,
+        QueueSendArgs, QueueSendResult, RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend,
+        SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings,
+        Snippet, ThreadCursor, ThreadSummary, UnfinishedRecipients, UnsubscribeOffer,
+        UnsubscribeOutcome, View, normalized_workspace_list_pane_width,
+        normalized_workspace_sidebar_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
     reply_to_line::list_to_reply_to,
@@ -4122,13 +4123,10 @@ impl CoreMailSource {
     ) -> Result<ContactRecordPage, String> {
         let favorites_only = scope == "Favorites";
         let suggestions_only = scope == "Suggestions";
-        let account_id = scope
-            .strip_prefix("Account:")
-            .and_then(|value| value.parse().ok());
         self.core
             .list_contact_record_page(
                 query,
-                account_id,
+                crate::contacts::contacts_of(&scope),
                 favorites_only,
                 suggestions_only,
                 cursor,
@@ -4167,9 +4165,9 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn contact_destination(&self, account_id: i64) -> Result<Option<String>, String> {
+    pub async fn contact_destination(&self, new: NewContactsFor) -> Result<Option<String>, String> {
         self.core
-            .contact_destination(account_id)
+            .contact_destination(new)
             .await
             .map_err(|e| e.to_string())
     }
@@ -4340,13 +4338,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// `sharer` is the server's id of whom the address book belongs to, where
+    /// someone shares it with the account.
     pub async fn change_jmap_address_books(
         &self,
         account_id: i64,
+        sharer: Option<String>,
         change: AddressBookChange,
     ) -> Result<JmapAddressBooks, String> {
         self.core
-            .change_jmap_address_books(account_id, change)
+            .change_jmap_address_books(account_id, sharer, change)
             .await
             .map_err(|error| error.to_string())
     }

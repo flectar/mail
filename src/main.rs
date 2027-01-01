@@ -3400,10 +3400,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }));
     let inbox_for_destination = Rc::clone(&state);
     let runtime_for_destination = runtime.clone();
-    contact_state.borrow_mut().destination = Some(Rc::new(move |account_id| {
+    contact_state.borrow_mut().destination = Some(Rc::new(move |new| {
         let core = inbox_for_destination.try_borrow().ok()?.core.clone()?;
         runtime_for_destination
-            .block_on(core.contact_destination(account_id))
+            .block_on(core.contact_destination(new))
             .ok()?
     }));
     contacts::install_name_form(&app, &contact_state);
@@ -3448,6 +3448,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_contact_loading_more(false);
             match update.result {
                 Ok(page) => {
+                    if contact_load_state.borrow_mut().leaves_section(&page) {
+                        contact_load_loaded.set(false);
+                        app.invoke_load_contacts();
+                        continue;
+                    }
                     {
                         let mut directory = contact_load_state.borrow_mut();
                         if update.cursor.is_none() {
@@ -3661,7 +3666,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let scope = match scope.as_str() {
             "Favorites" => "Favorites".to_owned(),
             "Suggestions" => "Suggestions".to_owned(),
-            value if value.starts_with("Account:") => value.to_owned(),
+            value if contacts::contacts_of(value).is_some() => value.to_owned(),
             _ => "All contacts".to_owned(),
         };
         if !contacts_for_scope.borrow().using_core {
@@ -3758,11 +3763,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         {
             let mut directory = contacts_for_new.borrow_mut();
-            let account_id = directory
-                .scope
-                .strip_prefix("Account:")
-                .and_then(|id| id.parse().ok());
-            contacts::open_new_contact(&app, &mut directory, account_id.into_iter().collect());
+            let new = directory.section();
+            contacts::open_new_contact(&app, &mut directory, new);
             contacts::show_destination(&app, &directory);
         }
         app.set_contact_has_selection(true);
@@ -3928,7 +3930,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if let Some(core) = core {
             let (scope, query, generation) = {
                 let mut directory = contacts_for_save.borrow_mut();
-                if promoting_suggestion {
+                if promoting_suggestion || !directory.lists(&saved) {
                     directory.scope = "All contacts".to_owned();
                 }
                 directory.begin_core_query();
@@ -6984,11 +6986,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 removal_contacts_loading.set(false);
                 {
                     let mut contacts = removal_contacts.borrow_mut();
-                    if contacts.scope == format!("Account:{account_id}") {
+                    // Its own section, or that of someone who shared theirs
+                    // with it.
+                    let shown = contacts.section();
+                    if shown.is_some_and(|shown| shown.account_id == account_id) {
                         contacts.scope = "All contacts".into();
                     }
                     contacts.begin_core_query();
                     contacts.account_counts.remove(&account_id);
+                    contacts
+                        .sharers
+                        .retain(|sharer| sharer.account_id != account_id);
                     contacts.total_count = 0;
                     contacts.favorite_count = 0;
                 }

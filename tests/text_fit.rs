@@ -840,7 +840,7 @@ fn apply_fixture(app: &AppWindow) {
         .collect(),
     ));
     let account = ContactAccountRow {
-        id: 1,
+        scope: "Account:1".into(),
         name: "Alex Morgan".into(),
         email: "alex.morgan@example.com".into(),
         initials: "AM".into(),

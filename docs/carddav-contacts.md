@@ -43,7 +43,8 @@ pending upload meets a newer version on the server.
 `Core::add_contact_from_message` saves someone a message is from or to, unless
 an entry has their address already. Where several have it, an entry of the
 message's account comes first, then one stored only on this device, then
-another account's (`contacts::saved_with_emails`).
+another account's, and last one that someone else shares
+(`contacts::saved_with_emails`).
 
 `contacts` keeps only per-address mail history for suggestions and ranking.
 Mail never changes a saved contact.
@@ -220,7 +221,9 @@ the session than the mail, the one `primaryAccounts` names for
 and how far the sync got, `jmap_address_books` the address books, and
 `jmap_cards` each card with the JSContact object the server last sent and the
 entry that shows it. A card can be in several address books
-(`jmap_card_books`).
+(`jmap_card_books`). Everyone else whose address books sync here has a row of
+their own beside the account's (see [Address books of other
+people](#address-books-of-other-people)).
 
 The entry's document is the card converted to vCard (RFC 9555, `jscontact`),
 so the contacts view, the editor, import and export treat it like a CardDAV
@@ -254,6 +257,10 @@ go up, as a patch.
   refused for those goes once more as version 1.0, or without them. One
   refused for a UID the server has already, as when the answer to an earlier
   upload got lost, links to that card.
+- A card can be changed here only while every address book it names is here and
+  lets the user write (`mayWrite`). A server refuses changes of one that is also
+  in an address book the user can't see, as when someone shares only one of the
+  two.
 - **Address books** in the account's settings reads and changes the address
   books on the server, then asks for a contacts sync, which brings the cards
   along. Make default shows only where the server lists `isDefault`, and in a
@@ -291,6 +298,82 @@ did waits for the user's choice when it differs from its card. Turned off, an
 account's JMAP contacts stay as they are and changes made here wait. Removing
 the account or moving it to another server keeps its entries as contacts on
 this device.
+
+## Address books of other people
+
+People, and teams, also share address books with a user without sharing their
+mail, or with someone who doesn't open their mailbox here. Each of them whose
+address books the user subscribes to has a row of the user's own account in
+`jmap_contact_accounts`, whose `remote_account_id` is their account and whose
+`owner_name` and `owner_address` say who they are. `directory_accounts` tells
+whose contact an entry is (`shared_by`), and Contacts has a section for each of
+them. Everything above holds for theirs, what is said of shared mailboxes too,
+with these differences.
+
+- The account's mail worker finds them as it finds [calendars of other
+  people](jmap-calendars.md#calendars-of-other-people). It asks every other
+  account of the session that has the contacts capability for its address books
+  with one AddressBook/get each, once for each session, again when
+  `sessionState` or what is here changes, and every six hours. It leaves out the
+  user's own accounts (`isPersonal`), and those whose contacts come to this
+  device with another account here, or from a CardDAV server on the same site
+  signed in as the owner, unless its address is that of a single address book.
+- An account gets a row once the user subscribes to one of its address books,
+  and loses it with the last one. On Stalwart they start unsubscribed, a team's
+  default one too, and on Cyrus subscribed. **Address books** in the account's
+  settings lists them all under their owners' names. None of them can be made
+  the default there, as that is for their owner's own new contacts.
+- An owner's name is found as for calendars. Their address is the one the server
+  schedules for, else their principal's `email`. Cyrus tells none of whoever
+  shares address books alone.
+- When an owner's mailbox opens here, or a JMAP account of theirs, it takes the
+  row over with its cards, so that favorites and changes that never reached the
+  server stay with them, and lists its address books and cards again. What other
+  accounts here had of them goes. Once the mailbox or account is removed here,
+  the ones that sync come back.
+- The worker syncs the account's own contacts first, then one owner's after
+  another's, and mail and whatever the user asks for go in between. Once the
+  server asks to wait, refuses the sign-in or can't be reached for two in a row,
+  the rest miss their turn. Like whoever's sync failed, they have it with the
+  next check, where they come first, or after an earlier pass for something
+  else, such as a change made here. A wait the server asks for holds for the
+  whole account, its mail too.
+- Another person's changes come with the account's checks, as servers push only
+  those of a team.
+- Turning off the account's contacts pauses all of them. While CardDAV syncs the
+  account's contacts there are none over JMAP, as that server lists other
+  people's address books among the user's.
+- A contact goes to someone's address book only when it's made or imported while
+  their contacts are the ones in view. It goes to their default one, or else to
+  the first that takes it, and to the account's own when none does. For an
+  address that several entries have, suggestions show the name in the user's
+  own.
+- What never reached the server stays on this device when an owner stops
+  sharing, and their card links it again when they share it later. So do an edit
+  of a contact that none of their address books here has any more, and a new
+  contact that none of them takes now. While one has a contact but the server
+  takes no more changes of it, the edit waits beside the server's version for
+  the user to choose, and a contact the user deleted there shows again
+  (`jmap_contacts::settle_refused`).
+
+A CardDAV server lists the address books shared with a user among their own
+(`carddav_addressbooks.shared_in`). Cyrus leaves out those the user isn't
+subscribed to over JMAP, and Stalwart doesn't. So that all that showed over
+CardDAV still show after **Switch to JMAP**, the account keeps the address and
+the name of each (`carried`), and their contacts stay meanwhile. When the worker
+next asks for what others share, it looks for each by its owner, whom its
+CardDAV address names, and its name, and subscribes the user to it. The cards
+then link the contacts by UID, as the account's own do. What no card links goes
+once all of the owner's are listed (`jmap_contacts::left_over`), or at once when
+none of the owner's sync here, but for changes that never reached the server.
+When an owner's account can't answer, or an outdated session lacks it or has it
+without contacts, its address books wait in `carried` for the next time, unless
+the user changes them first. The contacts of an owner whose mailbox opens here
+come along the same way, with the mailbox's own sync. So they do when a JMAP
+account of theirs is added here, and what no card links stays on this device as
+that account's own. All of that is for those at the JMAP server's own address.
+Contacts that someone shares on another CardDAV server, such as a Nextcloud,
+stay on this device as the account's own from there do.
 
 ## Upgrading from earlier versions
 

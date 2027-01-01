@@ -352,7 +352,7 @@ export component ContactsView inherits Rectangle {
                                     : entry.kind == ContactSidebarRowKind.suggestions ? (root.suggestion-count > 0 ? root.suggestion-count : "") : entry.account.count;
                                 scope: entry.kind == ContactSidebarRowKind.all ? "all"
                                     : entry.kind == ContactSidebarRowKind.favorites ? "favorites"
-                                    : entry.kind == ContactSidebarRowKind.suggestions ? "suggestions" : "Account:" + entry.account.id;
+                                    : entry.kind == ContactSidebarRowKind.suggestions ? "suggestions" : entry.account.scope;
                                 icon: entry.kind == ContactSidebarRowKind.favorites ? (SidebarMetrics.plain-icons ? Icons.star : Icons.star-filled)
                                     : entry.kind == ContactSidebarRowKind.suggestions ? Icons.history
                                     : Icons.people-filled;

@@ -12946,7 +12946,7 @@ impl Core {
     pub async fn list_contact_record_page(
         &self,
         query: String,
-        account_id: Option<i64>,
+        of: Option<ContactsOf>,
         favorites_only: bool,
         suggestions_only: bool,
         cursor: Option<ContactRecordCursor>,
@@ -12957,7 +12957,7 @@ impl Core {
                 repo::contacts::list_record_page(
                     conn,
                     &query,
-                    account_id.map(ContactsOf::Account),
+                    of,
                     favorites_only,
                     suggestions_only,
                     cursor.as_ref(),
@@ -13011,16 +13011,13 @@ impl Core {
         Ok(())
     }
 
-    /// The name of the address book `save_contact` puts a new contact of this
-    /// account in, or none when it stays on this device.
-    pub async fn contact_destination(&self, account_id: i64) -> Result<Option<String>> {
+    /// The name of the address book `save_contact` puts a new contact in, or
+    /// none when it stays on this device.
+    pub async fn contact_destination(&self, new: NewContactsFor) -> Result<Option<String>> {
         self.db
             .read(move |conn| {
-                let new = NewContactsFor {
-                    account_id,
-                    shared_by: None,
-                };
-                Ok(repo::contact_entries::destination(conn, new)?.map(|(_, name)| name))
+                let destination = repo::contact_entries::destination(conn, new)?;
+                Ok(destination.map(|(_, name)| name))
             })
             .await
     }
@@ -13034,8 +13031,9 @@ impl Core {
     }
 
     /// Save a contact. A new contact, or a promoted suggestion, created for a
-    /// single account is also uploaded to that account's address book, but a
-    /// suggestion from a shared mailbox's mail stays on this device.
+    /// single account is also uploaded to that account's address book, or to
+    /// that of whoever it was made for, but a suggestion from a shared
+    /// mailbox's mail stays on this device.
     pub async fn save_contact(&self, record: ContactRecord) -> Result<ContactRecord> {
         self.save_edited_contact(None, record)
             .await?
@@ -13566,12 +13564,15 @@ impl Core {
         jmap::contacts::address_books(&self.db, account_id, &connected).await
     }
 
-    /// Makes `change` to a JMAP account's address books on its server, and
-    /// returns them as they are then. The contacts on this device follow in
-    /// a sync of the account's contacts, which this starts.
+    /// Makes `change` to a JMAP account's address books on its server, or to
+    /// those of `sharer`, who shares them with it, by
+    /// [`models::SharedAddressBooks::remote_account_id`], and returns them all
+    /// as they are then. The contacts on this device follow in a sync of the
+    /// account's contacts, which this starts.
     pub async fn change_jmap_address_books(
         &self,
         account_id: i64,
+        sharer: Option<String>,
         change: AddressBookChange,
     ) -> Result<JmapAddressBooks> {
         self.credentials.ask_again();
@@ -13586,9 +13587,14 @@ impl Core {
             change => change,
         };
         let connected = self.jmap_contacts_client(account_id).await?;
-        let (changed, books) =
-            jmap::contacts::change_address_books(&self.db, account_id, &connected, None, &change)
-                .await?;
+        let (changed, books) = jmap::contacts::change_address_books(
+            &self.db,
+            account_id,
+            &connected,
+            sharer.as_deref(),
+            &change,
+        )
+        .await?;
         if changed {
             self.bus.emit(CoreEvent::ContactsUpdated { account_id });
         }
@@ -30238,7 +30244,11 @@ fn jmap_contacts_actions_are_send(core: &Core) {
     send(core.set_jmap_contacts_enabled(1, true));
     send(core.use_jmap_contacts(1));
     send(core.jmap_address_books(1));
-    send(core.change_jmap_address_books(1, AddressBookChange::MakeDefault { id: "a".into() }));
+    send(core.change_jmap_address_books(
+        1,
+        None,
+        AddressBookChange::MakeDefault { id: "a".into() },
+    ));
 }
 
 /// And it switches the calendars of JMAP accounts there, and manages them.
