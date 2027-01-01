@@ -92,6 +92,8 @@ struct Case {
     /// What the refresh found of the open message past its rows: its row,
     /// or that the list no longer has it. None when it did not look.
     looked: Option<bool>,
+    /// It was found as read, so the search no longer lists it.
+    read_since: bool,
     /// The refreshed rows replace the loaded ones, so the list goes on
     /// after them.
     replaced: bool,
@@ -307,6 +309,20 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
             ..Default::default()
         },
         Case {
+            name: "the last row stays in its place when an older one comes in below",
+            old: (1..=PAGE_SIZE as i32).collect(),
+            refreshed: (1..PAGE_SIZE as i32).chain([26]).collect(),
+            opened: Some(25),
+            expected: Some(25),
+            paginated: true,
+            looked: Some(true),
+            read_since: true,
+            replaced: true,
+            searching: true,
+            listed: (1..=26).collect(),
+            ..Default::default()
+        },
+        Case {
             name: "an open message the user moved goes, wherever the store has it",
             old: (1..=PAGE_SIZE as i32).collect(),
             refreshed: (101..=300).collect(),
@@ -454,7 +470,7 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
                             row.body_pending = true;
                             row
                         }),
-                        read_since: false,
+                        read_since: case.read_since,
                     })
                 }),
             },

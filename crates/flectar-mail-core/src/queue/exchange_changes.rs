@@ -546,9 +546,12 @@ impl OnExchange<'_> {
                 false
             };
             // They go out with the next plan, if there is something to change.
-            let state = if found.is_some() { "pending" } else { "done" };
             for action in actions.iter().filter(|action| !undos.contains(&action.id)) {
-                repo::actions::set_state(&tx, action.id, state, None)?;
+                if found.is_some() {
+                    repo::actions::wait_again(&tx, action.id)?;
+                } else {
+                    repo::actions::set_state(&tx, action.id, "done", None)?;
+                }
             }
             if there {
                 repo::actions::set_state(&tx, next.id, "done", None)?;

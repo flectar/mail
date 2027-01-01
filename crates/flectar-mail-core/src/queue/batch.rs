@@ -243,10 +243,7 @@ pub(crate) async fn release<Id>(ctx: &SyncCtx, on: Vec<Changed<Id>>) -> Result<(
 
 /// Lets the claimed actions `ids` wait again, as they did.
 pub(super) async fn wait_again(ctx: &SyncCtx, ids: &[i64]) -> Result<()> {
-    note_each(ctx, ids, |conn, id| {
-        repo::actions::set_state(conn, id, "pending", None)
-    })
-    .await
+    note_each(ctx, ids, repo::actions::wait_again).await
 }
 
 pub(crate) fn actions_of<Id>(on: Vec<Changed<Id>>) -> Vec<PendingAction> {

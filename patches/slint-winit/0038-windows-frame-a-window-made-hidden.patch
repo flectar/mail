@@ -1,0 +1,15 @@
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index fa46124a55..cb5b5f3e23 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -2314,7 +2314,9 @@ impl WinitWindowAdapter {
+                     .and_then(|place| place.placement)
+                     .filter(|(placement, _)| restore_window_placement(&winit_window, *placement))
+                     .map(|(_, work)| work);
+-                let only_if_lost = recreating_window
++                // One that was made hidden and shows for the first time still has the frame winit
++                // gave it.
++                let only_if_lost = (recreating_window && size_before_show.is_none())
+                     || kept_work_area.is_some_and(|work| {
+                         win32_window(&winit_window).and_then(work_area) == Some(work)
+                     });

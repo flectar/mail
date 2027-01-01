@@ -8,6 +8,7 @@ mod embedded;
 mod emoji_pictures;
 mod interaction;
 mod layout_block;
+mod place;
 mod quotes;
 #[cfg(test)]
 mod regression;
@@ -35,7 +36,7 @@ pub(crate) use layout_block::{LayoutPicture, paint_layout_block};
 use parley::layout::PositionedLayoutItem;
 pub(crate) use quotes::{
     Repeated, forget_messages as forget_opened_quotes, is_opened as quote_is_opened,
-    set_name as set_quote_name, set_opened as set_quote_opened, shows_alike,
+    set_names as set_quote_names, set_opened as set_quote_opened, shows_alike,
 };
 use semantics::*;
 #[cfg(feature = "gpu-renderer")]
@@ -80,7 +81,9 @@ const SCROLL_STEP_BUDGET: Duration = Duration::from_millis(8);
 const MAX_EMAIL_SURFACE_HEIGHT: f32 = 100_000.0;
 const LIMITED_SURFACE: &str =
     "Large message surface limited. Reader or plain text view contains the complete text.";
-const MIN_EMAIL_ZOOM: f32 = 0.5;
+pub(crate) const MIN_EMAIL_ZOOM: f32 = 0.5;
+/// The largest display scale, a phone's 4, for a message below a reply at 200%.
+const MAX_SCALE: f32 = 8.0;
 // Building a Vello scene for highly fragmented email markup can exhaust or
 // reset some graphics drivers before wgpu can return a recoverable error.
 // The software renderer uses the same bounded tile cache without submitting
@@ -125,6 +128,24 @@ const EMAIL_USER_AGENT_STYLE: &str = r#"
     width: 36px !important; height: 18px !important;
     margin: 12px 0 !important; border-radius: 9px !important;
     background-color: #dfe2e9 !important; cursor: pointer !important;
+  }
+  /* Other quotes say what they are. */
+  details[data-repeated] > summary:first-of-type > b {
+    all: unset !important;
+    display: block !important; box-sizing: border-box !important;
+    max-width: 100% !important; padding: 5px 12px !important;
+    border-radius: 14px !important;
+    background-color: #dfe2e9 !important; color: #4a5064 !important;
+    font: normal 13px/18px sans-serif !important;
+    letter-spacing: normal !important; word-spacing: normal !important;
+    text-transform: none !important; text-indent: 0 !important;
+    text-align: start !important; white-space: normal !important;
+    unicode-bidi: plaintext !important; cursor: pointer !important;
+  }
+  details[data-repeated="changed"] > summary:first-of-type,
+  details[data-repeated="missing"] > summary:first-of-type {
+    justify-content: flex-start !important; width: auto !important;
+    height: auto !important; background-color: transparent !important;
   }
   details[data-repeated] > summary:first-of-type > i {
     width: 4px !important; height: 4px !important; margin: 0 2px !important;
@@ -329,6 +350,8 @@ pub struct GpuEmailRenderer {
     pub left_end: Option<(i32, flectar_mail_core::repeated_text::RepeatedEnd)>,
     pub zoom: f32,
     pub auto_fit: bool,
+    /// How small `auto_fit` makes a message that is wider than its room.
+    least_fit: f32,
     fit_viewport: Option<(f32, f32)>,
     pub layout_width: f32,
     pub notice: Option<String>,
@@ -423,6 +446,7 @@ impl GpuEmailRenderer {
             left_end: None,
             zoom: 1.0,
             auto_fit: false,
+            least_fit: MIN_EMAIL_ZOOM,
             fit_viewport: None,
             layout_width: 520.0,
             notice: None,
@@ -560,32 +584,34 @@ impl GpuEmailRenderer {
     pub fn prepare_email_html(
         &self,
         html: &str,
-        allow_remote_override: bool,
+        allow_remote: bool,
     ) -> Result<PreparedEmail, String> {
         self.prepare_scanned_html(
             &ScannedHtml::new(html),
-            allow_remote_override,
+            allow_remote,
             &Repeated::default(),
         )
     }
 
+    /// `allow_remote` is for this message alone, whatever
+    /// `configure_resources` allows the others.
     pub fn prepare_scanned_html(
         &self,
         html: &ScannedHtml<'_>,
-        allow_remote_override: bool,
+        allow_remote: bool,
         repeated: &Repeated,
     ) -> Result<PreparedEmail, String> {
         let _runtime = self
             .resource_runtime
             .as_ref()
             .map(tokio::runtime::Handle::enter);
-        let provider = if allow_remote_override && !self.remote_resources_enabled {
+        let provider = if allow_remote != self.remote_resources_enabled {
             self.net_waker
                 .as_ref()
                 .map(|waker| {
                     crate::remote::email_image_provider_prioritized(
                         Arc::clone(waker),
-                        true,
+                        allow_remote,
                         self.resources.clone(),
                         self.resource_priorities.clone(),
                     )
@@ -1138,9 +1164,11 @@ impl GpuEmailRenderer {
     }
 
     pub fn selected_text(&self) -> Option<String> {
-        self.email
-            .as_ref()
-            .and_then(|email| email.document.get_selected_text())
+        self.email.as_ref().and_then(|email| {
+            // The words of the button there are the interface's.
+            let button = quotes::words_of_button(&email.document);
+            email.document.get_selected_text_without(button)
+        })
     }
 
     pub fn has_selection(&self) -> bool {
@@ -1243,6 +1271,15 @@ impl GpuEmailRenderer {
         }
     }
 
+    /// How small automatic fitting makes a message that is wider than its room.
+    pub(crate) fn set_least_fit(&mut self, least: f32) {
+        if self.least_fit != least {
+            self.least_fit = least;
+            self.fit_viewport = None;
+            self.dirty = true;
+        }
+    }
+
     /// Zoom a message that is wider than the reader, which is `fit` large, out
     /// to its width. `full` is the size it's measured at for that, at 100%.
     /// Returns it when the message shows with that layout, so that only
@@ -1285,7 +1322,7 @@ impl GpuEmailRenderer {
         // stylesheet above. Keep this lower bound only for genuinely authored
         // fixed-width designs, so those layouts cannot make the body illegible.
         // Any residual overflow from a fixed design remains reachable.
-        let zoom = (width / natural.max(1.0)).clamp(MIN_EMAIL_ZOOM, 1.0);
+        let zoom = (width / natural.max(1.0)).clamp(self.least_fit, 1.0);
         // The view stays as large, so it shows more of a message zoomed out.
         self.visible_scroll_y *= self.zoom / zoom;
         self.visible_height *= self.zoom / zoom;
@@ -2333,7 +2370,7 @@ struct LaidOut {
 fn layout_size(width: f32, height: f32, scale: f32, zoom: f32) -> (u32, u32, u32, u32, u32) {
     let logical_width = (width / zoom).max(1.0);
     let logical_height = (height / zoom).max(1.0);
-    let scale = scale.clamp(0.5, 4.0) * zoom;
+    let scale = scale.clamp(0.5, MAX_SCALE) * zoom;
     (
         device_pixels(logical_width * scale),
         device_pixels(logical_height * scale),
@@ -4132,7 +4169,7 @@ mod tests {
                 &format!(
                     r#"<html><body><img alt="remote pixel" src="http://{address}/pixel.png"></body></html>"#
                 ),
-                false,
+                true,
             )
             .expect("email should parse");
         renderer.set_email(prepared);

@@ -203,7 +203,8 @@ fixture_row!(SidebarRow {
     label,
     open,
     show_row,
-    reveal_row
+    reveal_row,
+    stands_alone
 });
 fixture_row!(EmailRow {
     id,
@@ -323,6 +324,7 @@ fixture_row!(CalendarConnectionRow {
     calendar_count,
     enabled,
     error,
+    error_detail,
     switches_to_jmap
 });
 fixture_row!(MailProfileRow {

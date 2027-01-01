@@ -194,6 +194,11 @@ pub struct MailMessage {
     pub in_shared_mailbox: bool,
     /// Its sender is blocked: their mail goes to Spam.
     pub sender_blocked: bool,
+    /// It is in Spam. Only a message of the open conversation says so, not a
+    /// list row.
+    pub in_spam: bool,
+    /// Some of a list row's mail is in Spam or from a blocked sender.
+    pub unwanted: bool,
     /// What its menu offers for the encoding of its text (#883).
     pub text_repair: flectar_mail_core::models::TextRepair,
     /// The calendar the message carries, as the card above it shows it
@@ -288,6 +293,8 @@ impl MailMessage {
             in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            in_spam: false,
+            unwanted: false,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,
@@ -3686,6 +3693,14 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_after_removal(
+        &self,
+        choice: flectar_mail_core::models::AfterRemoval,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| settings.after_removal = choice)
+            .await
+    }
+
     pub async fn set_message_view(
         &self,
         view: flectar_mail_core::models::MessageView,
@@ -3775,6 +3790,17 @@ impl CoreMailSource {
         let policy = flectar_mail_core::models::ReadReceiptPolicy::parse(policy)
             .ok_or("Unknown read receipt preference")?;
         self.update_settings(move |settings| settings.read_receipts = policy)
+            .await
+    }
+
+    /// Keep the zoom that messages are written at, in percent.
+    /// Saves what `percent` gives as the settings are written, so that the last choice is the one
+    /// that is kept, in whatever order several are saved.
+    pub async fn set_compose_zoom(
+        &self,
+        percent: impl FnOnce() -> u16 + Send + 'static,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| settings.compose_zoom = percent())
             .await
     }
 
@@ -4065,6 +4091,11 @@ impl CoreMailSource {
     pub async fn set_window_frame(&self, frame: &str) -> Result<(), String> {
         let frame = frame.to_owned();
         self.update_settings(move |settings| settings.window_frame = frame)
+            .await
+    }
+
+    pub async fn set_hide_from_screen_sharing(&self, hidden: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.hide_from_screen_sharing = hidden)
             .await
     }
 
@@ -4401,15 +4432,18 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// `sharer` is the server's id of whom the calendar belongs to, where
+    /// someone shares it with the account.
     pub async fn change_jmap_calendars(
         &self,
         account_id: i64,
+        sharer: Option<&str>,
         change: CalendarChange,
     ) -> Result<JmapCalendars, String> {
         self.core
-            .change_jmap_calendars(account_id, change)
+            .change_jmap_calendars(account_id, sharer, change)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| flectar_mail_core::jmap::client::change_text(&error))
     }
 
     /// Ask the account's provider for delegated contacts access.
@@ -5242,6 +5276,19 @@ impl CoreMailSource {
     ) -> Result<ReminderChoice, String> {
         self.core
             .choose_event_reminders(event_id, occurrence, minutes)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether the guests of an event hear that it is deleted (see
+    /// [`Core::cancellation_notice`]).
+    pub async fn cancellation_notice(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<flectar_mail_core::models::CancellationNotice, String> {
+        self.core
+            .cancellation_notice(event_id, occurrence)
             .await
             .map_err(|error| error.to_string())
     }
@@ -6857,6 +6904,8 @@ fn summary_to_message(
         in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        in_spam: false,
+        unwanted: thread.unwanted,
         text_repair: Default::default(),
         invitation: None,
         receipt: None,
@@ -7001,6 +7050,8 @@ fn message_summary_to_message(
         in_scheduled: false,
         in_shared_mailbox: false,
         sender_blocked: false,
+        in_spam: false,
+        unwanted: message.unwanted,
         text_repair: Default::default(),
         invitation: None,
         receipt: None,
@@ -7226,6 +7277,8 @@ fn detail_to_message(
         in_scheduled: false,
         in_shared_mailbox: message.in_shared_mailbox,
         sender_blocked: message.sender_blocked,
+        in_spam: message.in_spam,
+        unwanted: false,
         text_repair: message.text_repair,
         invitation: None,
         receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
@@ -8057,6 +8110,7 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             archivable: Default::default(),
+            unwanted: false,
         }
     }
 
@@ -8212,6 +8266,7 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             archivable: Default::default(),
+            unwanted: false,
         };
         let row = summary_to_message(thread.clone(), &[test_account()], "Inbox").unwrap();
 
@@ -8230,6 +8285,13 @@ mod tests {
             "Shop"
         );
         assert_eq!(row.sender, "Maya, Alex +1");
+        assert!(!row.unwanted);
+        let unwanted = ThreadSummary {
+            unwanted: true,
+            ..thread.clone()
+        };
+        let unwanted = summary_to_message(unwanted, &[test_account()], "Search").unwrap();
+        assert!(unwanted.unwanted);
         assert_eq!(row.address, "maya@example.com");
         assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(22)));
         assert_eq!(row.subject, "Launch review");

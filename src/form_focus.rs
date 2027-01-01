@@ -1,13 +1,16 @@
 //! The keyboard focus of forms and the questions over them, where Slint can't
 //! say it by itself (ui/form-focus.slint).
 
+use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::FocusReason;
 use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
 use i_slint_core::items::{AccessibleRole, Clip, TextInput};
 use i_slint_core::window::WindowInner;
-use slint::{ComponentHandle, Global};
+use slint::{ComponentHandle, Global, SharedString};
 use std::cell::RefCell;
+use std::ops::ControlFlow;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Whether nothing around the control is hidden. It may be scrolled out of
 /// view.
@@ -68,6 +71,104 @@ fn focused(window: &slint::Window) -> Option<ItemRc> {
     WindowInner::from_pub(window).focus_item.borrow().upgrade()
 }
 
+/// What has the focus, unless it is hidden or gone from the window.
+fn focused_in(window: &slint::Window) -> Option<ItemRc> {
+    focused(window).filter(|item| shown(item) && in_window(window, item))
+}
+
+/// What a text field looked like as the window's layout changed.
+struct Field {
+    label: SharedString,
+    text: SharedString,
+    anchor: i32,
+    cursor: i32,
+    top: f32,
+}
+
+impl Field {
+    fn read(item: &ItemRc) -> Option<Self> {
+        let field = item.downcast::<TextInput>()?;
+        let field = field.as_pin_ref();
+        Some(Self {
+            label: item.accessible_string_property(AccessibleStringProperty::Label)?,
+            text: field.text(),
+            anchor: field.anchor_position_byte_offset(),
+            cursor: field.cursor_position_byte_offset(),
+            top: top(item),
+        })
+    }
+
+    /// The field that has taken this one's place, which has the same name and
+    /// text. Of several it is the closest.
+    fn successor(&self, window: &slint::Window) -> Option<ItemRc> {
+        let component = WindowInner::from_pub(window).try_component()?;
+        let mut closest: Option<(f32, ItemRc)> = None;
+        ItemRc::new_root(component).visit_descendants(|item| {
+            if let Some(field) = item.downcast::<TextInput>()
+                && field.as_pin_ref().enabled()
+                && field.as_pin_ref().text() == self.text
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_ref()
+                    == Some(&self.label)
+                && shown(item)
+            {
+                let way = (top(item) - self.top).abs();
+                if closest.as_ref().is_none_or(|(closest, _)| way < *closest) {
+                    closest = Some((way, item.clone()));
+                }
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        closest.map(|(_, item)| item)
+    }
+}
+
+/// What had the focus as the window's layout changed.
+struct Held {
+    item: ItemWeak,
+    field: Option<Field>,
+    /// The form it is in.
+    form: ItemWeak,
+}
+
+impl Held {
+    /// Gives the focus to what is there instead, if the other layout has taken
+    /// the control away: the same field, or else its form.
+    fn hand_over(&self, window: &slint::Window) {
+        let inner = WindowInner::from_pub(window);
+        inner.ensure_tree_instantiated();
+        if let Some(item) = focused(window)
+            && (shown(&item) && in_window(window, &item)
+                || Some(&item) != self.item.upgrade().as_ref())
+        {
+            return;
+        }
+        if let Some(field) = &self.field
+            && let Some(item) = field.successor(window)
+            && let Some(input) = item.downcast::<TextInput>()
+        {
+            inner.set_focus_item(&item, true, FocusReason::Programmatic);
+            input.as_pin_ref().set_selection_offsets(
+                &inner.window_adapter(),
+                &item,
+                field.anchor,
+                field.cursor,
+            );
+        } else if let Some(form) = self
+            .form
+            .upgrade()
+            .filter(|form| shown(form) && in_window(window, form))
+        {
+            inner.set_focus_item(&form, true, FocusReason::Programmatic);
+        }
+    }
+}
+
+fn top(item: &ItemRc) -> f32 {
+    item.map_to_window(item.geometry().origin).y
+}
+
 /// The forms and questions that took the focus, by the part of each that has
 /// it as they open. All they hold is inside that part.
 #[derive(Default)]
@@ -88,8 +189,8 @@ impl Opened {
             .any(|form| form.upgrade().is_some_and(|item| shown(&item)))
     }
 
-    /// Whether the control is in one of them.
-    fn hold(&self, item: &ItemRc) -> bool {
+    /// The one that the control is in.
+    fn around(&self, item: &ItemRc) -> Option<ItemRc> {
         let mut around = Some(item.clone());
         while let Some(item) = around {
             if self
@@ -97,11 +198,16 @@ impl Opened {
                 .iter()
                 .any(|form| form.upgrade().as_ref() == Some(&item))
             {
-                return true;
+                return Some(item);
             }
             around = item.parent_item(ParentItemTraversalMode::StopAtPopups);
         }
-        false
+        None
+    }
+
+    /// Whether the control is in one of them.
+    fn hold(&self, item: &ItemRc) -> bool {
+        self.around(item).is_some()
     }
 
     /// Whether the focus is over the page, in one of them. A step of a form
@@ -219,7 +325,7 @@ where
             }
         }
     });
-    let forms_open = opened.clone();
+    let (forms_open, forms_held) = (opened.clone(), opened.clone());
     let weak = window.as_weak();
     forms.on_page_returned(move |to_opener| {
         let opener = opener.take();
@@ -272,7 +378,48 @@ where
     let weak = window.as_weak();
     forms.on_page_has_focus(move || {
         weak.upgrade()
-            .and_then(|window| focused(window.window()))
-            .is_some_and(|item| shown(&item))
+            .and_then(|window| focused_in(window.window()))
+            .is_some()
+    });
+    let weak = window.as_weak();
+    forms.on_field_has_focus(move || {
+        weak.upgrade()
+            .and_then(|window| focused_in(window.window()))
+            .is_some_and(|item| item.downcast::<TextInput>().is_some())
+    });
+    let weak = window.as_weak();
+    forms.on_menu_open(move || {
+        weak.upgrade().is_some_and(|window| {
+            !WindowInner::from_pub(window.window())
+                .active_popups()
+                .is_empty()
+        })
+    });
+    let weak = window.as_weak();
+    let held = Rc::new(RefCell::new(None::<Held>));
+    forms.on_layout_changes(move || {
+        if held.borrow().is_some() {
+            return;
+        }
+        let Some(item) = weak.upgrade().and_then(|window| focused(window.window())) else {
+            return;
+        };
+        held.replace(Some(Held {
+            item: item.downgrade(),
+            field: Field::read(&item),
+            form: forms_held
+                .borrow()
+                .around(&item)
+                .map(|form| form.downgrade())
+                .unwrap_or_default(),
+        }));
+        // The other layout is there once all that hangs on the size has changed.
+        let (weak, held) = (weak.clone(), held.clone());
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let held = held.take();
+            if let (Some(window), Some(held)) = (weak.upgrade(), held) {
+                held.hand_over(window.window());
+            }
+        });
     });
 }

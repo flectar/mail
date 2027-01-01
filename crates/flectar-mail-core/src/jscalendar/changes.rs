@@ -5,15 +5,16 @@
 //!
 //! The app keeps every event as iCalendar, so an edit is the difference
 //! between the event its edited copy reads as and the event the copy it was
-//! written over reads as, both read through [`from_icalendar`] in the form
-//! [`normalize`] gives. What the server changed since is the same
+//! written over reads as, both read through [`from_icalendar_for_jmap`] in
+//! the form [`normalize`] gives. What the server changed since is the same
 //! difference to the copy the server has now. Edits of members the server
 //! left alone go onto the server's own event, so what it keeps that
 //! iCalendar doesn't show stays as it is. Objects differ member by member
 //! and arrays as a whole, as a PatchObject can't point into an array, and
 //! each occurrence changed apart differs by the members its patch sets.
 
-use super::{Error, Event, MAPS, VERSION, from_icalendar, normalize};
+use super::import::from_icalendar_for_jmap;
+use super::{Error, Event, MAPS, VERSION, normalize};
 use crate::jsconvert::patch;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -94,7 +95,7 @@ type Change = (Vec<String>, Option<Value>);
 /// The event `uid` itself that the iCalendar `ical` holds, apart from its
 /// occurrences, without what an upload leaves out.
 fn event_of(ical: &str, uid: &str) -> Result<Event, Error> {
-    let mut event = from_icalendar(ical)?
+    let mut event = from_icalendar_for_jmap(ical)?
         .into_iter()
         .find(|event| {
             event.get("uid").and_then(Value::as_str) == Some(uid)
@@ -174,7 +175,7 @@ pub fn creation(ical: &str, uid: &str) -> Result<Event, Error> {
 /// deleted here meanwhile.
 pub fn changed(base: &str, current: &str) -> Result<bool, Error> {
     fn read(ical: &str) -> Result<Vec<Map<String, Value>>, Error> {
-        let mut events = from_icalendar(ical)?
+        let mut events = from_icalendar_for_jmap(ical)?
             .into_iter()
             .map(|mut event| {
                 strip(&mut event);
@@ -614,6 +615,7 @@ fn keep_location_key(before: &Map<String, Value>, after: &mut Map<String, Value>
 
 #[cfg(test)]
 mod tests {
+    use super::super::from_icalendar;
     use super::*;
     use serde_json::json;
 
@@ -666,6 +668,145 @@ mod tests {
 
     fn key(value: &str) -> String {
         super::super::uuid5(value)
+    }
+
+    #[test]
+    fn formatted_alternate_descriptions_reach_jmap_and_read_back() {
+        let plain = standup("DESCRIPTION:Bring the numbers\r\n", "");
+        for html in [
+            "<div>Bring the <b>numbers</b></div>",
+            "<blockquote>Bring the numbers</blockquote>",
+        ] {
+            let formatted =
+                format!("DESCRIPTION:Bring the numbers\r\nX-ALT-DESC;FMTTYPE=text/html:{html}\r\n");
+            let mine = standup(&formatted, &moved("20261214", "110000", &formatted));
+            let created = creation(&mine, UID).unwrap();
+            assert_eq!(created["description"], json!(html));
+            assert_eq!(created["descriptionContentType"], json!("text/html"));
+            assert!(!created.contains_key("iCalendar"));
+            let overrides = created["recurrenceOverrides"].as_object().unwrap();
+            for patch in overrides.values() {
+                assert!(patch.get("description").is_none(), "{patch}");
+                assert!(patch.get("descriptionContentType").is_none(), "{patch}");
+            }
+
+            let back = super::super::to_icalendar(&created).unwrap();
+            let read = crate::calendar::editor::read(&back, UID, None)
+                .html
+                .unwrap();
+            assert!(
+                read.contains(if html.contains("<b>") {
+                    "<b>numbers</b>"
+                } else {
+                    "blockquote"
+                }),
+                "{read}"
+            );
+
+            let patch = patch_of(edits(&plain, &mine, &plain, &served(&plain), UID).unwrap());
+            assert_eq!(patch["description"], json!(html));
+            assert_eq!(patch["descriptionContentType"], json!("text/html"));
+
+            let server = created.clone();
+            let removed = patch_of(edits(&back, &plain, &back, &server, UID).unwrap());
+            assert_eq!(removed["description"], json!("Bring the numbers"));
+            assert_eq!(removed["descriptionContentType"], Value::Null);
+        }
+
+        let stale = standup(
+            "DESCRIPTION:Newer text\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Old text</b>\r\n",
+            "",
+        );
+        let created = creation(&stale, UID).unwrap();
+        assert_eq!(created["description"], json!("Newer text"));
+        assert!(!created.contains_key("descriptionContentType"));
+    }
+
+    /// Lists and links read as more than their words in plain text, and the
+    /// server's copy still opens formatted.
+    #[test]
+    fn formatted_lists_and_links_read_back_formatted() {
+        for html in [
+            "<ul><li>Tea</li><li>Cake</li></ul>",
+            "<ol><li>Tea</li><li>Cake</li></ol>",
+            "<div>See <a href=\"https://example.com/plan\">the plan</a></div>",
+        ] {
+            let text = crate::calendar::editor::html_plain_text(html);
+            let mine = standup(
+                &format!(
+                    "DESCRIPTION:{}\r\nX-ALT-DESC;FMTTYPE=text/html:{html}\r\n",
+                    text.trim().replace('\n', "\\n")
+                ),
+                "",
+            );
+            let created = creation(&mine, UID).unwrap();
+            assert_eq!(created["description"], json!(html));
+            let back = super::super::to_icalendar(&created).unwrap();
+            assert_eq!(
+                crate::calendar::parse_ics(&back)[0].description.as_deref(),
+                Some(text.trim()),
+                "{back}"
+            );
+            assert!(
+                crate::calendar::editor::read(&back, UID, None)
+                    .html
+                    .is_some(),
+                "{back}"
+            );
+        }
+    }
+
+    /// A date with a description of its own says its type too, where the
+    /// series has the other.
+    #[test]
+    fn a_date_keeps_the_type_of_its_own_description() {
+        let bold = "DESCRIPTION:Bring tea\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Bring tea</b>\r\n";
+        let plain = "DESCRIPTION:Bring cake\r\n";
+        for (series, date, description, kind) in [
+            (bold, plain, "Bring cake", Value::Null),
+            (plain, bold, "<b>Bring tea</b>", json!("text/html")),
+        ] {
+            let base = standup(series, "");
+            let mine = standup(series, &moved("20261214", "093000", date));
+            let server = creation(&base, UID).unwrap();
+            let patch = patch_of(edits(&base, &mine, &base, &server, UID).unwrap());
+            let changed = &patch["recurrenceOverrides"]["2026-12-14T09:30:00"];
+            assert_eq!(changed["description"], json!(description), "{patch:?}");
+            assert_eq!(changed.get("descriptionContentType"), Some(&kind));
+
+            let mut now = server.clone();
+            now.extend(patch);
+            let back = super::super::to_icalendar(&now).unwrap();
+            let at = crate::calendar::parse_ics(&back)
+                .iter()
+                .find_map(|event| event.recurrence_id_ms);
+            assert!(at.is_some(), "{back}");
+            let read = crate::calendar::editor::read(&back, UID, at);
+            assert_eq!(read.html.is_some(), !kind.is_null(), "{back}");
+        }
+    }
+
+    /// Formatting made here and text changed elsewhere are never mixed, and
+    /// new plain text takes the type away with the old description.
+    #[test]
+    fn a_description_changed_on_both_sides_conflicts_whole() {
+        let base = standup("DESCRIPTION:Bring tea\r\n", "");
+        let mine = standup(
+            "DESCRIPTION:Bring tea\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Bring tea</b>\r\n",
+            "",
+        );
+        let now = standup("DESCRIPTION:Bring cake\r\n", "");
+        assert_eq!(
+            edits(&base, &mine, &now, &served(&now), UID).unwrap(),
+            Edit::Conflict
+        );
+        assert_eq!(
+            edits(&mine, &now, &mine, &creation(&mine, UID).unwrap(), UID).unwrap(),
+            Edit::Patch(object(json!({
+                "description": "Bring cake",
+                "descriptionContentType": null,
+            })))
+        );
     }
 
     #[test]

@@ -9057,7 +9057,8 @@ msgstr ""
 msgid "New features and releases. No account needed."
 msgstr "Yeni özellikler ve sürümler. Hesap gerekmez."
 
-#: ui/components/news-card.slint ui/device-sync.slint
+#: ui/components/news-card.slint
+msgctxt "news by email"
 msgid "Subscribe"
 msgstr "Abone ol"
 
@@ -10297,6 +10298,10 @@ msgstr "Hesaplar, oturumlar, imzalar, profiller ve tercihler"
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Uçtan uca şifreli: Flectar Mail bile okuyamaz"
+
+#: ui/device-sync.slint
+msgid "Subscribe"
+msgstr "Abone ol"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"

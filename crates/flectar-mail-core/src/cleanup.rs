@@ -24,8 +24,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// How long after the app starts it first cleans up, so the first sync comes
-/// first.
-const FIRST_AFTER: Duration = Duration::from_secs(2 * 60);
+/// first. An older store is made anew only later (`REST` in the app).
+pub const FIRST_AFTER: Duration = Duration::from_secs(2 * 60);
 /// How often it cleans up after that.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// The most messages one pass deletes, so a first pass over years of Trash

@@ -47,6 +47,7 @@ actions! {
     "forward" => get_forward set_forward,
     "edit-as-new" => get_edit_as_new set_edit_as_new,
     "message-source" => get_message_source set_message_source,
+    "open-in-browser" => get_open_in_browser set_open_in_browser,
     "undo" => get_undo set_undo,
     "send-and-archive" => get_send_and_archive set_send_and_archive,
     "check-mail" => get_check_mail set_check_mail,
@@ -112,7 +113,7 @@ const SEND_AND_ARCHIVE: &str = "send-and-archive";
 const MOST_KEYS: usize = 4;
 
 /// Whether this build has the action: Quit is a Linux desktop's key, and
-/// tabs and message windows are a computer's.
+/// tabs, message windows and opening mail in a browser are a computer's.
 fn available(action: &str) -> bool {
     if action == "quit" {
         return cfg!(linux_desktop);
@@ -126,6 +127,7 @@ fn available(action: &str) -> bool {
                 | "next-tab"
                 | "previous-tab"
                 | "open-message-in-window"
+                | "open-in-browser"
         )
 }
 
@@ -1018,6 +1020,9 @@ pub(crate) fn use_listed_defaults() -> listed::ShortcutList {
             "next-tab" => shortcuts.get_next_tab(),
             "previous-tab" => shortcuts.get_previous_tab(),
             "quit" => shortcuts.get_quit(),
+            "zoom-in" => shortcuts.get_zoom_in(),
+            "zoom-out" => shortcuts.get_zoom_out(),
+            "zoom-reset" => shortcuts.get_zoom_reset(),
             _ => ModelRc::default(),
         };
         keys.iter().map(|shortcut| shortcut.keys).collect()
@@ -1071,6 +1076,20 @@ pub(crate) fn runs(press: &Press, action: &str, single_keys: bool) -> bool {
                 .any(|chord| chord.matches(press) && (single_keys || !chord.types_character()))
         })
     })
+}
+
+/// Whether a press runs an action while a message is written, where characters
+/// are text and the text keeps the keys it uses itself.
+pub(crate) fn runs_while_writing(press: &Press, action: &str) -> bool {
+    let pressed = Chord {
+        key: press.text.to_lowercase(),
+        control: press.control,
+        alt: press.alt,
+        shift: press.shift,
+        meta: press.meta,
+        ..Chord::default()
+    };
+    runs(press, action, false) && !writing_key(&pressed)
 }
 
 /// A winit key press as Slint gives it to key bindings: the named keys'
@@ -1532,6 +1551,32 @@ mod tests {
                 refused(SEND_AND_ARCHIVE, &["Control", "Alt", "Shift?", "1"]),
                 Some("writing")
             );
+        }
+    }
+
+    #[test]
+    fn the_zoom_leaves_letters_and_the_keys_of_the_text_alone() {
+        let _listed = use_listed_defaults();
+        let press = |text: &str, control: bool, alt: bool, shift: bool| Press {
+            text: text.into(),
+            control,
+            alt,
+            shift,
+            meta: false,
+        };
+        for (text, shift, action) in [
+            ("+", false, "zoom-in"),
+            ("+", true, "zoom-in"),
+            ("=", false, "zoom-in"),
+            ("-", false, "zoom-out"),
+            ("0", false, "zoom-reset"),
+        ] {
+            let zooms =
+                |control, alt| runs_while_writing(&press(text, control, alt, shift), action);
+            assert!(zooms(true, false), "{text} for {action}");
+            assert!(!zooms(false, false), "{text} is text");
+            // With 0 it makes a heading normal text.
+            assert!(!zooms(true, true), "{text} with Alt");
         }
     }
 

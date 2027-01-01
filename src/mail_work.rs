@@ -512,6 +512,15 @@ pub(super) fn register(
             }
         }
     });
+    // In place of the one from the start, as only this knows the actions still
+    // to be done, whose messages stay listed until then.
+    let listed = Rc::clone(state);
+    app.global::<MailListNavigation>()
+        .on_target(move |entries, current, child, movement, step| {
+            crate::mail_navigation::target_among(entries, current, child, movement, step, |id| {
+                listed.try_borrow().is_ok_and(|state| leaving(&state, id))
+            })
+        });
     state.borrow_mut().mail_work = Some(MailWork {
         pages,
         results: Rc::clone(&page_results),
@@ -1598,6 +1607,14 @@ fn enqueue_batch<T>(
         .map_err(|_| "mail action queue is busy; retry shortly".to_owned())?;
     pending.extend(ids);
     Ok(())
+}
+
+/// Whether an action on message `id` is still to be done.
+pub(super) fn leaving(state: &InboxState, id: i32) -> bool {
+    state
+        .mail_work
+        .as_ref()
+        .is_some_and(|work| work.pending.contains(&id))
 }
 
 pub(super) fn actions_pending(state: &InboxState) -> bool {

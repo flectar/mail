@@ -795,6 +795,30 @@ pub(super) fn register_window_preference_callbacks(
         }
     });
 
+    let app_weak = app.as_weak();
+    let state_for_sharing = Rc::clone(state);
+    let runtime_for_sharing = runtime.clone();
+    app.global::<ScreenSharing>().on_choose(move |hidden| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        if !crate::screen_sharing::choose(&app, hidden) {
+            return;
+        }
+        let Some(core) = state_for_sharing.borrow().core.clone() else {
+            return;
+        };
+        if let Err(error) = runtime_for_sharing.block_on(core.set_hide_from_screen_sharing(hidden))
+        {
+            // The switch shows what is kept.
+            crate::screen_sharing::apply(&app, !hidden);
+            crate::undo::warn(
+                &app,
+                UiMessage::failed("Could not save the choice: {}", error),
+            );
+        }
+    });
+
     let toggle = |choice: BackgroundChoice| {
         let app = app.as_weak();
         let state = Rc::clone(state);
@@ -1262,6 +1286,77 @@ mod tests {
         assert!((moved - height).abs() < 2.0, "{moved} for {height}");
         let whole = ui.get_list_content_height();
         assert!((whole - 61.0 * height).abs() < 2.0, "{whole} for {height}");
+    }
+
+    /// New mail can push the open message out of the part of the list that
+    /// shows. A view that is built again goes to that message first, and the
+    /// list still comes back at the top it was left at, without room above
+    /// its first row, which is lower than the others.
+    #[test]
+    fn the_list_comes_back_at_its_top() {
+        use slint::ComponentHandle;
+        let (app, window) = mail_window();
+        app.global::<crate::MailListNavigation>()
+            .on_target(crate::mail_navigation::target);
+        let message = |id| crate::MailListEntry {
+            email: crate::EmailRow {
+                id,
+                selected: id == 5,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let entries = std::rc::Rc::new(slint::VecModel::from(vec![crate::MailListEntry {
+            is_header: true,
+            ..Default::default()
+        }]));
+        entries.extend((1..=28).map(message));
+        app.set_mail_list_entries(entries.clone().into());
+        for _ in 0..3 {
+            draw(&app, &window);
+        }
+        let ui = app.global::<crate::TabsUi>();
+        assert_eq!(ui.get_list_offset(), 0.0);
+
+        app.hide().unwrap();
+        super::release_hidden(&app);
+        for id in 101..=103 {
+            entries.insert(1, message(id));
+        }
+        app.show().unwrap();
+        super::restore_view(&app);
+        // As tabs do for the view that is back.
+        ui.set_list_restore_view(
+            format!(
+                "{}\n{}\n{}",
+                app.get_selected_scope(),
+                app.get_search_query(),
+                app.get_search_filter()
+            )
+            .into(),
+        );
+        ui.set_list_restore(0.0);
+        ui.set_list_restore_request(ui.get_list_restore_request() + 1);
+        // One layout at a time, as the next one hides a wrong one.
+        let mut highest = 0.0_f32;
+        let began = Instant::now();
+        while ui.get_list_restore() >= 0.0 && began.elapsed() < Duration::from_secs(20) {
+            slint::platform::update_timers_and_animations();
+            for _ in 0..10 {
+                let component =
+                    i_slint_core::window::WindowInner::from_pub(app.window()).component();
+                let laid_out = i_slint_core::item_tree::ensure_item_tree_instantiated(&component);
+                highest = highest.min(ui.get_list_offset());
+                if !i_slint_core::properties::ChangeTracker::run_change_handlers_once() && !laid_out
+                {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(highest, 0.0, "room above the first row");
+        draw(&app, &window);
+        assert_eq!(ui.get_list_offset(), 0.0);
     }
 
     /// The mail view takes the keys when it comes back, but not from

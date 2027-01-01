@@ -12,10 +12,18 @@ import { FormTitle, Icons } from "look.slint";
 import { FormAnswers } from "look-parts.slint";
 import { CalendarColors } from "calendar-colors.slint";
 
-// One calendar of a JMAP account (#910).
+// One calendar of a JMAP account (#910), or the heading over those someone
+// shares with it (#1294).
 export struct CalendarRow {
     // The server's id of it.
     id: string,
+    // The server's id of the account it's in, where that is someone else's,
+    // or "". Calendars of two accounts may have the same id.
+    sharer: string,
+    // A heading, with the name and address of whose the calendars under it
+    // are.
+    heading: bool,
+    address: string,
     name: string,
     // The color it shows in, or transparent for one that doesn't sync here
     // and has no color of its own.
@@ -53,10 +61,11 @@ export global CalendarsUi {
     in property <bool> has-default;
     // The step shown in the list's place: "create", "rename", "color",
     // "delete", or "" while there's none. The calendar it's for, by id and
-    // name, whether others have access to it, and the color chosen for it.
-    // Why its change failed, while it stays open.
+    // name, whose it is, whether others have access to it, and the color
+    // chosen for it. Why its change failed, while it stays open.
     in-out property <string> step;
     in-out property <string> step-id;
+    in-out property <string> step-sharer;
     in-out property <string> step-name;
     in-out property <bool> step-shared;
     in-out property <color> step-color;
@@ -65,7 +74,7 @@ export global CalendarsUi {
     callback load(/* account */ int);
     // Make the change `step` names, with the name given.
     callback submit-step(/* account */ int, /* name */ string);
-    callback set-subscribed(/* account */ int, /* id */ string, bool);
+    callback set-subscribed(/* account */ int, /* sharer */ string, /* id */ string, bool);
     callback make-default(/* account */ int, /* id */ string);
 }
 
@@ -74,6 +83,9 @@ export component CalendarsDialog inherits Rectangle {
     in property <AccountRow> account;
     callback close();
 
+    // Someone shares calendars with the account, which come last.
+    private property <bool> has-others: CalendarsUi.rows.length > 0
+        && CalendarsUi.rows[CalendarsUi.rows.length - 1].sharer != "";
     // The calendar whose menu is open.
     private property <int> menu-index: -1;
     private property <CalendarRow> menu-calendar: CalendarsUi.rows[root.menu-index];
@@ -91,6 +103,7 @@ export component CalendarsDialog inherits Rectangle {
 
     function open-step(step: string, calendar: CalendarRow) {
         CalendarsUi.step-id = calendar.id;
+        CalendarsUi.step-sharer = calendar.sharer;
         CalendarsUi.step-name = calendar.name;
         CalendarsUi.step-shared = calendar.shared;
         CalendarsUi.step-color = calendar.color;
@@ -109,6 +122,8 @@ export component CalendarsDialog inherits Rectangle {
         // shared mailbox.
         about: root.account.opened-with != ""
             ? @tr("The calendars shared along with this mailbox. Events only in calendars that don't sync stay on the server.")
+            : root.has-others
+            ? @tr("The calendars on this account's server, and those other people share with it. New events go to the default one, and events only in calendars that don't sync stay on the server.")
             : @tr("The calendars on this account's server. New events go to the default one, and events only in calendars that don't sync stay on the server.");
         loaded: CalendarsUi.account-id == root.account.id && !CalendarsUi.loading;
         reading: @tr("Reading the calendars…");
@@ -121,6 +136,7 @@ export component CalendarsDialog inherits Rectangle {
         may-create: !CalendarsUi.busy;
         create => {
             CalendarsUi.step-id = "";
+            CalendarsUi.step-sharer = "";
             CalendarsUi.step-name = "";
             CalendarsUi.step-shared = false;
             CalendarsUi.step-color = transparent;
@@ -133,7 +149,33 @@ export component CalendarsDialog inherits Rectangle {
             y: index * card.row-height;
             width: card.row-width;
             height: card.row-height;
-            HorizontalLayout {
+            // Nearer to the calendars under it.
+            if calendar.heading : HorizontalLayout {
+                x: 0px;
+                y: 8px;
+                width: parent.width - LayoutMetrics.list-scrollbar-gutter;
+                height: parent.height - 8px;
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: calendar.name;
+                    color: AppTheme.heading;
+                    font-size: TypeScale.secondary;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if calendar.address != "" : Text {
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    text: calendar.address;
+                    color: AppTheme.muted;
+                    font-size: TypeScale.caption;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if !calendar.heading : HorizontalLayout {
                 x: 0px;
                 width: card.columns-x - 8px;
                 height: parent.height;
@@ -170,7 +212,7 @@ export component CalendarsDialog inherits Rectangle {
                         tone: "accent";
                     }
                 }
-                if calendar.shared : VerticalLayout {
+                if calendar.shared && calendar.sharer == "" : VerticalLayout {
                     alignment: center;
                     Badge { text: @tr("Shared"); }
                 }
@@ -179,18 +221,18 @@ export component CalendarsDialog inherits Rectangle {
                     Badge { text: @tr("Read-only"); }
                 }
             }
-            Switch {
+            if !calendar.heading : Switch {
                 x: card.columns-x + (card.column-width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 checked: calendar.subscribed;
                 enabled: !CalendarsUi.busy;
                 control-label: @tr("Sync {}", calendar.name);
-                toggled => { CalendarsUi.set-subscribed(root.account.id, calendar.id, self.checked); }
+                toggled => { CalendarsUi.set-subscribed(root.account.id, calendar.sharer, calendar.id, self.checked); }
             }
             // A calendar's name and color are the user's own
             // (draft-ietf-jmap-calendars section 4), so each calendar has a
             // menu.
-            IconButton {
+            if !calendar.heading : IconButton {
                 x: parent.width - card.menu-width - 2px;
                 y: (parent.height - self.height) / 2;
                 width: card.menu-width;
@@ -225,8 +267,8 @@ export component CalendarsDialog inherits Rectangle {
                 id: "default",
                 title: @tr("calendar" => "Make default"),
                 // The default is where new events go here, so it's here
-                // and takes them.
-                hidden: !CalendarsUi.has-default || root.menu-calendar.is-default || !root.menu-calendar.writable || !root.menu-calendar.subscribed || !root.menu-calendar.here,
+                // and takes them, and it's the user's own.
+                hidden: !CalendarsUi.has-default || root.menu-calendar.sharer != "" || root.menu-calendar.is-default || !root.menu-calendar.writable || !root.menu-calendar.subscribed || !root.menu-calendar.here,
             },
             { id: "delete", title: @tr("Delete…"), group: 1, destructive: true, hidden: !root.menu-calendar.deletable },
         ];

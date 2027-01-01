@@ -47,6 +47,7 @@ pub(super) async fn save_attachment(
     let (message, folder_ids) = readable_message(core, scope, message_id).await?;
     check_attachment(&message, attachment_id)?;
     let destination = new_file(core, path).await?;
+    let _held = core.hold_attachment(attachment_id);
     let cached = core.get_attachment(attachment_id).await.map_err(|error| {
         Failure::Failed(format!("Flectar Mail can't get the attachment: {error}"))
     })?;

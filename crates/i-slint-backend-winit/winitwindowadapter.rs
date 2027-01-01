@@ -2314,7 +2314,9 @@ impl WinitWindowAdapter {
                     .and_then(|place| place.placement)
                     .filter(|(placement, _)| restore_window_placement(&winit_window, *placement))
                     .map(|(_, work)| work);
-                let only_if_lost = recreating_window
+                // One that was made hidden and shows for the first time still has the frame winit
+                // gave it.
+                let only_if_lost = (recreating_window && size_before_show.is_none())
                     || kept_work_area.is_some_and(|work| {
                         win32_window(&winit_window).and_then(work_area) == Some(work)
                     });

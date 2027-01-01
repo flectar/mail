@@ -14,6 +14,7 @@ import { TypeScale } from "../typography.slint";
 import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
 import { SidebarCount } from "../look-parts.slint";
 import { Icons } from "../look.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 
 component SidebarIcon {
     in property <image> icon;
@@ -38,17 +39,20 @@ component SidebarIcon {
 // A row's pointer area, which sits inside the row's ContextMenuArea so taps
 // reach it first: on Android, Slint holds every press on a menu's own area to
 // wait for a long press, which swallowed taps on the rows above it. A
-// right-click opens the menu, and so does holding a finger still for half a
-// second, as on Android and iOS.
+// right-click opens the menu, and so does a finger that holds still.
 component SidebarRowHit inherits TouchArea {
     in property <bool> menu-enabled;
     callback activated();
+    // The second click of a double click, after its own `activated`.
+    callback activated-twice();
     callback open-menu(Point);
     // A finger is on the row. It scrolls the sidebar or holds the row for its
     // menu, and drags nothing.
     out property <bool> from-finger: false;
     private property <bool> holding: false;
     private property <bool> held: false;
+    private property <duration> hold-time;
+    private property <bool> tapped: false;
     private property <length> hold-x;
     private property <length> hold-y;
 
@@ -61,6 +65,7 @@ component SidebarRowHit inherits TouchArea {
             } else if event.button == PointerEventButton.left && event.touch-finger-id != 0 && root.menu-enabled {
                 self.hold-x = self.mouse-x;
                 self.hold-y = self.mouse-y;
+                self.hold-time = TouchFeedback.left-to-hold(event, 0ms);
                 self.holding = true;
             }
         } else if event.kind == PointerEventKind.move {
@@ -74,18 +79,19 @@ component SidebarRowHit inherits TouchArea {
     }
     clicked => {
         // The finger that opened the menu lifts here; it was not a tap.
-        if !self.held {
-            root.activated();
-        }
+        self.tapped = !self.held;
         self.held = false;
+        if self.tapped { root.activated(); }
     }
+    double-clicked => { if self.tapped { root.activated-twice(); } }
 
     Timer {
-        interval: 500ms;
+        interval: root.hold-time;
         running: root.holding;
         triggered => {
             root.holding = false;
             root.held = true;
+            TouchFeedback.held();
             root.open-menu({ x: root.hold-x, y: root.hold-y });
         }
     }
@@ -201,6 +207,9 @@ export component SidebarItem inherits SidebarRowSurface {
     in property <int> label-id: -1;
     in property <bool> has-children: false;
     in property <bool> expanded: true;
+    // A double click opens or closes a row with others in it, as its arrow
+    // does.
+    in property <bool> double-click-toggles: false;
     in property <bool> label-tree-node: false;
     in property <bool> folder-menu-enabled: false;
     in property <bool> can-create-child: false;
@@ -435,6 +444,14 @@ export component SidebarItem inherits SidebarRowSurface {
                     checked: root.view.visibility == SidebarVisibility.under-more,
                     parent: "sidebar-view",
                 },
+                {
+                    id: "view-never",
+                    title: @tr("when the sidebar shows a mailbox" => "Never"),
+                    checkable: true,
+                    checked: root.view.visibility == SidebarVisibility.never,
+                    hidden: !root.view.offers_never,
+                    parent: "sidebar-view",
+                },
             ];
             activated(id, index) => {
                 if id == "mark-all-read" {
@@ -477,6 +494,8 @@ export component SidebarItem inherits SidebarRowSurface {
                     SidebarViewsUi.choose(root.view.role, SidebarVisibility.if-not-empty);
                 } else if id == "view-under-more" {
                     SidebarViewsUi.choose(root.view.role, SidebarVisibility.under-more);
+                } else if id == "view-never" {
+                    SidebarViewsUi.choose(root.view.role, SidebarVisibility.never);
                 }
             }
         }
@@ -493,6 +512,11 @@ export component SidebarItem inherits SidebarRowSurface {
             accessible-expanded: root.disclosure ? root.disclosure-open : root.expanded;
             accessible-action-default => { root.clicked(root.scope); }
             activated => { root.clicked(root.scope); }
+            activated-twice => {
+                if root.double-click-toggles && root.has-children {
+                    root.toggled(root.folder-id, !root.expanded);
+                }
+            }
             open-menu(position) => { row-menu.open-at(self.absolute-position.x + position.x, self.absolute-position.y + position.y, false); }
             mouse-cursor: ControlMetrics.press-cursor;
         }
@@ -937,7 +961,8 @@ export component SidebarSearch inherits Rectangle {
 }
 
 // An account's name over its rows where they don't fold: Calendar's
-// accounts. It lines up with SidebarSectionHeader's avatar, name and address.
+// accounts, and the people who share a calendar with one. It lines up with
+// SidebarSectionHeader's avatar, name and address.
 export component SidebarAccountHeading inherits Rectangle {
     in property <string> label;
     in property <string> detail;

@@ -14,6 +14,7 @@ export { ReaderUi, ReaderWindows } from "reader-ui.slint";
 export { ReaderWindow } from "reader-window.slint";
 export { ZoomApi } from "components/zoom-controls.slint";
 export { ReadReceipts, ReturnedReceipt } from "read-receipts.slint";
+export { AfterRemoval } from "after-removal.slint";
 export { RefusedRecipients, RefusedForReason } from "refused-recipients.slint";
 export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
 export { SharedMailboxes } from "shared-mailboxes.slint";
@@ -22,6 +23,7 @@ export { MessageSource } from "message-source.slint";
 export { MessageFiles } from "message-files.slint";
 export { QuickReply } from "quick-reply.slint";
 export { SendAndArchive } from "send-and-archive.slint";
+export { ComposeZoom } from "compose-zoom.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { ArchiveByDate } from "archive-by-date.slint";
 export { AddressBooksUi, AddressBookRow } from "address-books.slint";
@@ -61,6 +63,8 @@ export { AccountDiscovery, DavLookup } from "account-discovery.slint";
 export { NewSenderName } from "new-sender-name.slint";
 export { BlockSender } from "block-sender.slint";
 export { SenderContact } from "sender-contact.slint";
+import { SenderSearch } from "sender-search.slint";
+export { SenderSearch }
 export { IgnoreMail } from "ignored-mail.slint";
 export { TextEncoding } from "text-encoding.slint";
 export { RemoteImages, RemoteImageEntry } from "remote-images.slint";
@@ -88,13 +92,17 @@ export { Invitation } from "invitation.slint";
 export { MessageEvent } from "message-event.slint";
 export { InvitationSettings } from "invitation-settings.slint";
 export { SwipeSettings } from "swipe-settings.slint";
+export { TouchFeedback } from "touch-feedback.slint";
 export { LinkTracking } from "link-tracking.slint";
+export { ScreenSharing } from "screen-sharing.slint";
+import { ScreenSharing } from "screen-sharing.slint";
 export { LinkWarning } from "link-warning.slint";
 import { LinkWarning } from "link-warning.slint";
 export { StoreDamage } from "store-damage.slint";
 import { StoreDamage } from "store-damage.slint";
 import { DialogBack } from "dialog-back.slint";
 export { CalendarColorChoice, CalendarColors } from "calendar-colors.slint";
+export { CancellationNotice, EventDeletion } from "event-deletion.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -114,9 +122,10 @@ export { InterfaceText } from "typography.slint";
 export { InstalledFonts } from "components/font-picker.slint";
 // What the build's look hands the Rust code, if anything (docs/design-system.md, Looks).
 export * from "look-host.slint";
-import { AppTheme, DialogMetrics, LayoutMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
+import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, MailListMetrics, MotionSettings, RailMetrics, SettingsMetrics, TabStripMetrics } from "design-system.slint";
 import { SwitcherSlot } from "look-parts.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
+export { PopupMenuSpace }
 import { Button } from "components/button.slint";
 import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
@@ -237,7 +246,8 @@ export global I18n {
     // own, as browsers show one (the default summary of HTML's <details>).
     pure callback details-summary() -> string;
     // The name of the button that opens what a reply quotes at its end.
-    pure callback quoted-text() -> string;
+    // 0 repeats a message, 1 has one with changes, 2 one that isn't here.
+    pure callback quoted-text(kind: int) -> string;
     pure callback no-contact-history() -> string;
     pure callback contact-history-available() -> string;
     pure callback new-contact-entry() -> string;
@@ -259,6 +269,8 @@ export global I18n {
     pure callback notification-delete() -> string;
     pure callback notification-new-mail-channel() -> string;
     pure callback notification-quiet-mail-channel() -> string;
+    // The menu of the taskbar button on Windows (src/jump_list.rs).
+    pure callback jump-list-new-email() -> string;
     // What a screen reader says for the count on the app icon: of messages,
     // or of conversations where the mail list shows those.
     pure callback notification-unread-count(int) -> string;
@@ -389,7 +401,17 @@ export global I18n {
     details-summary() => {
         return @tr("title of a collapsible section in a message" => "Details");
     }
-    quoted-text() => { return @tr("Quoted text"); }
+    quoted-text(kind) => {
+        if kind == 1 {
+            // The name of a button that shows the quote below a reply.
+            return @tr("Quoted text with changes");
+        }
+        if kind == 2 {
+            // The name of a button that shows the quote below a reply.
+            return @tr("Quoted text that isn't in this conversation");
+        }
+        return @tr("Quoted text");
+    }
     no-contact-history() => { return @tr("No conversation history"); }
     contact-history-available() => { return @tr("Conversation history available"); }
     new-contact-entry() => { return @tr("New address-book entry"); }
@@ -422,6 +444,7 @@ export global I18n {
     // notification settings list: mail that may play a sound, and the rest.
     notification-new-mail-channel() => { return @tr("New mail"); }
     notification-quiet-mail-channel() => { return @tr("New mail without sound"); }
+    jump-list-new-email() => { return @tr("New email"); }
     notification-join() => { return @tr("a button that opens an online meeting" => "Join"); }
     notification-snooze() => {
         return @tr("a reminder's button that shows it again a few minutes later" => "Snooze");
@@ -792,6 +815,8 @@ export global I18n {
         if (key == "Could not stop syncing the calendar: {}") { return @tr("Could not stop syncing the calendar: {}", argument); }
         if (key == "Could not make the calendar the default: {}") { return @tr("Could not make the calendar the default: {}", argument); }
         if (key == "The server kept its default calendar.") { return @tr("The server kept its default calendar."); }
+        // Why a change of a calendar failed, at the end of "Could not rename the calendar: {}" and its like.
+        if (key == "the server doesn't allow it") { return @tr("the server doesn't allow it"); }
         // What an account downloads ahead of time (#253).
         if (key == "Updating download settings…") { return @tr("Updating download settings…"); }
         if (key == "Download settings updated.") { return @tr("Download settings updated."); }
@@ -900,7 +925,7 @@ export global I18n {
         if (key == "Calendar shown and syncing.") { return @tr("Calendar shown and syncing."); }
         if (key == "Calendar hidden and sync paused.") { return @tr("Calendar hidden and sync paused."); }
         if (key == "Calendar update failed: {}") { return @tr("Calendar update failed: {}", argument); }
-        if (key == "Only events created in Flectar Mail can be deleted.") { return @tr("Only events created in Flectar Mail can be deleted."); }
+        if (key == "This event can no longer be deleted.") { return @tr("This event can no longer be deleted."); }
         if (key == "Calendar storage is unavailable.") { return @tr("Calendar storage is unavailable."); }
         if (key == "Could not delete event: {}") { return @tr("Could not delete event: {}", argument); }
         if (key == "Event deleted, but refresh failed: {}") { return @tr("Event deleted, but refresh failed: {}", argument); }
@@ -927,6 +952,7 @@ export global I18n {
         if (key == "The AI server can't be reached. Check its address in Settings and that it's running.") { return @tr("The AI server can't be reached. Check its address in Settings and that it's running."); }
         if (key == "The AI server's address in Settings has to start with https://, or with http://localhost for a server on this computer.") { return @tr("The AI server's address in Settings has to start with https://, or with http://localhost for a server on this computer."); }
         if (key == "The AI server didn't accept the key in Settings.") { return @tr("The AI server didn't accept the key in Settings."); }
+        if (key == "The system keyring is locked or can't be used, so the AI server's key can't be read or saved. Unlock it and try again.") { return @tr("The system keyring is locked or can't be used, so the AI server's key can't be read or saved. Unlock it and try again."); }
         if (key == "The AI server didn't answer as expected. It said: {}") { return @tr("The AI server didn't answer as expected. It said: {}", argument); }
         if (key == "Write something to improve first.") { return @tr("Write something to improve first."); }
         if (key == "Asking the AI server…") { return @tr("Asking the AI server…"); }
@@ -947,6 +973,14 @@ export global I18n {
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
         if (key == "Event saved on this device only. It will not sync to a calendar server.") { return @tr("Event saved on this device only. It will not sync to a calendar server."); }
         if (key == "Event saved in a calendar you've hidden.") { return @tr("Event saved in a calendar you've hidden."); }
+        if (key == "The calendar server kept its version of “{}”. Your change is in a copy on this device.") { return @tr("The calendar server kept its version of “{}”. Your change is in a copy on this device.", argument); }
+        if (key == "The calendar server kept its version of “{}”, so what you deleted is back.") { return @tr("The calendar server kept its version of “{}”, so what you deleted is back.", argument); }
+        if (key == "The calendar server kept its version of {} events. Your changes are in copies on this device.") { return @tr("The calendar server kept its version of {0} event. Your change is in a copy on this device." | "The calendar server kept its version of {0} events. Your changes are in copies on this device." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "The calendar server kept its version of {} events, so what you deleted is back.") { return @tr("The calendar server kept its version of {0} event, so what you deleted is back." | "The calendar server kept its version of {0} events, so what you deleted is back." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        if (key == "“{}” was removed from its calendar on the server. Your change is in a copy on this device.") { return @tr("“{}” was removed from its calendar on the server. Your change is in a copy on this device.", argument); }
+        if (key == "{} events were removed from their calendars on the server. Your changes are in copies on this device.") { return @tr("{0} event was removed from its calendar on the server. Your change is in a copy on this device." | "{0} events were removed from their calendars on the server. Your changes are in copies on this device." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        // The title of that copy.
+        if (key == "{} (conflict copy)") { return @tr("{} (conflict copy)", argument); }
         if (key == "Event saved. Changes are queued for its calendar server.") { return @tr("Event saved. Changes are queued for its calendar server."); }
         return "";
     }
@@ -1094,6 +1128,7 @@ export global I18n {
         if (key == "Unblocked {}.") { return @tr("Unblocked {}.", argument); }
         if (key == "Could not block: {}") { return @tr("Could not block: {}", argument); }
         if (key == "Could not unblock: {}") { return @tr("Could not unblock: {}", argument); }
+        if (key == "Flectar Mail couldn't be hidden from screen sharing.") { return @tr("Flectar Mail couldn't be hidden from screen sharing."); }
         if (key == "Could not save the choice: {}") { return @tr("Could not save the choice: {}", argument); }
         if (key == "{} conversations ignored.") { return @tr("Conversation ignored." | "{0} conversations ignored." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "Replies to this message are ignored.") { return @tr("Replies to this message are ignored."); }
@@ -1415,7 +1450,10 @@ export component ComposerWindow inherits Window {
     // Minimized: the composer keeps no pixels until it is shown again.
     in-out property <bool> render-suspended: false;
 
-    title: ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
+    out property <string> name: ScreenSharing.hidden ? @tr("Flectar Mail")
+        : ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
+    // The title shows in the taskbar, which the system shares with the screen.
+    title: root.name;
     icon: AppIcon.logo(AppIcon.variant);
     default-font-family: Typeface.family;
     default-font-size: root.interface-text-size;
@@ -1441,11 +1479,11 @@ export component ComposerWindow inherits Window {
             : ColorScheme.unknown;
     }
 
-    // Send's keys work from every field and button of the message.
+    // The keys for Send and the zoom work from every field and button of the message.
     FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
-        capture-key-pressed(event) => { composer.takes-send-key(event) ? accept : reject }
+        capture-key-pressed(event) => { composer.takes-key(event) ? accept : reject }
 
         composer := BoundComposer {
             width: parent.width;
@@ -1500,6 +1538,8 @@ export component AppWindow inherits Window {
     background: RailMetrics.on-page ? RailMetrics.ground : root.page-bg;
 
     callback select_email(int);
+    // The message that opened counts as read, when the user's setting says.
+    callback mark-opened(int);
     callback select_thread_message(int);
     callback search_changed(string);
     callback set_search_filter(string);
@@ -2056,6 +2096,21 @@ export component AppWindow inherits Window {
         root.mail-folders-open = false;
     }
     callback product-changed(string);
+    // The open message has left the list and no other one opens. On a phone
+    // the list comes back. `below` and `above` are the rows next to where the
+    // message was, or -1.
+    public function return-to-mail-list(below: int, above: int) {
+        root.mail-compact-page = "list";
+        root.list-row-below = below;
+        root.list-row-above = above;
+        root.list-shown += 1;
+    }
+    // Brings the open message's row into view.
+    public function reveal-open-row() { root.open-row-asked += 1; }
+    private property <int> open-row-asked;
+    private property <int> list-row-below: -1;
+    private property <int> list-row-above: -1;
+    private property <int> list-shown;
     out property <string> mail-compact-page: "list";
     private property <bool> mail-folders-open: false;
     private property <bool> contacts-detail-visible: false;
@@ -2587,6 +2642,18 @@ export component AppWindow inherits Window {
         ? root.compact-primary-nav-height - root.compact-nav-drop : 0px;
     // How far a view's list keeps clear of either below its last row.
     private property <length> compact-nav-room: root.compact-layout ? root.compact-primary-nav-height : root.end-inset;
+    // The view shows its button for something new, as it does on phones and
+    // while its sidebar is hidden. Beside a navigation that floats, the button
+    // is part of that.
+    private property <bool> new-button-shown: root.compact-layout ? !RailMetrics.compact-bar-floats
+        : root.active_view == "mail" ? root.mail_sidebar_collapsed && !MailListMetrics.titled-head
+        : root.active_view == "calendar" ? root.calendar_sidebar_collapsed
+        : root.active_view == "contacts" && root.contacts_sidebar_collapsed;
+    // What the file list has at its foot, above the navigation.
+    private property <length> files-foot: 0px;
+    // How far a notice stands above its usual place, clear of all that.
+    private property <length> notice-lift: root.active_view == "files" ? root.files-foot
+        : root.new-button-shown ? ControlMetrics.floating-button-size + 4px : 0px;
     function view-bars-hidden(view: string, hidden: bool) {
         if hidden {
             root.bars-hidden-view = view;
@@ -2937,6 +3004,10 @@ export component AppWindow inherits Window {
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed full-screen => { root.sync-window-chrome(); }
     changed compact-layout => { root.sync-window-chrome(); }
+    // Fields can change places as the page gets narrower or its text bigger.
+    changed content-width => { FormFocus.layout-changes(); }
+    private property <length> text-size: TypeScale.body;
+    changed text-size => { FormFocus.layout-changes(); }
     private property <length> chrome-band: WindowChrome.band-height;
     private property <length> chrome-trailing: WindowChrome.trailing-width;
     changed chrome-band => { WindowChrome.geometry-changed(); }
@@ -3094,6 +3165,7 @@ export component AppWindow inherits Window {
         // of it, so that it can slide away while the list scrolls.
         if root.active_view == "mail" && !root.view-released : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -3116,8 +3188,10 @@ export component AppWindow inherits Window {
                     // has them, whatever the last one noted.
                     self.note-keys();
                 }
+                if SenderSearch.filled { self.focus-search(); }
                 root.mail-at-rest = self.at-rest;
             }
+            covered: root.view-covered;
             keys-place <=> root.mail-keys-place;
             cursor-ring <=> root.mail-cursor-ring;
             cursor-id <=> root.mail-cursor-id;
@@ -3133,6 +3207,10 @@ export component AppWindow inherits Window {
             changed email-scroll-document-height => { ReaderUi.email-scroll-document-height = self.email-scroll-document-height; }
             changed email-banner-height => { ReaderUi.email-banner-height = self.email-banner-height; }
             compact-page <=> root.mail-compact-page;
+            list-row-below: root.list-row-below;
+            list-row-above: root.list-row-above;
+            list-shown: root.list-shown;
+            open-row-asked: root.open-row-asked;
             folders-open <=> root.mail-folders-open;
             loading: !root.startup_hydrated || root.mail_page_loading;
             replacing: root.mail_page_loading;
@@ -3284,6 +3362,7 @@ export component AppWindow inherits Window {
         // too, which keep clear of it and slide it away with their bars.
         if root.active_view == "calendar" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -3364,6 +3443,7 @@ export component AppWindow inherits Window {
 
         if root.active_view == "contacts" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -3475,14 +3555,17 @@ export component AppWindow inherits Window {
 
         if root.active_view == "files" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
             files-view := FilesView {
                 init => {
                     root.files-dialog = self.dialog-area;
+                    root.files-foot = self.foot-height;
                     root.view-bars-hidden("files", self.bars-hidden);
                 }
                 changed dialog-area => { root.files-dialog = self.dialog-area; }
+                changed foot-height => { root.files-foot = self.foot-height; }
                 changed bars-hidden => { root.view-bars-hidden("files", self.bars-hidden); }
                 navigation-height: root.compact-nav-room;
                 navigation-cover: root.compact-nav-cover;
@@ -3540,6 +3623,7 @@ export component AppWindow inherits Window {
 
         if root.settings-pages-shown : WorkspaceFrame {
             compact: root.compact-layout;
+            covered: root.view-covered;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -3947,12 +4031,10 @@ export component AppWindow inherits Window {
             note: Notice.note-message.key == "" ? "" : I18n.ui-message(Notice.note-message.key, Notice.note-message.argument, Notice.note-message.second_argument, Notice.note-message.third_argument);
             width: min(self.room-width - 32px, min(560px, max(320px, self.preferred-width)));
             x: self.room-x + (self.room-width - self.width) / 2;
-            // Above the phone's navigation, and above the compose button
-            // where it shows.
+            // Above the phone's navigation, and above the button for
+            // something new where the view shows one.
             y: parent.height - self.height - 20px
-                - max(root.compact-nav-cover, root.keyboard-inset)
-                - (root.active_view == "mail" && (root.compact-layout || root.mail_sidebar_collapsed)
-                    ? LayoutMetrics.touch-target + 12px : 0px);
+                - max(root.compact-nav-cover, root.keyboard-inset) - root.notice-lift;
             z: 9000;
         }
 
@@ -3964,11 +4046,9 @@ export component AppWindow inherits Window {
             text: I18n.loading-local-data();
             width: min(parent.width - 32px, max(240px, self.preferred-width));
             x: (parent.width - self.width) / 2;
-            // Where a notice goes: above the phone's navigation, and above
-            // the compose button where it shows.
+            // Where a notice goes.
             y: parent.height - self.height - 20px
-                - max(root.compact-nav-cover, root.keyboard-inset)
-                - (root.compact-layout || root.mail_sidebar_collapsed ? LayoutMetrics.touch-target + 12px : 0px);
+                - max(root.compact-nav-cover, root.keyboard-inset) - root.notice-lift;
             z: 9000;
         }
 

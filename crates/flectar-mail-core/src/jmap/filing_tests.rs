@@ -421,6 +421,41 @@ async fn a_move_after_one_the_server_refused_goes_all_the_way() {
     mock.task.abort();
 }
 
+/// The mailbox that mail is on its way to is deleted. The mail is back in its
+/// first ones, and a copy to another mailbox still goes out. If the server had
+/// made the move, the next sync tells where the mail is.
+#[tokio::test]
+async fn mail_on_its_way_to_a_deleted_mailbox_keeps_its_copies() {
+    let mail: [(&str, &[&str]); 2] = [("waits", &[INBOX]), ("made", &[INBOX, RECEIPTS])];
+    let (_dir, ctx, config, mock) = filed(MockJmap::default(), &mail).await;
+    let copied = act(&ctx, "waits", ActionKind::Copy, (Some(RECEIPTS), None)).await;
+    let to_project = (Some(PROJECT), Some(INBOX));
+    let waits = act(&ctx, "waits", ActionKind::Move, to_project).await;
+    let made = act(&ctx, "made", ActionKind::Move, to_project).await;
+    refile(&mock, "made", &[RECEIPTS]);
+    ctx.db
+        .write(move |conn| {
+            repo::actions::note_may_have_run(conn, made)?;
+            let project = repo::folders::by_jmap_id(conn, 1, PROJECT)?.unwrap();
+            crate::queue::take_back_moves_into(conn, project.id)
+        })
+        .await
+        .unwrap();
+    for (id, moved) in [("waits", waits), ("made", made)] {
+        assert_eq!(here(&ctx, id).await, [INBOX, RECEIPTS], "{id}");
+        assert_eq!(action(&ctx, moved).await.0, "cancelled", "{id}");
+    }
+
+    run_due(&ctx, &config, &mock).await;
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert_eq!(action(&ctx, copied).await.0, "done");
+    for (id, mailboxes) in [("waits", &[INBOX, RECEIPTS][..]), ("made", &[RECEIPTS])] {
+        assert_eq!(there(&mock, id), mailboxes, "{id}, on the server");
+        assert_eq!(here(&ctx, id).await, mailboxes, "{id}");
+    }
+    mock.task.abort();
+}
+
 /// While a move or copy waits here, another device files the mail elsewhere.
 /// Both count, whether this one hears of it before that goes out or after.
 #[tokio::test]

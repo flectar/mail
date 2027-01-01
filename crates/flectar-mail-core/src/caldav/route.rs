@@ -99,8 +99,10 @@ impl Routes {
 }
 
 /// Where one pending row goes. An event already on a server stays with its
-/// calendar. A new one goes to the calendar chosen for it when that still
-/// syncs and is writable, else to the account's default. None leaves the row
+/// calendar, and so does one made in someone else's (see
+/// [`Calendar::owner`]), which is theirs and has no place among the user's
+/// own. A new one goes to the calendar chosen for it when that still syncs
+/// and is writable, else to the account's default. None leaves the row
 /// pending: the account has no writable calendar yet.
 pub fn destination<'a>(
     row: &SyncRow,
@@ -111,7 +113,7 @@ pub fn destination<'a>(
         .event
         .calendar_id
         .and_then(|id| calendars.iter().find(|calendar| calendar.id == id));
-    if row.caldav_href.is_some() {
+    if row.caldav_href.is_some() || current.is_some_and(|calendar| calendar.owner.is_some()) {
         return current;
     }
     current
@@ -338,6 +340,39 @@ mod tests {
             routed(&routes, shared.id),
             vec![("delete-team".into(), team), ("edit-team".into(), team)]
         );
+    }
+
+    /// An event made in someone else's calendar is theirs, and never one of
+    /// the user's own, whatever becomes of the calendar.
+    #[test]
+    fn an_event_made_in_someone_elses_calendar_stays_there() {
+        let c = testutil::calendar_conn();
+        let own = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        let mine =
+            repo::caldav::upsert_calendar(&c, &own, "https://a/me/", None, None, false).unwrap();
+        repo::caldav::set_default_calendar(&c, 1, mine).unwrap();
+        c.execute_batch(
+            "INSERT INTO calendar_connections
+                 (id, account_id, kind, base_url, remote_account_id, owner_name)
+             VALUES (90, 1, 'jmap', 'https://a/', 'c', 'Alice');
+             INSERT INTO calendars (id, account_id, connection_id, url, shared_in)
+             VALUES (91, 1, 90, 'b', 1);",
+        )
+        .unwrap();
+        insert(&c, "at-alices", Some(91), None, 1, 0);
+        insert(&c, "mine", None, None, 1, 0);
+        c.execute("UPDATE calendar_events SET is_local = 1", [])
+            .unwrap();
+        for change in [
+            "SELECT 1",
+            "UPDATE calendars SET read_only = 1 WHERE id = 91",
+            "UPDATE calendars SET enabled = 0 WHERE id = 91",
+        ] {
+            c.execute_batch(change).unwrap();
+            let routes = pending(&c, 1, &[], &OwnAddresses::default()).unwrap();
+            assert_eq!(routed(&routes, own.id), vec![("mine".into(), mine)]);
+            assert_eq!(routed(&routes, 90), vec![("at-alices".into(), 91)]);
+        }
     }
 
     #[test]

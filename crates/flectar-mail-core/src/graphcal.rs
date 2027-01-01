@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::caldav::gone_dates::tell_deleted;
 use crate::caldav::push::{push_failure, sync_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
@@ -27,7 +28,7 @@ use crate::db::repo;
 use crate::db::repo::calendar::{EditedFields, SyncRow};
 use crate::db::repo::event_reminders::OutlookReminder;
 use crate::error::{CoreError, Result};
-use crate::events::NewEventInfo;
+use crate::events::{EventBus, NewEventInfo};
 use crate::graph::{self, ReminderSignal};
 use crate::models::{Calendar, now_ms};
 use crate::net::proxy::Owner;
@@ -47,6 +48,7 @@ const MAX_NEW_EVENT_NOTIFICATIONS: usize = 1_000;
 /// pull sees (and agrees with) their results, then every enabled calendar.
 pub async fn sync_connection(
     db: &Db,
+    bus: &EventBus,
     token: &str,
     account_id: i64,
     connection_id: i64,
@@ -65,7 +67,7 @@ pub async fn sync_connection(
     };
     for cal in calendars.into_iter().filter(|c| c.enabled) {
         let mut kept = false;
-        let pulled = sync_calendar(db, token, account_id, cal.id, &cal.url, pushes).await;
+        let pulled = sync_calendar(db, bus, token, account_id, cal.id, &cal.url, pushes).await;
         let result = pulled.and_then(|pulled| {
             synced.changed |= pulled.changed;
             synced.add_new_events(pulled.new_events);
@@ -657,6 +659,7 @@ struct Pulled {
 /// up.
 async fn sync_calendar(
     db: &Db,
+    bus: &EventBus,
     token: &str,
     account_id: i64,
     calendar_id: i64,
@@ -669,6 +672,7 @@ async fn sync_calendar(
     let until = until.and_then(|until| until.parse::<i64>().ok());
     let round = Round {
         db,
+        bus,
         token,
         account_id,
         calendar_id,
@@ -697,6 +701,7 @@ async fn sync_calendar(
 /// One pull of a calendar, to its next delta link.
 struct Round<'a> {
     db: &'a Db,
+    bus: &'a EventBus,
     token: &'a str,
     account_id: i64,
     calendar_id: i64,
@@ -715,6 +720,7 @@ impl Round<'_> {
     ) -> Result<(bool, Vec<NewEventInfo>, bool)> {
         let &Self {
             db,
+            bus,
             token,
             account_id,
             calendar_id,
@@ -825,24 +831,27 @@ impl Round<'_> {
                 }
                 // An event outside the window is named here when it changed at
                 // all, so only one inside is gone for sure.
-                db.write(move |conn| {
-                    let tx = conn.transaction()?;
-                    for ev in &removed {
-                        match until {
-                            Some(until) => repo::calendar::delete_by_href_between(
-                                &tx,
-                                calendar_id,
-                                &ev.id,
-                                until - WINDOW_FUTURE_MS - WINDOW_PAST_MS,
-                                until,
-                            )?,
-                            None => repo::calendar::delete_by_href(&tx, calendar_id, &ev.id)?,
+                let deleted = db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        let mut deleted = Vec::new();
+                        for ev in &removed {
+                            deleted.extend(match until {
+                                Some(until) => repo::calendar::delete_by_href_between(
+                                    &tx,
+                                    calendar_id,
+                                    &ev.id,
+                                    until - WINDOW_FUTURE_MS - WINDOW_PAST_MS,
+                                    until,
+                                )?,
+                                None => repo::calendar::delete_by_href(&tx, calendar_id, &ev.id)?,
+                            });
                         }
-                    }
-                    tx.commit()?;
-                    Ok(())
-                })
-                .await?;
+                        tx.commit()?;
+                        Ok(deleted)
+                    })
+                    .await?;
+                tell_deleted(bus, deleted);
             }
 
             match page.next_link {
@@ -921,7 +930,7 @@ impl Round<'_> {
             }
         }
         let synced_at = now_ms();
-        changed_any |= db
+        let (gone, deleted) = db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let gone = match gone_from {
@@ -933,7 +942,7 @@ impl Round<'_> {
                         from,
                         gone_until,
                     )?,
-                    None => false,
+                    None => (false, Vec::new()),
                 };
                 let until = until.map(|until| until.to_string());
                 repo::caldav::set_sync_state(
@@ -947,6 +956,8 @@ impl Round<'_> {
                 Ok(gone)
             })
             .await?;
+        changed_any |= gone;
+        tell_deleted(bus, deleted);
         Ok((changed_any, new_events, !incremental))
     }
 }
@@ -1926,6 +1937,7 @@ mod tests {
             rsvp_status: None,
             is_local: true,
             editable: true,
+            deletable: true,
             calendar_id: Some(1),
             rrule: None,
             starts_at: 1_000,
@@ -1937,6 +1949,7 @@ mod tests {
             answerable: false,
             removable: false,
             private: false,
+            owner: None,
             recurrence_id: None,
         };
         let ev = graph_event(&event, EditedFields::LOCATION);

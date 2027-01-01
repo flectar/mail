@@ -73,18 +73,29 @@ pub(super) fn install(
 }
 
 /// The calendars to choose from, the events on this device last. Events are
-/// imported only to a calendar that takes them.
+/// imported only to a calendar that takes them. The dialog starts with the
+/// first, so for an import someone else's come after the user's own, or after
+/// this device when there is none.
 fn choices(
     rows: impl Iterator<Item = CalendarSourceRow>,
     question: Question,
     this_device: String,
 ) -> Vec<Choice> {
-    rows.filter(|row| question == Question::Export || (row.enabled && !row.read_only))
+    let mut rows = rows
+        .filter(|row| question == Question::Export || (row.enabled && !row.read_only))
+        .collect::<Vec<_>>();
+    if question == Question::Import {
+        rows.sort_by_key(|row| row.someone_elses);
+    }
+    let only_others =
+        question == Question::Import && rows.first().is_some_and(|row| row.someone_elses);
+    let mut choices = rows
+        .into_iter()
         .map(|row| {
-            let name = if row.email.is_empty() {
+            let name = if row.whose.is_empty() {
                 row.name.to_string()
             } else {
-                format!("{} · {}", row.name, row.email)
+                format!("{} · {}", row.name, row.whose)
             };
             Choice {
                 calendar: Some(i64::from(row.id)),
@@ -92,12 +103,17 @@ fn choices(
                 outlook: row.provider == "microsoft",
             }
         })
-        .chain([Choice {
+        .collect::<Vec<_>>();
+    let at = if only_others { 0 } else { choices.len() };
+    choices.insert(
+        at,
+        Choice {
             calendar: None,
             name: this_device,
             outlook: false,
-        }])
-        .collect()
+        },
+    );
+    choices
 }
 
 /// What a picked file leads to instead of the dialog.
@@ -309,12 +325,19 @@ fn dialog(app: &AppWindow, title: UiMessage) -> documents::DocumentDialog {
 mod tests {
     use super::*;
 
+    fn ids(rows: &[CalendarSourceRow], question: Question) -> Vec<Option<i64>> {
+        choices(rows.iter().cloned(), question, "This device".to_owned())
+            .into_iter()
+            .map(|choice| choice.calendar)
+            .collect()
+    }
+
     #[test]
     fn events_go_only_to_calendars_that_take_them() {
         let row = |id, name: &str| CalendarSourceRow {
             id,
             name: name.into(),
-            email: "me@example.com".into(),
+            whose: "me@example.com".into(),
             enabled: true,
             ..Default::default()
         };
@@ -323,18 +346,32 @@ mod tests {
         let mut paused = row(3, "Paused");
         paused.enabled = false;
         let rows = [row(1, "Work"), shared, paused];
-        let ids = |question| {
-            choices(rows.iter().cloned(), question, "This device".to_owned())
-                .into_iter()
-                .map(|choice| choice.calendar)
-                .collect::<Vec<_>>()
-        };
 
-        assert_eq!(ids(Question::Import), [Some(1), None]);
-        assert_eq!(ids(Question::Export), [Some(1), Some(2), Some(3), None]);
+        assert_eq!(ids(&rows, Question::Import), [Some(1), None]);
+        assert_eq!(
+            ids(&rows, Question::Export),
+            [Some(1), Some(2), Some(3), None]
+        );
         let named = choices(rows.iter().cloned(), Question::Import, "Here".to_owned());
         assert_eq!(named[0].name, "Work · me@example.com");
         assert_eq!(named[1].name, "Here");
+    }
+
+    #[test]
+    fn an_import_starts_with_a_calendar_of_the_users_own() {
+        let row = |id, someone_elses| CalendarSourceRow {
+            id,
+            someone_elses,
+            enabled: true,
+            ..Default::default()
+        };
+        let rows = [row(1, true), row(2, false), row(3, true)];
+        assert_eq!(
+            ids(&rows, Question::Import),
+            [Some(2), Some(1), Some(3), None]
+        );
+        assert_eq!(ids(&rows[..1], Question::Import), [None, Some(1)]);
+        assert_eq!(ids(&rows[..1], Question::Export), [Some(1), None]);
     }
 
     #[test]

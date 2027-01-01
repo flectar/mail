@@ -25,10 +25,12 @@ import { LabelKeys } from "../label-keys.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
 import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
+import { AfterRemoval } from "../after-removal.slint";
 import { MessageFiles } from "../message-files.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
+import { SenderSearch } from "../sender-search.slint";
 import { ServerSearchUi } from "../server-search.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
@@ -36,6 +38,7 @@ import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-
 import { SearchTips } from "../components/search-tips.slint";
 import { SwipeRow } from "../components/swipe-row.slint";
 import { SwipeSettings } from "../swipe-settings.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
 import { FolderRefusalActivity, FolderRefusals } from "../folder-refusals.slint";
@@ -253,7 +256,7 @@ component MailGroupHeader inherits PressSurface {
     accessible-expandable: true;
     accessible-expanded: root.expanded;
     accessible-action-default => { root.toggled(root.group-key); }
-    accessible-action-expand => { if !root.expanded { root.toggled(root.group-key); } }
+    accessible-action-expand => { root.toggled(root.group-key); }
     animate background { duration: 150ms; easing: ease-out; enabled: MotionSettings.enabled; }
 
     Rectangle {
@@ -563,6 +566,9 @@ export component MailListPane inherits FocusScope {
     callback bulk_message_action(string);
     // Replies to, forwards or edits as new the open message.
     callback compose_message_action(string);
+    // The open message can show in a browser.
+    in property <bool> can-open-in-browser;
+    callback open_message_in_browser();
     callback toggle_mail_group(string);
     callback toggle_thread_expanded(int);
     callback select_thread_child(int, int);
@@ -707,7 +713,14 @@ export component MailListPane inherits FocusScope {
             TabsUi.list-restore = -1px;
             root.forget-cursor();
         }
-        root.place-cursor(movement, step);
+        let goes-on = root.goes-on-at(movement);
+        root.row-below = -1;
+        root.row-above = -1;
+        if goes-on >= 0 {
+            root.keyboard-email-id = goes-on;
+            root.keyboard-child-message-id = -1;
+        }
+        root.place-cursor(goes-on >= 0 ? "kept" : movement, step);
         if root.keyboard-email-id < 0 { return; }
         root.reveal-cursor();
         if preview && root.preview-on-navigation {
@@ -758,6 +771,30 @@ export component MailListPane inherits FocusScope {
         if root.keyboard-entry-index >= 0 && (open.id >= 0 || root.cursor-in-view) { root.reveal-cursor(); }
     }
 
+    // The open message has left the list, where it was between the rows `below`
+    // and `above`, and nothing opened. No row has the cursor until the next key
+    // that moves it, which goes on from there and shows it: Delete acts on the
+    // cursor's row, and nothing says which one that is before. A cursor with
+    // its ring stays.
+    public function go-on-from(below: int, above: int) {
+        let kept = root.listed(root.keyboard-email-id);
+        if kept && list-keyboard.focus-visible { return; }
+        root.row-below = kept ? root.keyboard-email-id : below;
+        root.row-above = kept ? root.keyboard-email-id : above;
+        root.keyboard-email-id = -1;
+        root.keyboard-child-message-id = -1;
+        root.keyboard-entry-index = -1;
+    }
+    private property <int> row-below: -1;
+    private property <int> row-above: -1;
+    // Where the cursor goes on without a row of its own, or -1.
+    pure function goes-on-at(movement: string) -> int {
+        if root.keyboard-email-id >= 0 || root.open-message-id() >= 0 { return -1; }
+        let row = movement == "previous" ? root.row-above
+            : movement == "next" || movement == "current" ? root.row-below : -1;
+        return root.listed(row) ? row : -1;
+    }
+
     // Puts the cursor where another list had it, with or without its ring.
     public function take-cursor(id: int, ring: bool) {
         root.keyboard-email-id = id;
@@ -767,7 +804,14 @@ export component MailListPane inherits FocusScope {
         if !ring { list-keyboard.pointer-activated(); }
     }
 
-    public function focus-search() { search-toolbar.focus-search(); }
+    public function focus-search() {
+        if SenderSearch.filled {
+            SenderSearch.filled = false;
+            search-toolbar.focus-end();
+        } else {
+            search-toolbar.focus-search();
+        }
+    }
     out property <bool> search-focused: search-toolbar.search-focused;
 
     // Shortcuts act on the checked rows, else the row under the focused
@@ -791,12 +835,15 @@ export component MailListPane inherits FocusScope {
             MailLimitsUi.refused(target.id, action);
             return;
         }
-        let last = MailListNavigation.target(root.list_entries, target.id, target.child_message_id, "next", 1).id == target.id;
-        root.message_action_for_email(target.id, action);
         // Move on as Rust does for the open conversation, so the next press
-        // acts on the next row. Permanent deletion waits for confirmation.
-        if at-cursor && action != "delete_permanently" {
-            root.move-cursor(last ? "previous" : "next", 1, true);
+        // acts on the next row. Back at the list, the cursor goes on and
+        // nothing opens. Permanent deletion waits for confirmation.
+        let opens = AfterRemoval.choice != "list";
+        let movement = "after:" + (opens ? AfterRemoval.choice : "next");
+        let alone = MailListNavigation.target(root.list_entries, target.id, target.child_message_id, movement, 1).id < 0;
+        root.message_action_for_email(target.id, action);
+        if at-cursor && !alone && action != "delete_permanently" {
+            root.move-cursor(movement, 1, opens);
         }
     }
 
@@ -1000,6 +1047,11 @@ export component MailListPane inherits FocusScope {
             }
         }
     }
+    for shortcut in Shortcuts.open-in-browser : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.can-open-in-browser && root.mail-key(shortcut);
+        activated => { root.open_message_in_browser(); }
+    }
 
     // Move to and Copy to open for what the other shortcuts act on.
     function pick-folder(mode: string) {
@@ -1078,6 +1130,12 @@ export component MailListPane inherits FocusScope {
     // Shift with a key that moves the cursor checks from the anchor to where
     // the cursor lands, starting at the cursor. The open message stays.
     function check-range-moving(movement: string, step: int) {
+        if root.goes-on-at(movement) >= 0 {
+            root.move-cursor(movement, step, false);
+            root.anchor-at(root.keyboard-email-id);
+            root.check-range-to(root.keyboard-email-id);
+            return;
+        }
         let from = MailListNavigation.target(root.list_entries, root.keyboard-email-id, root.keyboard-child-message-id, "current", 1);
         if from.id < 0 { return; }
         if !root.listed(root.range-anchor) { root.anchor-at(from.id); }
@@ -1177,6 +1235,8 @@ export component MailListPane inherits FocusScope {
         root.keyboard-email-id = -1;
         root.keyboard-child-message-id = -1;
         root.keyboard-entry-index = -1;
+        root.row-below = -1;
+        root.row-above = -1;
         // Going to another mailbox drops a position meant for the last one.
         if !root.restore-view-shown() { TabsUi.list-restore = -1px; }
         root.scroll-to-top();
@@ -1191,14 +1251,17 @@ export component MailListPane inherits FocusScope {
     // position, so that one keeps the offset.
     function scroll-to-top() {
         if root.list_entries.length > 0 && TabsUi.list-restore < 0px {
-            // Going to another list can ask twice before the rows are laid
-            // out. With the offset at the top already, the second time would
-            // take the first row for being in view and drop the seek.
-            mail-list-scroll.content-y = -1px;
-            mail-list-scroll.ensure-row-visible(0, ScrollBehavior.instant);
+            root.seek-first-row();
         } else {
             mail-list-scroll.content-y = 0px;
         }
+    }
+    function seek-first-row() {
+        // Going to another list can ask twice before the rows are laid
+        // out. With the offset at the top already, the second time would
+        // take the first row for being in view and drop the seek.
+        mail-list-scroll.content-y = -1px;
+        mail-list-scroll.ensure-row-visible(0, ScrollBehavior.instant);
     }
     // A shown tab's list position. It is applied once the rows are laid out
     // and again while more rows arrive, until the user scrolls or the list
@@ -1232,7 +1295,13 @@ export component MailListPane inherits FocusScope {
     function apply-restored-scroll() {
         let bottom = max(0px, mail-list-scroll.content-height - mail-list-scroll.visible-height);
         root.cursor-in-view = false;
-        mail-list-scroll.content-y = -min(TabsUi.list-restore, bottom);
+        // A view that is built again can have gone to the open message first,
+        // so its top is the first row here too.
+        if TabsUi.list-restore <= 0px {
+            root.seek-first-row();
+        } else {
+            mail-list-scroll.content-y = -min(TabsUi.list-restore, bottom);
+        }
     }
     private property <int> restore-request: TabsUi.list-restore-request;
     // The request that the wait for its rows belongs to.
@@ -1970,6 +2039,7 @@ export component MailListPane inherits FocusScope {
                                     : TabStripMetrics.layered ? transparent : root.surface;
                                 private property <bool> touch-pending: false;
                                 private property <bool> long-press-triggered: false;
+                                private property <duration> hold-time;
                                 // The latest press checked messages or opened the menu, so
                                 // the double-click it may complete opens no window.
                                 private property <bool> modified-press: false;
@@ -2058,11 +2128,12 @@ export component MailListPane inherits FocusScope {
                                 }
 
                                 Timer {
-                                    interval: 1s;
+                                    interval: mail-row.hold-time;
                                     running: !entry.is_header && !entry.is_thread_child && mail-row.touch-pending;
                                     triggered => {
                                         mail-row.touch-pending = false;
                                         mail-row.long-press-triggered = true;
+                                        TouchFeedback.held();
                                         root.set_email_checked(mail-data.id, true);
                                         root.anchor-at(mail-data.id);
                                     }
@@ -2158,6 +2229,7 @@ export component MailListPane inherits FocusScope {
                                                         mail-row.touch-start-x = row-hit.mouse-x / 1px;
                                                         mail-row.touch-start-y = row-hit.mouse-y / 1px;
                                                         mail-row.long-press-triggered = false;
+                                                        mail-row.hold-time = TouchFeedback.left-to-hold(event, 1s);
                                                         mail-row.touch-pending = true;
                                                     } else if entry.is_thread_child {
                                                         if root.selection-mode && event.touch-finger-id == 0 {
@@ -3065,6 +3137,8 @@ export component MailListPane inherits FocusScope {
     // The row is in Trash, and whether it can be deleted there.
     private property <bool> row-menu-deletes: false;
     private property <bool> row-menu-stays: false;
+    // Whom the row names first, unless it names those that mail went to.
+    private property <string> row-menu-sender;
 
     function open-row-menu(email: EmailRow, x: length, y: length) {
         root.row-menu-id = email.id;
@@ -3076,6 +3150,8 @@ export component MailListPane inherits FocusScope {
         root.row-menu-limits = email.checked ? MailLimitsUi.checked : email.limits;
         root.row-menu-deletes = email.limits.deletes_for_good;
         root.row-menu-stays = email.limits.no_moving;
+        root.row-menu-sender = email.to_others || root.scope_role == MailboxRole.drafts
+            || root.scope_role == MailboxRole.scheduled ? "" : email.address;
         row-menu.open-at(x, y, false);
     }
 
@@ -3083,6 +3159,7 @@ export component MailListPane inherits FocusScope {
         entries: [
             { id: "open-tab", title: @tr("Open in new tab"), hidden: !TabsUi.enabled },
             { id: "open-window", title: @tr("Open in new window"), shortcut: Shortcuts.menu-text(Shortcuts.open-message-in-window), hidden: !ReaderWindows.available },
+            { id: "find-sender", title: @tr("Find mail from this sender"), hidden: root.row-menu-sender == "" },
             {
                 id: root.row-menu-starred ? "unstar" : "star",
                 title: root.row-menu-starred ? @tr("Remove star") : @tr("Star message"),
@@ -3119,6 +3196,8 @@ export component MailListPane inherits FocusScope {
                 TabsUi.open-conversation(root.row-menu-id, true);
             } else if id == "open-window" {
                 ReaderWindows.open(root.row-menu-id);
+            } else if id == "find-sender" {
+                SenderSearch.find(root.row-menu-sender);
             } else if id == "ignore" {
                 IgnoreMail.ignore-row(root.row-menu-id, !root.row-menu-ignored);
             } else {

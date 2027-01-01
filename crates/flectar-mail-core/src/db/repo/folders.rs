@@ -519,28 +519,21 @@ pub struct TreeMessage {
     pub raw_path: Option<String>,
 }
 
-/// Every message in a folder and its subfolders.
-pub fn messages_in_tree(
+/// The ids of a folder and its subfolders.
+pub fn ids_in_tree(
     conn: &Connection,
     account_id: i64,
     prefix: &str,
     delimiter: &str,
-) -> Result<Vec<TreeMessage>> {
+) -> Result<Vec<i64>> {
     let children = descendant_prefix(prefix, delimiter);
-    let mut stmt = conn.prepare(
-        "SELECT m.id, m.thread_id, m.raw_path
-         FROM messages m JOIN folders f ON f.id = m.folder_id
-         WHERE f.account_id = ?1 AND (f.path = ?2 OR instr(f.path, ?3) = 1)",
-    )?;
-    Ok(stmt
-        .query_map(params![account_id, prefix, children], |row| {
-            Ok(TreeMessage {
-                id: row.get(0)?,
-                thread_id: row.get(1)?,
-                raw_path: row.get(2)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+    Ok(conn
+        .prepare(
+            "SELECT id FROM folders
+             WHERE account_id = ?1 AND (path = ?2 OR instr(path, ?3) = 1)",
+        )?
+        .query_map(params![account_id, prefix, children], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Every message in one folder.

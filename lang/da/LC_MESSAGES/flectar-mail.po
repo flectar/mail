@@ -9076,7 +9076,8 @@ msgstr "Der er et link på vej til {}. Åbn det for at begynde at få nyhederne.
 msgid "New features and releases. No account needed."
 msgstr "Nye funktioner og udgivelser. Ingen konto nødvendig."
 
-#: ui/components/news-card.slint ui/device-sync.slint
+#: ui/components/news-card.slint
+msgctxt "news by email"
 msgid "Subscribe"
 msgstr "Abonnér"
 
@@ -10317,6 +10318,10 @@ msgstr "Konti, logind, signaturer, profiler og præferencer"
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "Ende-til-ende-krypteret: ikke engang Flectar Mail kan læse det"
+
+#: ui/device-sync.slint
+msgid "Subscribe"
+msgstr "Abonnér"
 
 #: ui/device-sync.slint ui/dialogs/settings-dialog.slint
 msgid "Subscription"

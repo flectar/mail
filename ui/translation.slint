@@ -40,8 +40,8 @@ export global Translation {
     // The message's language is on the Always list.
     in property <bool> always;
     // Why it failed: "not-set-up", "key", "quota", "busy", "offline",
-    // "address", "long", "same", "partial", or "service" with `detail` saying what the
-    // service said.
+    // "address", "long", "same", "partial", "keyring", or "service" with `detail`
+    // saying what the service said.
     in property <string> failure;
     in property <string> detail;
     callback translate();
@@ -64,6 +64,8 @@ export global Translation {
     in-out property <string> microsoft-region;
     // The chosen service's key is saved.
     in property <bool> key-saved;
+    // The keyring hasn't said whether it is, as while it is locked.
+    in property <bool> key-unknown;
     // "" until saved, "saving", "ready" once the service answered, or
     // "failed" with `settings-failure` and `settings-detail`, as `failure`.
     in property <string> settings-state;
@@ -100,6 +102,7 @@ export global TranslationWords {
             : failure == "long" ? @tr("This message is too long to translate.")
             : failure == "same" ? @tr("This message is already in {}.", target)
             : failure == "partial" ? @tr("Parts of this message weren't translated.")
+            : failure == "keyring" ? @tr("The system keyring is locked or can't be used, so the translation service's key can't be read or saved. Unlock it and try again.")
             : failure == "changed" ? @tr("The text changed while it was being translated. Translate it again.")
             : detail != "" ? @tr("The translation didn't work. The service said: {}", detail)
             : @tr("The translation didn't work.");
@@ -471,7 +474,8 @@ export component TranslationPage inherits VerticalLayout {
                     clicked => { root.open-ai(); }
                 }
             }
-            if root.has-own-settings && Translation.key-saved : HorizontalLayout {
+            // The keyring can answer while a key is being typed.
+            if root.has-own-settings && Translation.key-saved && root.key == "" : HorizontalLayout {
                 spacing: 12px;
                 Text {
                     text: @tr("A key is saved.");
@@ -485,9 +489,9 @@ export component TranslationPage inherits VerticalLayout {
                     clicked => { Translation.remove-key(); }
                 }
             }
-            if root.has-own-settings && !Translation.key-saved : Field {
+            if root.has-own-settings && (!Translation.key-saved || root.key != "") : Field {
                 label: root.needs-key ? @tr("API key") : @tr("API key, if the server asks for one");
-                placeholder: "";
+                placeholder: Translation.key-unknown ? @tr("Leave blank to keep the current one") : "";
                 secret: true;
                 label-color: root.secondary-text;
                 text <=> root.key;
@@ -501,7 +505,7 @@ export component TranslationPage inherits VerticalLayout {
                     primary: true;
                     text: @tr("Save");
                     enabled: Translation.settings-state != "saving"
-                        && (!root.needs-key || Translation.key-saved || root.key != "")
+                        && (!root.needs-key || Translation.key-saved || Translation.key-unknown || root.key != "")
                         && (root.service != 4 || Translation.libretranslate-url != "");
                     clicked => {
                         Translation.save(root.key);
