@@ -63,8 +63,6 @@ pub(crate) use answered::{
     sent, takes,
 };
 pub(crate) use external_editor::apply as apply_external_editor;
-#[cfg(desktop)]
-pub(crate) use external_editor::winit_key_in_app as external_editor_key_in_app;
 pub(crate) use kept::{OwnSave, tell_what_came_back};
 #[cfg(mobile)]
 pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
@@ -3310,6 +3308,7 @@ impl ComposeSession {
     fn watch_window(self: &Rc<Self>, window: &ComposerWindow) {
         let session = self.reference();
         let help = window.as_weak();
+        #[cfg(linux_desktop)]
         let modifiers = std::cell::Cell::new(winit::keyboard::ModifiersState::empty());
         window.window().on_winit_window_event(move |native, event| {
             use winit::event::WindowEvent;
@@ -3323,6 +3322,7 @@ impl ComposeSession {
                 crate::label_keys::note_digit(event);
                 window.global::<crate::ActionTooltip>().set_keyboard(true);
             }
+            #[cfg(linux_desktop)]
             match event {
                 WindowEvent::ModifiersChanged(state) => modifiers.set(state.state()),
                 WindowEvent::KeyboardInput { event, .. } => {
@@ -3330,22 +3330,10 @@ impl ComposeSession {
                         .upgrade()
                         .and_then(|session| session.composers())
                         .and_then(|composers| composers.app.upgrade());
-                    if let Some(app) = &app {
-                        #[cfg(linux_desktop)]
-                        if crate::window_chrome::quit_key(app, event, modifiers.get()) {
-                            return EventResult::PreventDefault;
-                        }
-                        if let (Some(session), Some(window)) = (session.upgrade(), help.upgrade())
-                            && external_editor::winit_key_in_window(
-                                &session,
-                                &window,
-                                app,
-                                event,
-                                modifiers.get(),
-                            )
-                        {
-                            return EventResult::PreventDefault;
-                        }
+                    if let Some(app) = app
+                        && crate::window_chrome::quit_key(&app, event, modifiers.get())
+                    {
+                        return EventResult::PreventDefault;
                     }
                 }
                 _ => {}

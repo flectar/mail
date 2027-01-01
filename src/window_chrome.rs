@@ -350,11 +350,6 @@ fn register_desktop_events(app: &AppWindow) {
         {
             return EventResult::PreventDefault;
         }
-        if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
-            && crate::composer::external_editor_key_in_app(&app, event, modifiers.get())
-        {
-            return EventResult::PreventDefault;
-        }
         match event {
             winit::event::WindowEvent::ModifiersChanged(state) => modifiers.set(state.state()),
             // Files dragged from elsewhere go into an open message.
