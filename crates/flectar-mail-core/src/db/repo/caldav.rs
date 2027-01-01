@@ -113,10 +113,27 @@ pub fn insert_connection(conn: &Connection, cfg: &ConnectionConfig) -> Result<i6
 }
 
 /// Replace a connection's server details after a successful discovery. The
-/// last sync error no longer applies.
+/// last sync error no longer applies. Neither does what the principal
+/// schedules for (see [`scheduling`]) once the connection signs in to
+/// another server, as another user or to another principal: its next sync
+/// asks again, and JMAP calendars that gave way to it are compared with it
+/// anew (see [`super::jmap_calendars::events_all_in`]).
 pub fn update_connection(conn: &Connection, cfg: &ConnectionConfig) -> Result<()> {
     conn.execute(
+        "UPDATE jmap_calendar_offers SET gave_way_to = NULL
+         WHERE gave_way_to = ?1 AND NOT EXISTS (
+             SELECT 1 FROM calendar_connections
+             WHERE id = ?1 AND base_url IS ?2 AND username IS ?3 AND principal_url IS ?4)",
+        params![cfg.id, cfg.base_url, cfg.username, cfg.principal_url],
+    )?;
+    conn.execute(
         "UPDATE calendar_connections SET
+            auto_schedule = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN auto_schedule END,
+            schedule_addresses = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN schedule_addresses END,
+            schedule_checked_at = CASE WHEN base_url IS ?2 AND username IS ?3
+                AND principal_url IS ?4 THEN schedule_checked_at END,
             base_url = ?2, username = ?3, principal_url = ?4, home_set_url = ?5,
             enabled = ?6, last_error = NULL
          WHERE id = ?1",
@@ -173,24 +190,31 @@ pub fn scheduling(
     )))
 }
 
+/// Keeps what the principal of `connection` schedules for, as its server
+/// said at `checked_at`. False, with nothing changed, when the connection
+/// signs in to another server, as another user or to another principal
+/// since it asked (see [`update_connection`]), or is gone.
 pub fn set_scheduling(
     conn: &Connection,
-    connection_id: i64,
+    connection: &ConnectionConfig,
     scheduling: &crate::caldav::discovery::Scheduling,
     checked_at: i64,
-) -> Result<()> {
-    conn.execute(
+) -> Result<bool> {
+    let changed = conn.execute(
         "UPDATE calendar_connections
          SET auto_schedule = ?2, schedule_addresses = ?3, schedule_checked_at = ?4
-         WHERE id = ?1",
+         WHERE id = ?1 AND base_url IS ?5 AND username IS ?6 AND principal_url IS ?7",
         params![
-            connection_id,
+            connection.id,
             scheduling.auto_schedule,
             serde_json::to_string(&scheduling.addresses)?,
-            checked_at
+            checked_at,
+            connection.base_url,
+            connection.username,
+            connection.principal_url,
         ],
     )?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 /// The account's own connection of `kind`, one other than CalDAV, which

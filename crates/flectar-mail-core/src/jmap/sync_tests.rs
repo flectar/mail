@@ -10709,7 +10709,13 @@ async fn calendars_switched_from_caldav_keep_their_events() {
             let switching: Vec<_> = repo::caldav::account_connections(conn, 1)?
                 .into_iter()
                 .filter(|connection| {
-                    super::super::calendars::syncs_the_same(connection, &offer.base_url, &logins)
+                    super::super::calendars::syncs_the_same(
+                        conn,
+                        connection,
+                        &offer.base_url,
+                        &logins,
+                    )
+                    .unwrap()
                 })
                 .collect();
             assert_eq!(
@@ -13439,6 +13445,62 @@ async fn jmap_scheduling_is_for_the_users_mailto_identities() {
         assert!(!scheduling.auto_schedule);
         assert!(scheduling.addresses.is_empty());
     }
+    mock.task.abort();
+}
+
+/// Whom the server schedules for comes with every sync of its calendars, and
+/// is stored when it changed: a server that starts to schedule for the user
+/// invites the guests of their next meeting, and one that stops leaves them
+/// to this app's mail.
+#[tokio::test]
+async fn jmap_calendar_syncs_follow_whom_the_server_schedules_for() {
+    let (_dir, ctx, _config) = fixture().await;
+    let (server, calendars) =
+        calendars_server(vec![writable_calendar("work", "Work", 1)], Vec::new());
+    calendars.lock().unwrap().identities = Some(Vec::new());
+    let mock = server.start().await;
+    let connection = calendars_offered(&ctx, &mock).await;
+    let kept = || async {
+        ctx.calendar_db
+            .read(move |conn| repo::caldav::scheduling(conn, connection))
+            .await
+            .unwrap()
+            .map(|(scheduling, checked_at)| {
+                assert_eq!(scheduling.auto_schedule, !scheduling.addresses.is_empty());
+                (scheduling.addresses, checked_at)
+            })
+    };
+    // The first sync lists everything, and the next ones ask for changes.
+    calendar_sync(&ctx, &mock, connection).await;
+    let requests = mock.calls("request").len();
+    calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(mock.calls("request").len(), requests + 1, "in one request");
+    let gets = mock.calls("ParticipantIdentity/get");
+    assert_eq!(gets.last().unwrap()["ids"], Value::Null);
+    assert_eq!(kept().await.unwrap().0, Vec::<String>::new());
+
+    let me = json!({"id": "i1", "name": "Me", "calendarAddress": "mailto:me@test.dev"});
+    calendars.lock().unwrap().identities = Some(vec![me]);
+    calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(kept().await.unwrap().0, ["me@test.dev"]);
+
+    // As it was, nothing is stored.
+    ctx.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_connections SET schedule_checked_at = 5 WHERE id = ?1",
+                [connection],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(kept().await, Some((vec!["me@test.dev".to_owned()], 5)));
+
+    calendars.lock().unwrap().identities = Some(Vec::new());
+    calendar_sync(&ctx, &mock, connection).await;
+    assert_eq!(kept().await.unwrap().0, Vec::<String>::new());
     mock.task.abort();
 }
 

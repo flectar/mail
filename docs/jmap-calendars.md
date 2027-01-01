@@ -107,10 +107,13 @@ people](#calendars-of-other-people)).
 ## Scheduling
 
 - The user's scheduling addresses are the `mailto:` addresses of their
-  participant identities (ParticipantIdentity/get, `calendarAddress`),
-  refreshed when unknown or a day old. A server with none schedules for no
-  one, and the app mails invitations and answers itself, as for a CalDAV
-  server that doesn't schedule.
+  participant identities (ParticipantIdentity/get, `calendarAddress`), asked
+  for in the request each sync makes for changes and stored when they changed.
+  A server that starts or stops scheduling counts from the next sync on. One
+  with none schedules for no one, and the app mails invitations and answers
+  itself, as for a CalDAV server that doesn't schedule. A server is
+  also asked on its own when that is unknown or a day old, a shared account's
+  for whose account it is.
 - Whether the server tells the guests of a change is decided when the change
   is made and kept with it (`calendar_events.server_schedules`, and the
   queued answers and occurrence changes), so an address learned meanwhile
@@ -274,12 +277,31 @@ shared mailboxes too, with these differences.
 ## Switching from CalDAV
 
 An account that already syncs its calendars over CalDAV from the same site,
-signed in as the same user (a user name that is the account's login name or
-address, without regard to case), keeps doing so, as every event would show
-twice. Its JMAP connection gives way, and `jmap_calendar_offers` keeps the
-offer for **Switch to JMAP** on that CalDAV row in Settings. A CalDAV server
-signed in as someone else, such as a team's account, is other calendars, and
-syncs beside the JMAP ones.
+signed in as the same user, keeps doing so, as every event would show twice.
+The CalDAV connection is the same user when its user name is the account's
+login name or address, or when its principal schedules for one of those
+(`calendar-user-address-set`, RFC 6638 section 2.4.1, which the connection's
+syncs keep in `schedule_addresses`), without regard to case, and it has the
+same events. It has them when every event of the JMAP calendars is in its
+calendars that show, by UID, and five of them at least have no guests, as
+everybody invited to a meeting has it. A calendar with fewer never counts as
+the same, and both sync then, as a server may schedule for the user's address
+in other calendars too. While a change made here waits to go up to the JMAP
+server, both sync as well. Only the connection the calendars gave way to
+(`jmap_calendar_offers.gave_way_to`) stands for them afterwards, as no other
+was compared, until it signs in elsewhere. The address lets Nextcloud's own CalDAV, signed in with
+a user name such as `jdoe`, stand for a JMAP server that knows the user as
+`jane.doe@example.com`. A server that doesn't schedule says no addresses, and
+only the user name counts. Until both have synced, the JMAP calendars sync too,
+and they give way at the next pass of mail, for as long as the CalDAV
+connection stays. Its syncs ask again at most once a day, so a changed address
+takes up to a day to count, and a connection edited to sign in to another
+server, as another user or to another principal forgets the addresses until its
+next sync asks. The JMAP connection gives way, and `jmap_calendar_offers` keeps
+the offer for **Switch to JMAP** on that CalDAV row in Settings. A CalDAV
+server signed in as someone else, such as a team's account, is other calendars,
+and syncs beside the JMAP ones. So is one whose principal schedules for an
+address in another domain, even with the same user name.
 
 **Switch to JMAP** runs a last CalDAV sync, then makes these changes in one
 transaction.

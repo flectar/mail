@@ -1457,10 +1457,13 @@ impl Cycle<'_> {
         };
         match scheduling {
             Ok(scheduling) => {
+                // Not if the user changed whom the connection signs in as
+                // meanwhile: its next sync asks again.
+                let asked = cfg.clone();
                 let stored = self
                     .db
                     .write(move |conn| {
-                        repo::caldav::set_scheduling(conn, connection_id, &scheduling, now_ms())
+                        repo::caldav::set_scheduling(conn, &asked, &scheduling, now_ms())
                     })
                     .await;
                 if let Err(error) = stored {
