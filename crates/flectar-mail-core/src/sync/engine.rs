@@ -5449,7 +5449,9 @@ async fn settle_unlinked_mail(
         .read(move |conn| repo::messages::unrelinked_imap_mail(conn, account_id))
         .await?;
     waiting.truncate(waiting.len().saturating_sub(GONE_CHUNK));
+    let bulk = (!waiting.is_empty()).then(|| ctx.db.bulk_writes());
     for chunk in waiting.chunks(GONE_CHUNK) {
+        ctx.db.bulk_turn().await;
         let chunk = chunk.to_vec();
         let dropped = ctx.db.write(move |conn| {
             let tx = conn.transaction()?;
@@ -5460,6 +5462,7 @@ async fn settle_unlinked_mail(
         let (thread_ids, stale_paths) = dropped.await?;
         mail_dropped(ctx, thread_ids, stale_paths).await;
     }
+    drop(bulk);
     let (thread_ids, stale_paths) = ctx
         .db
         .write(move |conn| {
@@ -6701,7 +6704,11 @@ enum Compared {
 /// has to be compared again after it, which also makes good a stop midway:
 /// nothing notes here that the folder is up to date.
 async fn remove_in_portions(ctx: &SyncCtx, folder: &Folder, gone: Vec<(i64, i64)>) -> Result<()> {
+    // As a download, this has the log copied beside it, and the search index
+    // isn't joined again and again for what is deleted from it.
+    let _bulk = (!gone.is_empty()).then(|| ctx.db.bulk_writes());
     for portion in gone.chunks(GONE_CHUNK) {
+        ctx.db.bulk_turn().await;
         let (portion, folder) = (portion.to_vec(), folder.clone());
         let changed = ctx
             .db

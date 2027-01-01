@@ -7651,23 +7651,32 @@ async fn check_all(account: &mut ShelvedAccount) {
 }
 
 /// Each job wakes the store's thread and the account's worker, and a check
-/// in full opens every folder.
+/// in full opens every folder. A few messages that are gone take no more.
 #[tokio::test]
 async fn a_check_in_full_takes_one_job_of_the_store_for_each_folder() {
-    let mut jobs = Vec::new();
-    for folders in [&[LISTS][..], &[LISTS, TRASH, ("More", None)]] {
-        let mut account = ShelvedAccount::new(folders).await;
-        for (path, _) in folders {
-            account.server().put(path, path, "\\Seen");
+    for gone in [0, 3] {
+        let mut jobs = Vec::new();
+        for folders in [&[LISTS][..], &[LISTS, TRASH, ("More", None)]] {
+            let mut account = ShelvedAccount::new(folders).await;
+            for (path, _) in folders {
+                for name in 0..4 {
+                    let name = format!("{name} in {path}");
+                    account.server().put(path, &name, "\\Seen");
+                }
+            }
+            account.check().await.unwrap();
+            account.check().await.unwrap();
+            account.assert_in_step().await;
+            for (path, _) in folders {
+                account.server().folder(path).3.truncate(4 - gone);
+            }
+            let before = account.ctx.db.jobs();
+            check_all(&mut account).await;
+            jobs.push(account.ctx.db.jobs() - before);
+            account.assert_in_step().await;
         }
-        account.check().await.unwrap();
-        account.check().await.unwrap();
-        let before = account.ctx.db.jobs();
-        check_all(&mut account).await;
-        jobs.push(account.ctx.db.jobs() - before);
-        account.assert_in_step().await;
+        assert_eq!(jobs[1] - jobs[0], 2, "{gone} gone: {jobs:?}");
     }
-    assert_eq!(jobs[1] - jobs[0], 2, "{jobs:?}");
 }
 
 /// A folder another device emptied is empty here after the same check, though
