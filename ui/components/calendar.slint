@@ -342,10 +342,15 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             for calendar[index] in root.sources: Rectangle {
                 x: LayoutMetrics.sidebar-inset;
                 width: max(0px, source-scroll.visible-width - self.x - LayoutMetrics.sidebar-scrollbar-gutter);
-                // An account's first calendar carries the account's heading,
-                // and the first subscription one for all of them.
+                // The first calendar of an account, and of everyone who shares
+                // theirs with it, carries the heading of whose they are, and
+                // the first subscription one for all of them.
+                private property <string> whose: calendar.owner-name != "" ? calendar.owner-name
+                    : calendar.account-name != "" ? calendar.account-name : calendar.email;
+                private property <string> address: calendar.owner-name != "" ? calendar.owner-address
+                    : calendar.account-name != "" ? calendar.email : "";
                 private property <length> heading-height: calendar.provider == "subscription" ? SidebarStyle.group-gap + SidebarStyle.group-label-height
-                    : calendar.email == "" || calendar.account-name == "" ? SidebarStyle.row-height
+                    : self.address == "" ? SidebarStyle.row-height
                     : 7px + max(20px, account-name-probe.preferred-height) + max(15px, account-detail-probe.preferred-height);
                 private property <length> row-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
                 // The last row keeps clear of the system's bar at the screen's end.
@@ -363,8 +368,8 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                     x: 0px;
                     y: 0px;
                     width: parent.width;
-                    label: calendar.account-name != "" ? calendar.account-name : calendar.email;
-                    detail: calendar.account-name != "" ? calendar.email : "";
+                    label: parent.whose;
+                    detail: parent.address;
                     avatar: calendar.initials;
                     avatar-image: calendar.avatar;
                     has-avatar-image: calendar.has-avatar;
@@ -686,6 +691,7 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-kind = "calendar";
         root.detail-title = source.name != "" ? source.name : @tr("Calendar");
         root.detail-subtitle = source.provider == "subscription" ? CalendarSubscriptions.published
+            : source.owner-name != "" ? @tr("Shared by {}", source.owner-name)
             : source.account-name != "" ? source.account-name : source.email;
         root.detail-provider = source.provider;
         root.detail-date-time = "";

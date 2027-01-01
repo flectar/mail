@@ -1,5 +1,6 @@
 import { VerticalBox } from "std-widgets.slint";
 import { Button } from "components/button.slint";
+import { ButtonPair } from "components/button-pair.slint";
 import { LineEdit } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
@@ -411,31 +412,38 @@ export component NetworkPage inherits VerticalLayout {
                     edited => { root.account-changed = true; }
                     remove-password => { Network.remove-account-password(); }
                 }
-                if Network.editing-account == account.id : HorizontalLayout {
-                    spacing: 12px;
-                    alignment: start;
-                    Button {
-                        width: max(96px, self.content-width);
-                        primary: true;
-                        text: @tr("Save");
-                        enabled: Network.account-state != "saving" && Network.account-state != "checking"
-                            && Network.account-host != "" && Network.account-port != "";
-                        clicked => {
+                if Network.editing-account == account.id : GridLayout {
+                    spacing-horizontal: 12px;
+                    spacing-vertical: 8px;
+                    ButtonPair {
+                        row: 0;
+                        col: 0;
+                        compact: root.compact;
+                        gap: 12px;
+                        first: {
+                            text: @tr("Save"),
+                            primary: true,
+                            enabled: Network.account-state != "saving" && Network.account-state != "checking"
+                                && Network.account-host != "" && Network.account-port != "",
+                            least: 96px,
+                        };
+                        second: { text: @tr("Cancel"), enabled: true, least: 96px };
+                        first-clicked => {
                             Network.save-account(root.account-password);
                             root.account-password = "";
                             root.account-changed = false;
                         }
-                    }
-                    Button {
-                        width: max(96px, self.content-width);
-                        text: @tr("Cancel");
-                        clicked => {
+                        second-clicked => {
                             root.account-password = "";
                             root.account-changed = false;
                             Network.cancel-account();
                         }
                     }
-                    Text {
+                    // Beside the buttons, which leave a phone no room for it.
+                    if !root.compact || NetworkWords.state(Network.account-state, root.account-changed) != "" : Text {
+                        row: root.compact ? 1 : 0;
+                        col: root.compact ? 0 : 1;
+                        horizontal-stretch: 1;
                         text: NetworkWords.state(Network.account-state, root.account-changed);
                         color: root.faint-text;
                         font-size: TypeScale.secondary;

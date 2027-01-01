@@ -9,17 +9,14 @@ use crate::AppWindow;
 use crate::translation::names;
 use crate::ui_message::{UiMessage, translated};
 
-/// The UI's languages, by their catalogs' names.
-pub(crate) const UI_LANGUAGES: [&str; 14] = [
-    "en", "cs", "da", "de", "es", "fr", "it", "ja", "ko", "nl", "pt_BR", "ru", "tr", "zh_Hans",
-];
+pub(crate) use flectar_mail_ui::languages::UI_LANGUAGES;
 
-/// Catalogs Weblate is still translating, which the UI doesn't offer yet, so
+/// Catalogs Weblate is still translating, which the UI doesn't bundle yet, so
 /// no language is listed under its own name while it's mostly English. One
 /// moves to [`UI_LANGUAGES`] once Weblate has it nearly complete. A code can
 /// be listed before Weblate's pull request brings its catalog.
 #[cfg(test)]
-const CATALOGS_IN_PROGRESS: [&str; 3] = ["ar", "pt", "zh_Hant"];
+const CATALOGS_IN_PROGRESS: [&str; 5] = ["ar", "ca", "pt", "vi", "zh_Hant"];
 
 /// A stored or synced preference as one of [`UI_LANGUAGES`], or "system".
 pub(crate) fn normalized_language_preference(language: &str) -> &'static str {
@@ -285,6 +282,13 @@ mod tests {
             assert!(
                 flectar_mail_core::ai::ui_language_name(code).is_some(),
                 "AI replies need a name for {code}"
+            );
+        }
+
+        for code in CATALOGS_IN_PROGRESS {
+            assert!(
+                slint::select_bundled_translation(code).is_err(),
+                "{code} is bundled, but not offered yet"
             );
         }
 

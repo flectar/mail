@@ -138,6 +138,28 @@ async fn actions(db: &Db) -> Vec<(String, String, i64)> {
     .expect("query actions")
 }
 
+/// The queued actions once all of them wait. The send has a worker of its own,
+/// which tries the server again after a second, two, four and so on, and right
+/// after a restart when that time has passed. For the moment of a try the send
+/// is in flight, and nothing else ever is. No try may cost it an attempt.
+async fn waiting_actions(db: &Db) -> Vec<String> {
+    wait_for("every action to wait", Duration::from_secs(15), || async {
+        let rows = actions(db).await;
+        for (kind, state, attempts) in &rows {
+            let trying = kind == "send" && state == "inflight";
+            assert!(
+                state == "pending" || trying,
+                "{kind} must stay pending while offline, not {state}"
+            );
+            assert_eq!(*attempts, 0, "{kind} must not burn attempts while offline");
+        }
+        rows.iter()
+            .all(|(_, state, _)| state == "pending")
+            .then(|| rows.into_iter().map(|(kind, _, _)| kind).collect())
+    })
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn offline_actions_queue_locally_and_survive_restart() {
     let tmp = tempfile::tempdir().unwrap();
@@ -228,13 +250,8 @@ async fn offline_actions_queue_locally_and_survive_restart() {
     // failed reconnect attempts: nothing may be marked failed or retried
     // against the server while offline.
     tokio::time::sleep(Duration::from_secs(6)).await;
-    let rows = actions(&db).await;
-    let kinds: Vec<&str> = rows.iter().map(|(k, _, _)| k.as_str()).collect();
-    assert_eq!(kinds, vec!["mark_read", "archive", "send"]);
-    for (kind, state, attempts) in &rows {
-        assert_eq!(state, "pending", "{kind} must stay pending while offline");
-        assert_eq!(*attempts, 0, "{kind} must not burn attempts while offline");
-    }
+    let queued = ["mark_read", "archive", "send"];
+    assert_eq!(waiting_actions(&db).await, queued);
 
     // Restart: the queue and the optimistic local state are durable.
     drop(core);
@@ -242,12 +259,7 @@ async fn offline_actions_queue_locally_and_survive_restart() {
         .await
         .unwrap();
     core.notify_ui_ready();
-    let rows = actions(&db).await;
-    assert_eq!(rows.len(), 3, "queue survives restart");
-    assert!(
-        rows.iter().all(|(_, state, _)| state == "pending"),
-        "all actions still pending after restart"
-    );
+    assert_eq!(waiting_actions(&db).await, queued, "queue survives restart");
     let inbox = core
         .list_threads(View::Inbox, None, None, None, None, (None, 10))
         .await

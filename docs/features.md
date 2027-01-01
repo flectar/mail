@@ -46,6 +46,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Log and diagnostics](#log-and-diagnostics)
 - [Network and proxies](#network-and-proxies)
 - [Importing accounts and mail](#importing-accounts-and-mail)
+- [News about Flectar Mail](#news-about-flectar-mail)
 - [HTML rendering](#html-rendering)
 - [Smaller screens](#smaller-screens)
 
@@ -797,7 +798,8 @@ address books, and a team's address book, turned off until you turn them on
 there. While the JMAP account syncs one of the mailbox's calendars over CalDAV,
 the mailbox syncs none of them itself, until you remove that CalDAV server or
 choose **Switch to JMAP** for it. The same goes for its address books and
-CardDAV. Calendars and address books shared without any mail don't open yet.
+CardDAV. [Calendars shared without any mail](#calendar-contacts-and-files) show
+beside your own. Address books shared without any don't open yet.
 
 The server decides what you can change in a shared mailbox's calendars too, and
 their meetings belong to whoever the mailbox belongs to. When you invite people
@@ -959,15 +961,13 @@ calendar says, so the reminders you set in their own apps work here too. In your
 own Outlook, CalDAV and JMAP calendars, a reminder you dismiss or snooze is
 dismissed or snoozed on your other devices and in the calendar's other apps too,
 and one dismissed or snoozed in another app follows here where the calendar
-keeps track of that. A JMAP calendar someone shares with you does this too when
-they let you change your own reminders there, unless it belongs to a [shared
-mailbox](#jmap-shared-mailboxes). In Google calendars, and in the other
-calendars someone shares with you, each device keeps its own. Events you make in
-Flectar Mail, and invitations from mail that only Flectar Mail keeps, use the
-**Default reminders** in Settings → Notifications: 15 minutes before the event
-unless you change them, and none for all-day events. An event you make in a
-Google, Microsoft, CalDAV or JMAP calendar takes them along, so the calendar's
-other apps remind you too.
+keeps track of that. In Google calendars, and in the calendars someone shares
+with you, each device keeps its own. Events you make in Flectar Mail, and
+invitations from mail that only Flectar Mail keeps, use the **Default
+reminders** in Settings → Notifications: 15 minutes before the event unless you
+change them, and none for all-day events. An event you make in a Google,
+Microsoft, CalDAV or JMAP calendar takes them along, so the calendar's other
+apps remind you too.
 
 To change an event's reminders, open it in the calendar and choose them under
 **Reminders**, up to five, or one in an Outlook calendar. They apply to every
@@ -1211,14 +1211,16 @@ JMAP and Google calendars you may write to, and the meetings you organize in
 your own CalDAV and JMAP calendars. You can also **Delete** these events,
 even when you created them on another device, if the calendar allows it.
 The deletion reaches your other devices when they sync. Invitations from
-others, events in a calendar you can only read, meetings in a calendar someone
-shares with you, and cancelled events open without **Edit** or **Delete**.
-In the calendars of a [shared mailbox](#jmap-shared-mailboxes) that let you
-change every event, you can also edit or delete the meetings the mailbox
-organizes. When you change a meeting, your
-calendar server tells its guests if it sends invitations for you, and Flectar
-Mail mails an updated invitation to the guests it doesn't tell. When you delete
-one that isn't over, its guests hear of it from a calendar server that sends
+others, events in a calendar you can only read, cancelled events and meetings
+in a CalDAV calendar someone shares with you open without **Edit** or **Delete**.
+In other people's JMAP calendars, such as those of a
+[shared mailbox](#jmap-shared-mailboxes), you can edit or delete meetings the
+owner organizes if you have permission to change every event. When you change a
+meeting, your calendar server tells its guests if it sends invitations for you,
+and Flectar Mail mails an updated invitation to the guests it doesn't tell. In a
+calendar shared with you without its owner's mail, only their server tells the
+guests, and a change it can't tell them of isn't saved. When you delete a
+meeting that isn't over, its guests hear of it from a calendar server that sends
 invitations for you.
 The event editor includes a title, location, categories, an all-day switch,
 start and end date/time pickers, reminders and a formatted description.
@@ -1288,7 +1290,7 @@ newsletter, adds no attendees. The editor picks a calendar of the message's
 account, or your default one when you can add events to none there, and **Send**
 saves the event and emails each attendee an invitation. The attendees field
 suggests your contacts as you type. An event only on this device has no
-attendees, and neither has one in a shared mailbox's calendar where you can
+attendees, and neither has one in someone else's JMAP calendar where you can
 change only your own events. The event keeps a link to the message, so its
 details have **Open email**, which shows the message in whatever folder it's
 in, or says it's no longer on this device.
@@ -1306,6 +1308,24 @@ same events, so their reminders don't come again, and keeps the colors, hidden
 calendars and default you chose. A CalDAV server signed in as someone else,
 such as a team's account, keeps syncing beside them. [Calendars over
 JMAP](jmap-calendars.md) describes how they sync.
+
+Calendars that other people share with a JMAP account are in **Calendars** too,
+under the name of whoever shares them. You don't need access to their mail for
+it. Someone whose calendars come with their own mailbox or account in Flectar
+Mail has them there instead. Some servers, such as Cyrus, turn on what someone
+shares with you, and others, such as Stalwart, keep another person's calendars
+turned off until you turn them on there. The ones you sync show beside your own
+in the calendar, under their owner's name. The server decides what you can
+change in them, and meetings there belong to the calendar's owner, as in the
+calendars of a [shared mailbox](#jmap-shared-mailboxes). The server invites
+guests in their name, and when you answer an invitation there, you answer for
+them. New events go to a calendar of your own unless you choose another, and an
+invitation to you isn't checked against other people's events.
+
+What another person changes comes when Flectar Mail checks your calendars, and
+what a team changes comes at once from a server that tells of it, such as
+Stalwart. Calendars no longer shared with you go from this device, but for new
+events and changes that never reached the server.
 
 When you connect a CalDAV server rather than the address of one calendar, its
 list of calendars is followed. One you add there, or that someone shares with
@@ -1918,6 +1938,9 @@ anyway** sends the message as it is. Only what you wrote counts, so quoted
 text, your signature and links don't. Each language has its own words, and the
 English ones always count.
 
+Ctrl+Return (Cmd+Return on a Mac) does the same as **Send**, wherever the
+cursor is in the message. An address you are still typing is added first.
+
 ## Undo send
 
 When you send a message, its composer closes and the message waits ten seconds
@@ -2289,9 +2312,9 @@ senders, stay out of your calendar, so their card has no answers.
 An invitation to one occurrence of a repeating event, such as one meeting of a
 weekly series moved to another day, is answered for that occurrence alone.
 Invitations can also be answered from **My response** in an event's details in
-the calendar, called **Response** in a shared mailbox's, and for an occurrence
-of a repeating event Flectar Mail asks whether the answer is for **This event**
-or **All events**.
+the calendar, called **Response** where the answer is someone else's, and for an
+occurrence of a repeating event Flectar Mail asks whether the answer is for
+**This event** or **All events**.
 
 In the calendar, an invitation waiting for your answer is outlined, and
 declined or cancelled events are faded with their title struck through. An
@@ -2739,6 +2762,17 @@ belongs to no account goes to **On this device**: folders kept only here, which
 Settings → Storage can export or delete. It can also go into a POP3 account's
 folders, or up to the server of an IMAP, JMAP or Gmail account, into a folder
 of its own there.
+
+## News about Flectar Mail
+
+Settings → About offers news about Flectar Mail by email. **Subscribe** sends
+the address in the field to flectar.com, and nothing else about you or your
+device. A link arrives at that address, and the news starts once you've opened
+it. Every email has a link to unsubscribe.
+
+This device remembers the address, to show where the news goes. **Use another
+address** offers the field again and leaves the first address on the list. The
+HarmonyOS app doesn't offer the news.
 
 ## HTML rendering
 

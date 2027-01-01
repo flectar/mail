@@ -1,6 +1,7 @@
-//! The Files view asks Rust to keep its sync worker and to report a transfer
-//! on timers of its own. They exist with the view, so a window that shows
-//! something else has no timer left and can sleep.
+//! The Files view asks Rust how far a transfer has come on a timer of its own.
+//! It runs only during one, so a window that shows the view at rest has no timer
+//! left and can sleep. A connected storage is read again each minute, while the
+//! window can be seen.
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
 use slint::ComponentHandle;
@@ -24,6 +25,7 @@ slint::slint! {
 
     export component FilesViewTimersHarness inherits Window {
         in property <bool> shown: false;
+        in property <bool> suspended: false;
         width: 1200px;
         height: 800px;
 
@@ -31,6 +33,7 @@ slint::slint! {
             width: 1200px;
             height: 800px;
             available-width: 1200px;
+            suspended: root.suspended;
         }
     }
 }
@@ -51,7 +54,7 @@ impl Platform for Headless {
 }
 
 #[test]
-fn the_files_view_asks_only_while_shown_and_reports_only_a_transfer() {
+fn the_files_view_asks_only_during_a_transfer() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock = Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(Headless {
@@ -75,10 +78,11 @@ fn the_files_view_asks_only_while_shown_and_reports_only_a_transfer() {
     // Walks the window, which builds or drops the view as `shown` says, then
     // lets the clock move.
     let run = |milliseconds: u64| {
-        for _ in 0..milliseconds / 10 {
+        let step = if milliseconds > 10_000 { 100 } else { 10 };
+        for _ in 0..milliseconds / step {
             let _ = ItemRc::new_root(WindowInner::from_pub(ui.window()).component())
                 .visit_descendants(|_| ControlFlow::<()>::Continue(()));
-            clock.set(clock.get() + Duration::from_millis(10));
+            clock.set(clock.get() + Duration::from_millis(step));
             slint::platform::update_timers_and_animations();
         }
     };
@@ -92,8 +96,14 @@ fn the_files_view_asks_only_while_shown_and_reports_only_a_transfer() {
 
     ui.set_shown(true);
     run(2040);
-    assert_eq!(count("worker"), 4, "twice a second while shown");
-    assert_eq!(count("progress"), 0, "nothing to report without a transfer");
+    assert!(
+        asked.borrow().is_empty(),
+        "nothing to report without a transfer"
+    );
+    assert!(
+        slint::platform::duration_until_next_timer_update().is_none(),
+        "the view at rest has no timer running"
+    );
 
     ui.global::<FilesUi>().set_busy(true);
     run(1040);
@@ -101,6 +111,31 @@ fn the_files_view_asks_only_while_shown_and_reports_only_a_transfer() {
     ui.global::<FilesUi>().set_busy(false);
     run(1000);
     assert_eq!(count("progress"), 10, "and no more once it ends");
+
+    // A storage is read again each minute, but not for a hidden window.
+    ui.global::<FilesUi>().set_attachments(false);
+    ui.global::<FilesUi>().set_connected(true);
+    run(61_000);
+    assert_eq!(count("poll"), 1, "once a minute");
+    ui.set_suspended(true);
+    run(130_000);
+    assert_eq!(count("poll"), 1, "nobody sees the storage");
+    assert!(
+        slint::platform::duration_until_next_timer_update().is_none(),
+        "a hidden window has no timer running"
+    );
+    ui.set_suspended(false);
+    run(1000);
+    assert_eq!(count("poll"), 2, "at once when somebody comes back");
+    run(60_000);
+    assert_eq!(count("poll"), 3, "and each minute from then on");
+    // What isn't connected has nothing to read.
+    ui.global::<FilesUi>().set_connected(false);
+    ui.set_suspended(true);
+    run(100);
+    ui.set_suspended(false);
+    run(1000);
+    assert_eq!(count("poll"), 3, "nothing is connected");
 
     ui.set_shown(false);
     run(20);

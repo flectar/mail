@@ -133,6 +133,33 @@ fn reminders_due(conn: &Connection, now: i64) -> Result<bool> {
     Ok(next.is_some_and(|at| at <= now) || repo::reply_reminders::any_due(conn)?)
 }
 
+/// Announce only the conversations that actually woke. Return whether
+/// anything failed and needs another look.
+async fn wake_snoozes(db: &Db, bus: &EventBus, woken: Vec<(i64, i64)>) -> bool {
+    let mut undone = false;
+    let mut shown = Vec::new();
+    for (thread_id, wake_at) in woken {
+        let res = db
+            .write_telling(move |conn| {
+                let woke = repo::snoozes::wake(conn, thread_id, wake_at)?;
+                Ok((woke, woke))
+            })
+            .await;
+        match res {
+            Ok(true) => {
+                bus.emit(CoreEvent::ThreadWoke { thread_id });
+                shown.push(thread_id);
+            }
+            Ok(false) => {}
+            Err(_) => undone = true,
+        }
+    }
+    if !shown.is_empty() {
+        bus.emit(CoreEvent::MailUpdated { thread_ids: shown });
+    }
+    undone
+}
+
 /// Wait until it is time for a look: as `next_look` comes, or sooner after a
 /// change to a store, which can bring times of its own. A phone that brings
 /// the app back to the front looks at once, as its timers can have stood
@@ -226,21 +253,7 @@ pub fn spawn(
 
             // 1. Wake snoozed threads, on every device: the shared snooze
             // goes too.
-            let mut shown = Vec::new();
-            for (thread_id, wake_at) in found.woken {
-                let res = db
-                    .write(move |conn| repo::snoozes::wake(conn, thread_id, wake_at))
-                    .await;
-                if res.is_ok() {
-                    bus.emit(CoreEvent::ThreadWoke { thread_id });
-                    shown.push(thread_id);
-                } else {
-                    undone = true;
-                }
-            }
-            if !shown.is_empty() {
-                bus.emit(CoreEvent::MailUpdated { thread_ids: shown });
-            }
+            undone |= wake_snoozes(&db, &bus, found.woken).await;
             // Written only when there is something to drop: the writer
             // stays closed while the user is elsewhere in the app.
             if found.expired {
@@ -392,6 +405,42 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), what)
             .await
             .expect("it takes far less than the longest wait")
+    }
+
+    #[tokio::test]
+    async fn only_current_snoozes_announce_a_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let bus = EventBus::new();
+        let mut events = bus.subscribe();
+        let (batch, current) = db
+            .write(|conn| {
+                testutil::seed_account(conn);
+                let [changed, cancelled, current] = ["one", "two", "three"].map(|subject| {
+                    testutil::seed_message(conn, "a@team.example", subject, false).0
+                });
+                for thread in [changed, cancelled, current] {
+                    repo::snoozes::set(conn, thread, 1, 1_000, None)?;
+                }
+                let batch = look(conn, 1_500, 0, false).woken;
+                repo::snoozes::set(conn, changed, 1, 9_000, None)?;
+                repo::snoozes::clear(conn, cancelled)?;
+                Ok((batch, current))
+            })
+            .await
+            .unwrap();
+
+        let writes = db.writes();
+        let before = *writes.borrow();
+        assert!(!wake_snoozes(&db, &bus, batch).await);
+        assert_eq!(*writes.borrow(), before + 1);
+        assert!(
+            matches!(events.try_recv(), Ok(CoreEvent::ThreadWoke { thread_id }) if thread_id == current)
+        );
+        assert!(
+            matches!(events.try_recv(), Ok(CoreEvent::MailUpdated { thread_ids }) if thread_ids == [current])
+        );
+        assert!(events.is_empty());
     }
 
     #[tokio::test]
@@ -575,8 +624,9 @@ mod tests {
     /// check that brings on the next.
     #[tokio::test]
     async fn a_reply_reminder_comes_at_its_time_and_then_rests() {
-        let start = Instant::now();
         let fixture = scheduler().await;
+        // Measure the scheduler, excluding creation and seeding of the store.
+        let start = Instant::now();
         let db = &fixture.ctx.db;
         let mut events = fixture.ctx.bus.subscribe();
         let at = now_ms() + 400;

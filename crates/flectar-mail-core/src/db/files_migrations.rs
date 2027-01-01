@@ -7,6 +7,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/files_002.sql"),
     include_str!("migrations/files_003.sql"),
     include_str!("migrations/files_004.sql"),
+    include_str!("migrations/files_005.sql"),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 pub fn run(conn: &mut Connection) -> Result<()> {

@@ -161,7 +161,7 @@ export component QuickReplyCard inherits Rectangle {
                     if field.has-text && !QuickReply.sending { QuickReply.send-and-archive(); }
                     return accept;
                 }
-                if (event.modifiers.control || event.modifiers.meta) && event.text == Key.Return {
+                if event.modifiers.control && !event.modifiers.meta && event.text == Key.Return {
                     if field.has-text && !QuickReply.sending { QuickReply.send(); }
                     return accept;
                 }

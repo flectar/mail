@@ -1162,14 +1162,17 @@ export component MailListPane inherits FocusScope {
     // position, so that one keeps the offset.
     function scroll-to-top() {
         if root.list_entries.length > 0 && TabsUi.list-restore < 0px {
-            // Going to another list can ask twice before the rows are laid
-            // out. With the offset at the top already, the second time would
-            // take the first row for being in view and drop the seek.
-            mail-list-scroll.content-y = -1px;
-            mail-list-scroll.ensure-row-visible(0, ScrollBehavior.instant);
+            root.seek-first-row();
         } else {
             mail-list-scroll.content-y = 0px;
         }
+    }
+    function seek-first-row() {
+        // Going to another list can ask twice before the rows are laid
+        // out. With the offset at the top already, the second time would
+        // take the first row for being in view and drop the seek.
+        mail-list-scroll.content-y = -1px;
+        mail-list-scroll.ensure-row-visible(0, ScrollBehavior.instant);
     }
     // A shown tab's list position. It is applied once the rows are laid out
     // and again while more rows arrive, until the user scrolls or the list
@@ -1178,15 +1181,26 @@ export component MailListPane inherits FocusScope {
         if !root.scroll-restorable() {
             return;
         }
+        if root.settles-request != TabsUi.list-restore-request || root.settles-rows != root.list_entries.length
+            || root.settles-height != mail-list-scroll.visible-height {
+            root.settles-request = TabsUi.list-restore-request;
+            root.settles-rows = root.list_entries.length;
+            root.settles-height = mail-list-scroll.visible-height;
+            root.settles-tries = 0;
+            restore-settle.start();
+            restore-settle.restart();
+        }
+        // Each try lays out other rows, whose mean height brings the next one
+        // closer. A list with several date headers needs up to five. A header
+        // that is just in view or just out of it would go on for ever.
+        if root.settles-tries >= 6 { return; }
+        root.settles-tries += 1;
         root.apply-restored-scroll();
         // A far jump starts the list at the top of a row; the rest of the
         // offset is applied once that row is laid out. `restart` alone only
         // re-arms a timer that has run before.
         restore-refine.start();
         restore-refine.restart();
-        root.settles-request = TabsUi.list-restore-request;
-        restore-settle.start();
-        restore-settle.restart();
         // A position past the loaded rows asks for the next page.
         if TabsUi.list-restore > mail-list-scroll.content-height - mail-list-scroll.visible-height {
             pagination.user-scrolled();
@@ -1203,11 +1217,31 @@ export component MailListPane inherits FocusScope {
     function apply-restored-scroll() {
         let bottom = max(0px, mail-list-scroll.content-height - mail-list-scroll.visible-height);
         root.cursor-in-view = false;
-        mail-list-scroll.content-y = -min(TabsUi.list-restore, bottom);
+        // A view that is built again can have gone to the open message first,
+        // so its top is the first row here too.
+        if TabsUi.list-restore <= 0px {
+            root.seek-first-row();
+        } else {
+            mail-list-scroll.content-y = -min(TabsUi.list-restore, bottom);
+        }
     }
     private property <int> restore-request: TabsUi.list-restore-request;
-    // The request that the wait for its rows belongs to.
+    // The request that the wait for its rows belongs to, the rows and the
+    // height there were, and how often it was applied to them.
     private property <int> settles-request;
+    private property <int> settles-rows;
+    private property <length> settles-height;
+    private property <int> settles-tries;
+    // Close to the top the offset can leave room above the first row, as in
+    // `scroll-to-top`. From that row on, the offset is right.
+    private property <bool> room-above: mail-list-scroll.content-y > 0px;
+    changed room-above => {
+        if root.room-above && root.scroll-restorable() {
+            root.seek-first-row();
+            restore-refine.start();
+            restore-refine.restart();
+        }
+    }
     out property <length> list-content-height: mail-list-scroll.content-height;
     // The last tab's wait for its rows does not end this one's.
     changed restore-request => {

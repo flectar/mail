@@ -23,6 +23,10 @@ import { FormAnswers } from "../look-parts.slint";
 export struct CalendarEditorTarget {
     calendar-id: string,
     account-id: string,
+    // Someone shares it with the account, whose mailbox isn't open here.
+    shared: bool,
+    // Whom its invitations are from, where they aren't from the account.
+    organizer: string,
     label: string,
     local: bool,
     provider: string,
@@ -47,6 +51,9 @@ export global CalendarEditorCalendars {
         && CalendarEditorCalendars.targets[CalendarEditorCalendars.current-index].plain-events-only;
     // Whether a new event there can invite people.
     out property <bool> invites: !CalendarEditorCalendars.local && !CalendarEditorCalendars.plain-events-only;
+    out property <string> organizer: CalendarEditorCalendars.current-index >= 0
+        && CalendarEditorCalendars.current-index < CalendarEditorCalendars.targets.length
+        ? CalendarEditorCalendars.targets[CalendarEditorCalendars.current-index].organizer : "";
 }
 
 // What the editor says of times it can't save, once each field holds a date
@@ -501,6 +508,12 @@ export component CalendarEventDialog inherits Rectangle {
                             }
                             if CalendarEditorCalendars.plain-events-only && !root.calendar_event_editing : Text {
                                 text: @tr("You don't have permission to invite people in this calendar.");
+                                color: root.muted-text;
+                                font-size: TypeScale.caption;
+                                wrap: word-wrap;
+                            }
+                            if CalendarEditorCalendars.organizer != "" && root.inviting-allowed : Text {
+                                text: @tr("Invitations for events you create here are sent from {}.", CalendarEditorCalendars.organizer);
                                 color: root.muted-text;
                                 font-size: TypeScale.caption;
                                 wrap: word-wrap;

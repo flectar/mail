@@ -529,10 +529,9 @@ impl Core {
         let wake = self
             .calendar_db
             .read(move |conn| {
-                Ok(repo::caldav::account_connections(conn, account_id)?
+                Ok(repo::caldav::last_errors(conn, account_id)?
                     .iter()
-                    .filter(|connection| connection.enabled)
-                    .any(|connection| match connection.last_error.as_deref() {
+                    .any(|error| match error.as_deref() {
                         Some(error) => may_try_again(error),
                         None => returned,
                     }))

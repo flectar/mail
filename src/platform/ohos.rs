@@ -81,10 +81,12 @@ pub fn set_app_active(active: bool) {
             let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
         }
         let _ = slint::invoke_from_event_loop(crate::composer::app_came_back);
+        let _ = slint::invoke_from_event_loop(crate::whats_new::app_came_back);
     } else {
         #[cfg(background_checks)]
         crate::notifications::app_left_the_front();
         let _ = slint::invoke_from_event_loop(crate::composer::app_left_the_front);
+        let _ = slint::invoke_from_event_loop(crate::whats_new::app_left_the_front);
     }
 }
 
@@ -321,6 +323,12 @@ pub(crate) fn clipboard_image_png() -> Option<Arc<[u8]>> {
 /// in-app purchases, so this build only shows what the group pays.
 pub(crate) fn sells_sync() -> bool {
     false
+}
+
+/// Whether this copy may lead people to a page that names Flectar Mail on other
+/// systems, as each release's page does.
+pub(crate) fn may_name_other_systems() -> bool {
+    true
 }
 
 /// The device's market name, which the host reads before the app starts.

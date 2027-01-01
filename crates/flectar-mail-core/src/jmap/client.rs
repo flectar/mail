@@ -250,15 +250,32 @@ impl ConnectedClient {
     }
 
     pub async fn mailbox_destroy(&self, id: &str, delete_emails: bool) -> jmap_client::Result<()> {
+        self.mailbox_destroy_if(id, delete_emails, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn mailbox_destroy_if(
+        &self,
+        id: &str,
+        delete_emails: bool,
+        state: Option<&str>,
+    ) -> jmap_client::Result<String> {
         let mut request = self.request();
-        request
-            .set_mailbox()
-            .destroy([id])
+        let set = request.set_mailbox();
+        if let Some(state) = state {
+            set.if_in_state(state);
+        }
+        set.destroy([id])
             .arguments()
             .on_destroy_remove_emails(delete_emails);
-        self.send_single::<MailboxSetResponse>(request)
-            .await?
-            .destroyed(id)
+        let mut response = self.send_single::<MailboxSetResponse>(request).await?;
+        response.destroyed(id)?;
+        let next = response.take_new_state();
+        if state.is_some() && next.is_empty() {
+            return Err(jmap_client::Error::Internal("missing mailbox state".into()));
+        }
+        Ok(next)
     }
 
     /// Sends a request of one method call and returns its response, the
@@ -406,7 +423,7 @@ impl ConnectedClient {
     /// Calls `method` on each of `accounts`, by their ids, with `arguments`
     /// besides the account, as many in a request as the server takes. None
     /// for the accounts whose request failed.
-    async fn call_each(
+    pub(super) async fn call_each(
         &self,
         capabilities: &[&str],
         accounts: &[String],

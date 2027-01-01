@@ -4,6 +4,13 @@ use crate::net::proxy::Owner;
 use reqwest::{Client, Method, RequestBuilder, Response};
 use url::Url;
 
+pub(super) const UNREACHABLE: &str = "Could not reach file storage.";
+pub(super) const TIMED_OUT: &str = "File request timed out. Refresh before retrying a change.";
+pub(super) const EXPIRED: &str = "Storage authentication expired. Reconnect the account.";
+pub(super) const FORBIDDEN: &str = "You do not have permission for this file operation.";
+pub(super) const NOT_FOUND: &str = "File storage or the requested file was not found.";
+pub(super) const TOO_MANY: &str = "Too many requests. Wait before refreshing.";
+
 #[derive(Clone)]
 pub struct Transport {
     http: Client,
@@ -92,22 +99,23 @@ impl Transport {
     }
     pub async fn send(&self, request: RequestBuilder) -> Result<Response> {
         let response = request.send().await.map_err(|e| {
-            if e.is_timeout() {
-                err("File request timed out. Refresh before retrying a change.")
+            // Without a connection, nothing was asked for yet.
+            if e.is_timeout() && !e.is_connect() {
+                err(TIMED_OUT)
             } else {
-                err("Could not reach file storage.")
+                err(UNREACHABLE)
             }
         })?;
         if !response.status().is_success() {
             return Err(err(match response.status().as_u16() {
-                401 => "Storage authentication expired. Reconnect the account.",
-                403 => "You do not have permission for this file operation.",
-                404 => "File storage or the requested file was not found.",
+                401 => EXPIRED,
+                403 => FORBIDDEN,
+                404 => NOT_FOUND,
                 409 => "The destination or file hierarchy conflicts with this operation.",
                 412 => "The file changed on the server. Refresh before retrying.",
                 423 => "The file is locked. Refresh or release your lock before editing.",
                 413 | 507 => "The file exceeds the server size limit or storage quota.",
-                429 => "Too many requests. Wait before refreshing.",
+                429 => TOO_MANY,
                 _ => "The file server rejected the request. Refresh before retrying.",
             }));
         }

@@ -1561,7 +1561,8 @@ pub(crate) fn apply_settings(
 }
 
 /// The choices that stay on each device: its window and tray, notifications,
-/// updates, spelling, single-key shortcuts and the app keys for signing in.
+/// updates, where news about the app goes, spelling, single-key shortcuts and
+/// the app keys for signing in.
 fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
@@ -1585,6 +1586,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.global::<Updates>()
         .set_enabled(settings.check_for_updates);
     crate::updates::set_enabled(settings.check_for_updates);
+    crate::product_news::show_address(app, &settings.news_address);
     app.set_notification_scope(settings.notification_scope.clone().into());
     app.set_sync_interval_minutes(match settings.sync_interval_minutes {
         1 | 5 | 15 => settings.sync_interval_minutes as i32,

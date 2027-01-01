@@ -47,6 +47,8 @@ mod reader_reply;
 #[cfg(all(test, desktop))]
 mod reader_reply_tests;
 #[cfg(all(test, desktop))]
+mod send_key_tests;
+#[cfg(all(test, desktop))]
 mod send_question_tests;
 mod signature_search;
 mod suggestions;

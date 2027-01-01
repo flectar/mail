@@ -5,9 +5,11 @@
 #[cfg(desktop)]
 use super::shell_word;
 use crate::date_format::{self, DateStyle};
+use crate::folder_roles::folder_name;
 use crate::ui_message::{AppWindowMessages, UiMessage, translated};
 use crate::{
     AgentAccess as AccessUi, AgentAccount, AgentActivityEntry, AgentFolder, AppWindow, InboxState,
+    MailboxRole, MailboxWords,
 };
 use chrono::{Local, Timelike};
 use flectar_mail_core::{
@@ -384,8 +386,10 @@ impl Page {
         };
         // An app-made link to the agent's app, not one from a message, so
         // its scheme is opened as the system knows it.
-        if let Err(error) = webbrowser::open(&url) {
-            app.set_sync_status(UiMessage::detail("Could not open the app: {}", error));
+        let failed = |error| UiMessage::detail("Could not open the app: {}", error);
+        let later = crate::account_controller::tell_later(&app, failed);
+        if let Err(error) = crate::browser::open_agents_app(&url, later) {
+            crate::undo::tell(&app, failed(error));
         }
     }
 }
@@ -417,12 +421,15 @@ fn account_row(
         hidden_accounts: Vec::new(),
         ..access.clone()
     };
+    let inbox = app.global::<MailboxWords>().invoke_name(MailboxRole::Inbox);
     let rows = if folders_open {
-        own.iter()
-            .map(|folder| AgentFolder {
+        folder_tree(&own, &inbox)
+            .into_iter()
+            .map(|(folder, name, depth)| AgentFolder {
                 id: i32::try_from(folder.id).unwrap_or_default(),
-                name: folder.display_name.as_str().into(),
-                depth: folder_depth(folder, &own),
+                name: name.into(),
+                place: folder_name(&folder.names(), &inbox).into(),
+                depth,
                 shown: as_shown.shows_folder(folder),
             })
             .collect()
@@ -434,38 +441,55 @@ fn account_row(
         name: account.name.as_str().into(),
         address: account.address.as_str().into(),
         shown,
-        folders_summary: translated(app, &folders_summary(&own, &as_shown)),
+        folders_summary: translated(app, &folders_summary(&own, &as_shown, &inbox)),
         folders_open,
         folders: ModelRc::new(VecModel::from(rows)),
     }
 }
 
-/// How deep `folder` sits under the account's other folders.
-fn folder_depth(folder: &FolderInfo, folders: &[&FolderInfo]) -> i32 {
-    let mut depth = 0;
-    let mut parent = folder.parent_id;
-    while let Some(id) = parent {
-        let Some(above) = folders.iter().find(|folder| folder.id == id) else {
-            break;
-        };
-        depth += 1;
-        parent = above.parent_id;
-        if depth > 16 {
-            break;
-        }
-    }
-    depth
+/// An account's folders as a tree, the Inbox and its folders first and
+/// parents before the folders in them: each with its name and how deep it
+/// sits under the others. The names of parents that aren't in the list stay
+/// in front of its own.
+fn folder_tree<'a>(folders: &[&'a FolderInfo], inbox: &str) -> Vec<(&'a FolderInfo, String, i32)> {
+    let mut named = folders
+        .iter()
+        .map(|folder| (folder.names(), *folder))
+        .collect::<Vec<_>>();
+    named.sort_by_cached_key(|(names, folder)| {
+        let in_inbox = names
+            .first()
+            .is_some_and(|name| name.eq_ignore_ascii_case("INBOX"));
+        // Of names that differ only in case, each keeps its own folders.
+        let names = names.iter().map(|name| (name.to_lowercase(), name.clone()));
+        (!in_inbox, names.collect::<Vec<_>>(), folder.id)
+    });
+    let listed = named
+        .iter()
+        .map(|(names, _)| names.as_slice())
+        .collect::<HashSet<_>>();
+    named
+        .iter()
+        .map(|(names, folder)| {
+            let parents = (1..names.len()).filter(|end| listed.contains(&names[..*end]));
+            let name = match parents.clone().next_back() {
+                Some(end) => names[end..].join(" / "),
+                None => folder_name(names, inbox),
+            };
+            (*folder, name, i32::try_from(parents.count()).unwrap_or(0))
+        })
+        .collect()
 }
 
 /// Which of an account's folders agents can read, in a few words.
-fn folders_summary(folders: &[&FolderInfo], access: &AgentAccess) -> UiMessage {
+fn folders_summary(folders: &[&FolderInfo], access: &AgentAccess, inbox: &str) -> UiMessage {
     let (shown, hidden): (Vec<&&FolderInfo>, Vec<&&FolderInfo>) = folders
         .iter()
         .partition(|folder| access.shows_folder(folder));
     let names = |folders: &[&&FolderInfo]| {
         folders
             .iter()
-            .map(|folder| folder.display_name.as_str())
+            .map(|folder| folder_name(&folder.names(), inbox))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -518,7 +542,8 @@ fn activity_row(
         .folder_id
         .and_then(|id| folders.iter().find(|folder| folder.id == id))
     {
-        detail.push(folder.display_name.clone());
+        let inbox = app.global::<MailboxWords>().invoke_name(MailboxRole::Inbox);
+        detail.push(folder_name(&folder.names(), &inbox));
     }
     match entry.outcome {
         AgentOutcome::Refused => {
@@ -955,6 +980,54 @@ mod tests {
     }
 
     #[test]
+    fn folders_name_their_parents_once() {
+        let folder = |id, path: &str| FolderInfo {
+            delimiter: Some(".".into()),
+            ..folder(id, path, None)
+        };
+        // As the server listed them, but "Shared", which holds no mail.
+        let folders = [
+            folder(1, "Projects.Clients"),
+            folder(2, "Shared.Team"),
+            folder(3, "INBOX"),
+            folder(4, "Projects"),
+            folder(5, "Projects.Clients.In/Out"),
+            folder(6, "INBOX.Lists"),
+            folder(7, "Archive"),
+            folder(8, "projects"),
+        ];
+        let folders = folders.iter().collect::<Vec<_>>();
+        let tree = folder_tree(&folders, "Bandeja");
+        assert_eq!(
+            tree.iter()
+                .map(|(folder, name, depth)| (folder.id, name.as_str(), *depth))
+                .collect::<Vec<_>>(),
+            [
+                (3, "Bandeja", 0),
+                (6, "Lists", 1),
+                (7, "Archive", 0),
+                (4, "Projects", 0),
+                (1, "Clients", 1),
+                (5, "In/Out", 2),
+                (8, "projects", 0),
+                (2, "Shared / Team", 0),
+            ]
+        );
+        let access = AgentAccess {
+            enabled: true,
+            hidden_folders: vec![1, 6],
+            ..AgentAccess::default()
+        };
+        assert_eq!(
+            folders_summary(&folders, &access, "Bandeja"),
+            UiMessage::detail(
+                "All folders except {}",
+                "Projects / Clients, Bandeja / Lists"
+            )
+        );
+    }
+
+    #[test]
     fn folder_summaries_name_the_exceptions() {
         let folders = [
             folder(1, "Inbox", Some(roles::INBOX)),
@@ -970,29 +1043,29 @@ mod tests {
             ..AgentAccess::default()
         };
         assert_eq!(
-            folders_summary(&folders, &access),
+            folders_summary(&folders, &access, "Inbox"),
             UiMessage::detail("All folders except {}", "Spam, Trash")
         );
         access.shown_folders = vec![5, 6];
         assert_eq!(
-            folders_summary(&folders, &access),
+            folders_summary(&folders, &access, "Inbox"),
             UiMessage::plain("All folders")
         );
         // New folders show unless hidden, so a tie names what's hidden.
         access.hidden_folders = vec![4, 5, 6];
         access.shown_folders.clear();
         assert_eq!(
-            folders_summary(&folders, &access),
+            folders_summary(&folders, &access, "Inbox"),
             UiMessage::detail("All folders except {}", "Receipts, Spam, Trash")
         );
         access.hidden_folders = vec![3, 4, 5, 6];
         assert_eq!(
-            folders_summary(&folders, &access),
+            folders_summary(&folders, &access, "Inbox"),
             UiMessage::detail("Only {}", "Inbox, Sent")
         );
         access.hidden_folders = vec![1, 2, 3, 4];
         assert_eq!(
-            folders_summary(&folders, &access),
+            folders_summary(&folders, &access, "Inbox"),
             UiMessage::plain("No folders")
         );
     }

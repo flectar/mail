@@ -1083,6 +1083,20 @@ pub fn set_uid_and_folder(
     Ok(())
 }
 
+/// Whether another message than `id` has the UID `uid` in the folder.
+pub fn uid_is_anothers(
+    conn: &Connection,
+    id: i64,
+    folder_id: i64,
+    uid: Option<i64>,
+) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE folder_id = ?1 AND uid = ?2 AND id <> ?3)",
+        params![folder_id, uid, id],
+        |row| row.get(0),
+    )?)
+}
+
 /// The folders a message is in, each with its role: the one it is at home
 /// in first, then the others a Gmail or JMAP message is in besides.
 pub fn filed_in(conn: &Connection, id: i64) -> Result<Vec<(i64, Option<String>)>> {
@@ -1137,6 +1151,18 @@ pub fn await_relink(conn: &Connection, account_id: i64, folder_id: Option<i64>) 
         "UPDATE messages SET uid = NULL
          WHERE account_id = ?1 AND (?2 IS NULL OR folder_id = ?2) AND uid IS NOT NULL",
         params![account_id, folder_id],
+    )?;
+    Ok(())
+}
+
+/// [`await_relink`] for one message, which may be elsewhere on the server.
+pub fn await_relink_of(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET relink_pending = 1, uid = NULL
+         WHERE id = ?1 AND (uid IS NOT NULL OR (is_outgoing = 0
+           AND NOT EXISTS (SELECT 1 FROM drafts_meta d WHERE d.message_id = messages.id)))
+           AND account_id IN (SELECT id FROM accounts WHERE mail_protocol = 'imap')",
+        params![id],
     )?;
     Ok(())
 }

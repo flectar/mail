@@ -262,6 +262,8 @@ def set_up(system, scene, box):
         tabs = scene["tabs"](tabs)
     (system.DATA / "tabs.json").write_text(json.dumps(tabs))
     (system.DATA / "windows.json").write_text(json.dumps({"main": system.window()}))
+    # What's new would open over the mail otherwise, as after an update.
+    (system.DATA / "whats-new.json").write_text('{"seen":"9999.0.0"}')
 
 
 def visit(system, look, scene, out, box):

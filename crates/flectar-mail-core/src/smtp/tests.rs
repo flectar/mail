@@ -306,6 +306,46 @@ async fn smtp_auth_turned_off_fails_the_send_instead_of_asking_for_a_sign_in() {
     assert!(matches!(result, Err(CoreError::Auth(_))), "{result:?}");
 }
 
+/// Google answers 534 in two lines when it asks for an app password. Account
+/// setup knows it by its words, and the text around them names no other cause.
+#[tokio::test]
+async fn googles_534_asks_for_an_app_password_and_names_no_other_cause() {
+    let refused = async |reply: &str| {
+        let auth = SmtpAuth::Password("secret".into());
+        match send_refused_sign_in(auth, reply).await {
+            Err(CoreError::Smtp(error)) => {
+                assert!(crate::queue::has_permanent_smtp_reply(&error), "{error}");
+                error
+            }
+            other => panic!("expected a refusal for good, got {other:?}"),
+        }
+    };
+    let explained = |error: &str| {
+        let mut args = crate::username_fallback_tests::args("jane@example.com");
+        args.smtp_host = "smtp.gmail.com".into();
+        crate::explain_smtp_sign_in(&args, CoreError::Smtp(error.to_owned()))
+    };
+
+    let error = refused(
+        "534-5.7.9 Application-specific password required. For more information, go to\r\n534 5.7.9  https://support.google.com/mail/?p=InvalidSecondFactor - gsmtp",
+    )
+    .await;
+    assert!(error.contains("p=InvalidSecondFactor"), "{error}");
+    assert!(!error.contains("stronger sign-in method"), "{error}");
+    let explained_error = explained(&error);
+    assert!(
+        matches!(&explained_error, CoreError::AppPasswordNeeded { answer, .. } if *answer == error),
+        "{explained_error:?}"
+    );
+
+    let error = refused(
+        "534-5.7.14 Please log in with your web browser and then try again.\r\n534 5.7.14 https://support.google.com/mail/answer/78754 - gsmtp",
+    )
+    .await;
+    assert!(error.contains("stronger sign-in method"), "{error}");
+    assert!(matches!(explained(&error), CoreError::Smtp(_)), "{error}");
+}
+
 /// A shared mailbox signs in to SMTP as its Outlook account, which is the
 /// one Exchange checks, so that's the account an administrator turns SMTP
 /// AUTH on for.

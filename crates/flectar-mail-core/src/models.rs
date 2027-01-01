@@ -2129,6 +2129,21 @@ pub struct JmapCalendars {
     pub has_default: bool,
     /// By their `sortOrder`, then by name.
     pub calendars: Vec<JmapCalendar>,
+    /// Those that others share with the user, whose mailboxes aren't open
+    /// here, by their owners' names.
+    pub others: Vec<SharedCalendars>,
+}
+
+/// The calendars that someone shares with the user of a JMAP account.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedCalendars {
+    /// The account on the server that holds them. A calendar's id is one of
+    /// that account's, and those of two accounts may be the same.
+    pub remote_account_id: String,
+    pub owner: CalendarOwner,
+    /// As [`JmapCalendars::calendars`].
+    pub calendars: Vec<JmapCalendar>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2152,7 +2167,7 @@ pub struct JmapCalendar {
     /// The user may delete it.
     pub may_delete: bool,
     /// Others have access to it, such as whoever a shared mailbox belongs
-    /// to.
+    /// to, or whoever shares it with the user.
     pub shared: bool,
 }
 
@@ -2184,6 +2199,20 @@ pub enum CalendarChange {
     Delete {
         id: String,
     },
+}
+
+impl CalendarChange {
+    /// The calendar it changes, by its id on the server. None for a new one.
+    pub fn calendar(&self) -> Option<&str> {
+        match self {
+            Self::Create { .. } => None,
+            Self::Rename { id, .. }
+            | Self::Recolor { id, .. }
+            | Self::Subscribe { id, .. }
+            | Self::MakeDefault { id }
+            | Self::Delete { id } => Some(id),
+        }
+    }
 }
 
 /// Why a contacts file can't be imported at all.
@@ -3878,8 +3907,9 @@ pub struct FolderInfo {
     /// Stable local id of the parent mailbox. `None` means a top-level mailbox
     /// or an older cached row whose hierarchy has not been rediscovered yet.
     pub parent_id: Option<i64>,
-    /// Unicode name suitable for display. `path` remains the exact remote
-    /// identifier used in SELECT and other protocol commands.
+    /// The whole path in Unicode, suitable for display. [`Self::names`] has
+    /// its parts. `path` remains the exact remote identifier used in SELECT
+    /// and other protocol commands.
     pub display_name: String,
     pub is_jmap: bool,
     /// Full hierarchical folder name, joined with `delimiter`.
@@ -3894,6 +3924,26 @@ pub struct FolderInfo {
     pub can_rename: bool,
     pub can_delete: bool,
     pub mail_rights: MailRights,
+}
+
+impl FolderInfo {
+    /// The folder's name after its parents' names, outermost first, as
+    /// "Archive" and "2026". `display_name` is the whole path.
+    pub fn names(&self) -> Vec<String> {
+        // JMAP's names are joined here, whatever separator is stored.
+        let delimiter = if self.is_jmap {
+            " / "
+        } else {
+            self.delimiter.as_deref().unwrap_or_default()
+        };
+        if delimiter.is_empty() {
+            return vec![self.display_name.clone()];
+        }
+        self.display_name
+            .split(delimiter)
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5210,6 +5260,10 @@ pub struct Settings {
     /// app themselves.
     #[serde(default = "default_true")]
     pub check_for_updates: bool,
+    /// The address this device gave flectar.com for news about Flectar Mail
+    /// ([`crate::product_news`]), or empty.
+    #[serde(default)]
+    pub news_address: String,
     /// Which incoming mail raises a desktop notification: "important" (mail that
     /// lands in the Important tab, the default and historical behavior), "all"
     /// (every incoming inbox message), or "tabs" (only the tabs named in
@@ -5631,6 +5685,7 @@ impl Default for Settings {
             single_key_shortcuts: true,
             keyboard_shortcuts: std::collections::BTreeMap::new(),
             check_for_updates: true,
+            news_address: String::new(),
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
             notification_open_in_window: false,
@@ -5742,7 +5797,9 @@ pub struct CalendarEvent {
     pub invited: bool,
     /// An invitation the user may answer: in a shared mailbox, for its owner,
     /// one that its server lets them answer and tells the organizer of, or
-    /// that they can answer by mail. Set by [`crate::Core::list_events`].
+    /// that they can answer by mail. In a calendar of an `owner`, for them,
+    /// one that its server does both for. Set by
+    /// [`crate::Core::list_events`].
     #[serde(default)]
     pub answerable: bool,
     /// An event that someone else cancelled, which the user may take out of
@@ -5754,6 +5811,12 @@ pub struct CalendarEvent {
     /// [`crate::Core::list_events`].
     #[serde(default)]
     pub private: bool,
+    /// Whose calendar it is in, by name, when someone shares that with the
+    /// user on a JMAP server (see [`Calendar::owner`]): what it says of an
+    /// invitation, an answer or an organizer is of them. Set by
+    /// [`crate::Core::list_events`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// For one occurrence of a repeating event, as the calendar lists it: the
     /// start the series gives it, which names it (its RECURRENCE-ID).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5809,6 +5872,17 @@ impl CalendarConnectionKind {
     }
 }
 
+/// Who a calendar belongs to that someone else shares with an account.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarOwner {
+    /// What their server calls them, a person or a team.
+    pub name: String,
+    /// The address their server sends and answers invitations from, if it
+    /// does for them.
+    pub address: Option<String>,
+}
+
 /// A calendar collection synced through one connection.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -5826,15 +5900,17 @@ pub struct Calendar {
     pub color_here: bool,
     pub read_only: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
-    /// (see [`crate::caldav::discovery::Rights`]), or one of a shared
-    /// mailbox on a JMAP server. The user's own meetings there are their
-    /// guests' copies.
+    /// (see [`crate::caldav::discovery::Rights`]), or on a JMAP server one
+    /// of a shared mailbox or of an `owner`. The user's own meetings there
+    /// are their guests' copies.
     pub shared_in: bool,
-    /// The user may write only events without guests there: in a shared
-    /// mailbox's calendar on a JMAP server that lets them write their own
-    /// events alone (`mayWriteOwn` without `mayWriteAll`,
-    /// draft-ietf-jmap-calendars section 4), as every meeting in it is its
-    /// owner's.
+    /// Whose it is, on a JMAP server where someone shares it with the user
+    /// whose mailbox isn't open here.
+    pub owner: Option<CalendarOwner>,
+    /// The user may write only events without guests there: in another's
+    /// calendar on a JMAP server that lets them write their own events alone
+    /// (`mayWriteOwn` without `mayWriteAll`, draft-ietf-jmap-calendars
+    /// section 4), as every meeting in it is its owner's.
     pub plain_events_only: bool,
     pub enabled: bool,
     pub is_default: bool,

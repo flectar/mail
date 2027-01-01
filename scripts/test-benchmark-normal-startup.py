@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Behavior checks for timed procfs sampling and benchmark provenance."""
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -72,6 +73,23 @@ time.sleep(10)
             path.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, 'source_commit'):
                 benchmark.load_artifact_manifest(path, 'a' * 64)
+
+    @patch('sys.platform', 'darwin')
+    @patch.dict(os.environ, {'DISPLAY': '', 'WAYLAND_DISPLAY': ''})
+    def test_numeric_validation_precedes_linux_requirement(self):
+        argv = [benchmark.__file__, '--binary', 'fixture', '--output', 'report.json']
+        for options, message in [
+            (['--rounds', '0'], 'rounds and sample seconds'),
+            (['--sample-seconds', 'nan'], 'rounds and sample seconds'),
+            (['--sample-interval', '0'], 'sample interval'),
+            (['--window-width', '800'], 'supply positive width'),
+            ([], 'this benchmark requires Linux /proc'),
+        ]:
+            with self.subTest(options=options), patch('sys.argv', argv + options):
+                with patch('sys.stderr', new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit) as error:
+                    benchmark.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
 
     def test_invalid_sample_intervals_fail_before_launch(self):
         for value in ['0', '-1', 'nan', 'inf', '100', '0.000001']:

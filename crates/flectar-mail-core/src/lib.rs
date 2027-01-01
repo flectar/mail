@@ -74,6 +74,7 @@ mod open_drafts;
 pub mod open_messages;
 pub mod pop3;
 mod prefetch;
+pub mod product_news;
 pub mod queue;
 mod read_receipts;
 pub mod remote_images;
@@ -288,11 +289,12 @@ const STALE_DRAFT_ATTACHMENTS_SQL: &str = "
     )
     RETURNING file_path";
 /// The accounts that own rows of the calendar store. Launch waits for it, and
-/// each part is read from an index that holds the account.
+/// each part is read from an index that holds the account, but the offers,
+/// of which a JMAP account has one. A calendar is of its connection's account.
 const CALENDAR_ROW_ACCOUNTS_SQL: &str = "
     SELECT account_id FROM calendar_events WHERE account_id != 0
-    UNION SELECT account_id FROM calendars WHERE account_id != 0
     UNION SELECT account_id FROM calendar_connections WHERE account_id != 0
+    UNION SELECT account_id FROM jmap_calendar_offers
     UNION SELECT account_id FROM pending_actions WHERE account_id != 0
     UNION SELECT account_id FROM message_calendars WHERE account_id != 0";
 /// The messages that rows of the calendar store name, some of them twice.
@@ -426,16 +428,15 @@ async fn subscriptions_in_tree(
     path: &str,
     delimiter: &str,
 ) -> Vec<String> {
-    let prefix = format!("{path}{delimiter}");
+    let prefix = repo::folders::descendant_prefix(path, delimiter);
     let mut subscribed = Vec::new();
-    for pattern in [path.to_owned(), format!("{prefix}*")] {
+    let children = prefix.as_ref().map(|start| format!("{start}*"));
+    for pattern in std::iter::once(path.to_owned()).chain(children) {
         match imap::list_subscribed(session, &pattern).await {
             // Wildcards in the folder's own name match more than it.
-            Ok(names) => subscribed.extend(
-                names
-                    .into_iter()
-                    .filter(|name| name == path || name.starts_with(&prefix)),
-            ),
+            Ok(names) => subscribed.extend(names.into_iter().filter(|name| {
+                name == path || prefix.as_ref().is_some_and(|start| name.starts_with(start))
+            })),
             Err(error) => {
                 tracing::warn!(%error, "could not read the subscriptions of a folder");
                 return Vec::new();
@@ -826,31 +827,31 @@ fn restored_account(
 fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder) -> String {
     match protocol {
         MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => " / ".to_owned(),
-        MailProtocol::Gmail | MailProtocol::Imap => {
-            folder.delimiter.clone().unwrap_or_else(|| "/".into())
-        }
+        // A NIL delimiter in LIST means a flat name (RFC 9051, 7.3.1).
+        // A slash can be part of an unrelated folder's name.
+        MailProtocol::Imap => folder.delimiter.clone().unwrap_or_default(),
+        MailProtocol::Gmail => folder.delimiter.clone().unwrap_or_else(|| "/".into()),
         MailProtocol::Pop3 | MailProtocol::Local => repo::folders::DEVICE_DELIMITER.to_owned(),
     }
 }
 
-/// Why account `config` chooses no folders for its roles: its provider
-/// gives them (#252).
-/// A folder's name after its parents' names, outermost first: IMAP names
-/// are whole paths, as "Archive/2026".
-fn folder_names(folder: &FolderInfo) -> Vec<String> {
-    match folder.delimiter.as_deref().filter(|d| !d.is_empty()) {
-        Some(delimiter) => folder
-            .display_name
-            .split(delimiter)
-            .map(str::to_owned)
-            .collect(),
-        None => vec![folder.display_name.clone()],
-    }
+fn imap_child_delimiter(parent: &repo::folders::Folder) -> Result<&str> {
+    parent
+        .delimiter
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CoreError::Other("the server does not allow subfolders inside this folder".into())
+        })
 }
 
-/// Folder names to sort by, so parents come before the folders in them.
-fn lowercase_names(names: &[String]) -> Vec<String> {
-    names.iter().map(|name| name.to_lowercase()).collect()
+/// Folder names to sort by, so parents come before the folders in them. Of
+/// names that differ only in case, each keeps its own folders.
+fn sorting_names(names: &[String]) -> Vec<(String, String)> {
+    names
+        .iter()
+        .map(|name| (name.to_lowercase(), name.clone()))
+        .collect()
 }
 
 /// Whether an account's folders can be hidden (#253): Gmail's labels are
@@ -875,6 +876,8 @@ fn syncs_per_folder(protocol: MailProtocol) -> bool {
     )
 }
 
+/// Why account `config` chooses no folders for its roles: its provider
+/// gives them (#252).
 fn not_imap_folder_roles(config: &AccountConfig) -> CoreError {
     CoreError::Other(format!(
         "{} keeps the folders its provider gives each role",
@@ -894,6 +897,17 @@ pub(crate) fn receive_only_error(config: &AccountConfig) -> CoreError {
         "{} only receives mail. Add an SMTP server to its settings to send from it.",
         config.email
     ))
+}
+
+/// Why this app's mail can't tell the guests of a meeting in `calendar` of
+/// it: the account, `config`, only receives mail, or the calendar is of
+/// someone whose mailbox isn't open here (see [`event_edit::no_one_told`]).
+/// None when it can.
+fn cannot_mail_guests(calendar: Option<&Calendar>, config: &AccountConfig) -> Option<CoreError> {
+    match calendar.and_then(|calendar| calendar.owner.as_ref()) {
+        Some(owner) => Some(event_edit::no_one_told(owner)),
+        None => (!config.sends_mail()).then(|| receive_only_error(config)),
+    }
 }
 
 /// The account `args` describe, a new one or account `id` being edited,
@@ -942,6 +956,7 @@ async fn check_smtp(args: &AddPasswordAccountArgs, id: i64) -> Result<()> {
         smtp::test_connection(&config, &smtp::SmtpAuth::None)
     })
     .await
+    .map_err(|error| explain_smtp_sign_in(args, error))
 }
 
 /// Sign in to the Exchange server at `endpoint` as `principal`, with the
@@ -1044,6 +1059,12 @@ fn explain_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError
     let CoreError::Auth(detail) = error else {
         return error;
     };
+    if incoming_asks_for_app_password(args, &detail) {
+        return CoreError::AppPasswordNeeded {
+            answer: detail,
+            for_smtp: false,
+        };
+    }
     CoreError::Auth(if is_apple_mailbox(&args.email, &args.incoming_host) {
         format!(
             "iCloud needs an app-specific password from your Apple Account settings, not your Apple Account password, and your full iCloud email address as the username ({detail})"
@@ -1055,6 +1076,68 @@ fn explain_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError
     } else {
         detail
     })
+}
+
+/// Whether `answer` is Google asking for an app password. Its IMAP, POP3 and
+/// SMTP servers say so in these words to the account's own password, once
+/// 2-Step Verification is on (support.google.com/a/answer/3726730). A wrong
+/// password gets another answer, and the response code tells nothing, as IMAP
+/// has a plain ALERT here. Without encryption the words could be anyone's.
+fn asks_for_app_password(
+    google: &[&str],
+    host: &str,
+    security: ConnectionSecurity,
+    answer: &str,
+) -> bool {
+    security != ConnectionSecurity::None && is_one_of(google, host) && names_app_password(answer)
+}
+
+fn is_one_of(hosts: &[&str], host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    hosts.contains(&host.as_str())
+}
+
+/// The words of [`asks_for_app_password`], whoever says them.
+fn names_app_password(answer: &str) -> bool {
+    answer
+        .to_ascii_lowercase()
+        .contains("application-specific password required")
+}
+
+fn incoming_asks_for_app_password(args: &AddPasswordAccountArgs, answer: &str) -> bool {
+    asks_for_app_password(
+        &accounts::providers::GMAIL_INCOMING_HOSTS,
+        &args.incoming_host,
+        args.connection.incoming_security,
+        answer,
+    )
+}
+
+/// As [`explain_sign_in`], for the server that sends the mail. Google refuses
+/// the account's own password there with a 534, which is no [`CoreError::Auth`].
+/// The mail server has taken the account's password by then. Unless that is
+/// Google's as well, only an SMTP password can be the app password.
+fn explain_smtp_sign_in(args: &AddPasswordAccountArgs, error: CoreError) -> CoreError {
+    match error {
+        CoreError::Smtp(detail) | CoreError::Auth(detail)
+            if asks_for_app_password(
+                &accounts::providers::GMAIL_SMTP_HOSTS,
+                &args.smtp_host,
+                args.connection.smtp_security,
+                &detail,
+            ) =>
+        {
+            CoreError::AppPasswordNeeded {
+                answer: detail,
+                for_smtp: args.smtp_password.is_some()
+                    || !is_one_of(
+                        &accounts::providers::GMAIL_INCOMING_HOSTS,
+                        &args.incoming_host,
+                    ),
+            }
+        }
+        error => error,
+    }
 }
 
 /// The other common form of a mail username: the full address when the
@@ -1071,6 +1154,8 @@ fn alternative_username(email: &str, username: &str) -> Option<String> {
 
 /// Sign in with the username as given and, when the server rejects it, once
 /// more with its other common form. `args` keeps the username that worked.
+/// A server that asks for an app password knows the username, so its answer
+/// stands and no other one is tried.
 /// `sign_in` gets what else it needs as `context` and captures nothing, as
 /// a borrow captured by an async closure keeps the account setup future from
 /// being Send.
@@ -1083,6 +1168,9 @@ async fn with_username_fallback<C: Copy, T>(
         Err(CoreError::Auth(rejected)) => rejected,
         result => return result,
     };
+    if incoming_asks_for_app_password(args, &rejected) {
+        return Err(CoreError::Auth(rejected));
+    }
     let Some(alternative) = alternative_username(&args.email, &args.username) else {
         return Err(CoreError::Auth(rejected));
     };
@@ -1092,6 +1180,7 @@ async fn with_username_fallback<C: Copy, T>(
         Err(error) => {
             let alternative = std::mem::replace(&mut args.username, given);
             Err(CoreError::Auth(match error {
+                CoreError::Auth(answer) if incoming_asks_for_app_password(args, &answer) => answer,
                 CoreError::Auth(_) => {
                     format!("{rejected}. The username {alternative} didn't work either")
                 }
@@ -1179,7 +1268,7 @@ mod username_fallback_tests {
     use super::*;
     use std::sync::Mutex;
 
-    fn args(username: &str) -> AddPasswordAccountArgs {
+    pub(crate) fn args(username: &str) -> AddPasswordAccountArgs {
         AddPasswordAccountArgs {
             email: "jane@example.com".into(),
             display_name: None,
@@ -1253,6 +1342,116 @@ mod username_fallback_tests {
         );
         assert_eq!(kept, "jane@example.com");
         assert_eq!(tried, ["jane@example.com", "jane"]);
+    }
+
+    /// Google answers so to the account's own password, on every server.
+    const ASKS: &str =
+        "Application-specific password required: https://support.google.com/accounts/answer/185833";
+
+    #[tokio::test]
+    async fn no_other_username_is_tried_once_google_asks_for_an_app_password() {
+        for (given, asked_as, expected) in [
+            ("jane@gmail.com", "jane@gmail.com", vec!["jane@gmail.com"]),
+            // The answer to the second username stands alone as well.
+            ("jdoe", "jane@gmail.com", vec!["jdoe", "jane@gmail.com"]),
+        ] {
+            let tried = Mutex::new(Vec::new());
+            let mut args = args(given);
+            args.email = "jane@gmail.com".into();
+            args.incoming_host = "imap.gmail.com".into();
+            let error =
+                with_username_fallback(&mut args, (), async |args: &AddPasswordAccountArgs, ()| {
+                    tried.lock().unwrap().push(args.username.clone());
+                    Err::<(), _>(CoreError::Auth(if args.username == asked_as {
+                        ASKS.into()
+                    } else {
+                        "Invalid credentials (Failure)".into()
+                    }))
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(tried.into_inner().unwrap(), expected);
+            assert_eq!(args.username, given);
+            let error = explain_sign_in(&args, error);
+            assert!(
+                matches!(&error, CoreError::AppPasswordNeeded { answer, for_smtp: false } if answer == ASKS),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_google_asking_in_its_own_words_needs_an_app_password() {
+        let needs = |host: &str, security, answer: &str| {
+            let mut args = args("jane@example.com");
+            args.incoming_host = host.into();
+            args.connection.incoming_security = security;
+            matches!(
+                explain_sign_in(&args, CoreError::Auth(answer.into())),
+                CoreError::AppPasswordNeeded { .. }
+            )
+        };
+        let tls = ConnectionSecurity::Tls;
+        for host in ["imap.gmail.com", "pop.gmail.com", "IMAP.Googlemail.com."] {
+            assert!(needs(host, tls, ASKS), "{host}");
+            assert!(needs(host, ConnectionSecurity::Starttls, ASKS), "{host}");
+            assert!(!needs(host, ConnectionSecurity::None, ASKS), "{host}");
+            for other in [
+                "Invalid credentials (Failure)",
+                "Web login required: https://support.google.com/mail/answer/78754",
+                "Your account is not enabled for IMAP use.",
+            ] {
+                assert!(!needs(host, tls, other), "{host}: {other}");
+            }
+        }
+        assert!(!needs("mail.example.com", tls, ASKS));
+        assert!(!needs("imap.gmail.com.example.com", tls, ASKS));
+    }
+
+    /// support.google.com/a/answer/3726730 lists the answers.
+    #[test]
+    fn googles_smtp_server_asks_for_an_app_password_with_a_534() {
+        let explained = |host: &str, answer: &str| {
+            let mut args = args("jane@example.com");
+            args.smtp_host = host.into();
+            explain_smtp_sign_in(&args, CoreError::Smtp(answer.into()))
+        };
+        let asks = "permanent error (534): 5.7.9 Application-specific password required.";
+        let web = "permanent error (534): 5.7.9 Please log in with your web browser";
+        assert!(matches!(
+            explained("smtp.gmail.com", asks),
+            CoreError::AppPasswordNeeded { .. }
+        ));
+        assert!(matches!(
+            explained("smtp.gmail.com", web),
+            CoreError::Smtp(_)
+        ));
+        assert!(matches!(
+            explained("mail.example.com", asks),
+            CoreError::Smtp(_)
+        ));
+    }
+
+    /// The account's password is the one to change only where Google's servers
+    /// take it for the mail as well.
+    #[test]
+    fn an_smtp_password_of_its_own_is_the_one_to_change() {
+        for (incoming, smtp_password, expected) in [
+            ("imap.gmail.com", None, false),
+            ("imap.gmail.com", Some("other"), true),
+            ("mail.example.com", Some("other"), true),
+            ("mail.example.com", None, true),
+        ] {
+            let mut args = args("jane@example.com");
+            args.incoming_host = incoming.into();
+            args.smtp_host = "smtp.gmail.com".into();
+            args.smtp_password = smtp_password.map(Into::into);
+            let error = explain_smtp_sign_in(&args, CoreError::Smtp(ASKS.into()));
+            assert!(
+                matches!(error, CoreError::AppPasswordNeeded { for_smtp, .. } if for_smtp == expected),
+                "{incoming}, {smtp_password:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1687,6 +1886,7 @@ pub struct Core {
     /// Remote files, sync cursors and durable transfer operations.
     pub files_db: Db,
     pub(crate) file_work_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) file_attention: Arc<files::dav_check::Attention>,
     pub bus: EventBus,
     paths: Arc<Paths>,
     tokens: TokenProvider,
@@ -2040,6 +2240,7 @@ impl Core {
             calendar_db,
             files_db,
             file_work_lock: Arc::new(tokio::sync::Mutex::new(())),
+            file_attention: Arc::default(),
             bus,
             paths: Arc::new(paths),
             tokens,
@@ -3325,10 +3526,10 @@ impl Core {
                     .iter()
                     .map(|folder| FolderChoice {
                         id: folder.id,
-                        names: folder_names(folder),
+                        names: folder.names(),
                     })
                     .collect::<Vec<_>>();
-                folders.sort_by_cached_key(|folder| (lowercase_names(&folder.names), folder.id));
+                folders.sort_by_cached_key(|folder| (sorting_names(&folder.names), folder.id));
                 let chosen = &config.settings.folder_roles;
                 let detected = repo::folders::detected_roles(conn, account_id)?;
                 let roles = repo::folders::CHOOSABLE_ROLES
@@ -3445,7 +3646,7 @@ impl Core {
                         let always_synced = repo::folders::always_synced(&folder.path, role);
                         AccountFolder {
                             id: folder.id,
-                            names: folder_names(&folder),
+                            names: folder.names(),
                             always_shown,
                             hidden,
                             inside_hidden: !hidden && hidden_ids.contains(&folder.id),
@@ -3457,9 +3658,12 @@ impl Core {
                     })
                     .collect::<Vec<_>>();
                 folders.sort_by_cached_key(|folder| {
-                    let inbox =
-                        folder.names.len() == 1 && folder.names[0].eq_ignore_ascii_case("INBOX");
-                    (!inbox, lowercase_names(&folder.names), folder.id)
+                    // The folders in the Inbox stay with it.
+                    let in_inbox = folder
+                        .names
+                        .first()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("INBOX"));
+                    (!in_inbox, sorting_names(&folder.names), folder.id)
                 });
                 Ok(folders)
             })
@@ -4144,8 +4348,10 @@ impl Core {
             )));
         }
 
-        // Who an edited account was to its server until now.
+        // Who an edited account was to its server until now, and where that
+        // was with JMAP.
         let mut before = None;
+        let mut jmap_server = String::new();
         // An edit keeps the account's own proxy, which the Network page of
         // Settings sets and the form doesn't show, and checks the servers
         // through it.
@@ -4158,6 +4364,7 @@ impl Core {
                     .await?
                 {
                     before = Some((config.username, config.jmap_account_id));
+                    jmap_server = config.jmap_url;
                     args.connection.proxy = config.settings.connection.proxy;
                     // So does its server timeout, set on its card (#252).
                     args.connection.server_timeout_secs =
@@ -4346,6 +4553,7 @@ impl Core {
                     Ok(true) => {
                         self.refresh_cal_task(id).await;
                         self.bus.emit(CoreEvent::CalendarUpdated { account_id: id });
+                        self.find_shared_calendars(&[jmap_server]).await;
                     }
                     Ok(false) => {}
                     Err(error) => {
@@ -4480,6 +4688,7 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         self.spawn_actor(cfg).await;
         self.restart_opened(&opened).await;
+        self.file_attention.connected_anew(id);
         // The JMAP shared mailboxes that open with its password, waiting for
         // it, go on with it.
         if let Err(error) = self.wake_shared_mailboxes().await {
@@ -5295,6 +5504,7 @@ impl Core {
             .await?;
         // New credentials: work in the background may sign in at once.
         self.pace.account(account_id).signed_in();
+        self.file_attention.connected_anew(account_id);
         self.cal_tasks.nudge(Some(account_id)).await;
         if let Some(card) = self.card_handles.read().await.get(&account_id) {
             card.nudge();
@@ -5731,6 +5941,7 @@ impl Core {
                                 "SELECT account_id FROM calendar_events
                                  UNION SELECT account_id FROM calendars
                                  UNION SELECT account_id FROM calendar_connections
+                                 UNION SELECT account_id FROM jmap_calendar_offers
                                  UNION SELECT account_id FROM pending_actions
                                  UNION SELECT account_id FROM message_calendars",
                             )?;
@@ -6161,6 +6372,15 @@ impl Core {
             .map(|mailbox| mailbox.id)
             .collect();
         going.push(account_id);
+        // Where the calendars that go with it came from.
+        let mut servers: Vec<String> = self
+            .calendar_db
+            .read(move |conn| repo::caldav::account_connections(conn, account_id))
+            .await?
+            .into_iter()
+            .map(|connection| connection.base_url)
+            .collect();
+        servers.extend(config.map(|config| config.jmap_url));
         self.note_removals(going.clone()).await?;
         self.queue_scheduled_changes(going.clone()).await?;
         for &account_id in &going {
@@ -6168,6 +6388,7 @@ impl Core {
         }
         // Told before the keyring is asked, which may wait for the user.
         self.bus.emit(CoreEvent::SendPermissionsChanged);
+        self.find_shared_calendars(&servers).await;
         // The accounts are gone from here on. An error says that something
         // is left of them, which the next launch deletes.
         let mut finished = Ok(());
@@ -6175,6 +6396,32 @@ impl Core {
             finished = finished.and(self.finish_removal(account_id).await);
         }
         finished
+    }
+
+    /// Has the mail of the accounts whose JMAP server is on the site of one
+    /// of `servers` look for calendars that others share with them: this
+    /// device has those of someone there another way from now on, or had them
+    /// until now, with an account of theirs, a shared mailbox or a CalDAV
+    /// server (see [`jmap::calendars::offer_others`]).
+    async fn find_shared_calendars(&self, servers: &[String]) {
+        let offers = self
+            .calendar_db
+            .read(|conn| repo::jmap_calendars::offers(conn))
+            .await;
+        let offers = match offers {
+            Ok(offers) => offers,
+            Err(error) => {
+                tracing::warn!(%error, "shared calendars wait for the next mail check");
+                return;
+            }
+        };
+        for offer in offers {
+            let on_site = |server: &String| jmap::calendars::same_site(&offer.base_url, server);
+            if servers.iter().any(on_site) {
+                self.nudge(Some(offer.account_id), || SyncCmd::RunActions)
+                    .await;
+            }
+        }
     }
 
     /// The stores whose files SQLite has called damaged since the app
@@ -8736,35 +8983,43 @@ impl Core {
             }
             MailProtocol::Imap => {
                 let config = self.folder_account_config(account_id).await?;
-                let delimiter = match parent.as_ref().and_then(|folder| folder.delimiter.clone()) {
-                    Some(delimiter) if !delimiter.is_empty() => delimiter,
-                    _ => {
-                        self.db
-                            .read(move |conn| {
-                                Ok(repo::folders::list(conn, Some(account_id))?
-                                    .into_iter()
-                                    .find_map(|folder| {
-                                        folder.delimiter.filter(|value| !value.is_empty())
-                                    })
-                                    .unwrap_or_else(|| "/".into()))
-                            })
-                            .await?
-                    }
-                };
-                if name.contains(&delimiter) {
-                    return Err(CoreError::Other(format!(
-                        "folder names cannot contain the hierarchy separator {delimiter:?}"
-                    )));
-                }
-                let encoded_leaf = imap::encode_mailbox_name(&name);
+                let leaf = imap::encode_mailbox_name(&name);
                 let parent_local_id = parent.as_ref().map(|folder| folder.id);
-                let remote_name = parent
-                    .as_ref()
-                    .map(|parent| format!("{}{delimiter}{encoded_leaf}", parent.path))
-                    .unwrap_or(encoded_leaf);
+                let (remote_name, parent_delimiter) = match &parent {
+                    Some(parent) => {
+                        let separator = imap_child_delimiter(parent)?;
+                        (
+                            format!("{}{separator}{leaf}", parent.path),
+                            Some(separator.to_owned()),
+                        )
+                    }
+                    None => (leaf, None),
+                };
                 // As long as the account's server timeout says (#252).
-                net::timeouts::scope(config.settings.connection.server_timeout(), async {
+                let delimiter = net::timeouts::scope(config.settings.connection.server_timeout(), async {
                     let mut session = self.connect_folder_imap(&config).await?;
+                    let delimiter = match parent_delimiter {
+                        Some(value) => Some(value),
+                        None => match imap::root_delimiter(&mut session).await? {
+                            imap::RootDelimiter::Flat => None,
+                            imap::RootDelimiter::Separator(value) => Some(value),
+                            imap::RootDelimiter::Unknown => self.db.read(move |conn| {
+                                let folders = repo::folders::list(conn, Some(account_id))?;
+                                if folders.is_empty() {
+                                    return Ok(Some("/".to_owned()));
+                                }
+                                // A slash can be part of a name in a flat account.
+                                Ok(folders.into_iter().find_map(|f| f.delimiter.filter(|d| !d.is_empty())))
+                            }).await?,
+                        },
+                    };
+                    if let Some(separator) = &delimiter
+                        && name.contains(separator)
+                    {
+                        return Err(CoreError::Other(format!(
+                            "folder names cannot contain the hierarchy separator {separator:?}"
+                        )));
+                    }
                     imap::create_folder(&mut session, &remote_name).await?;
                     // Clients that show only subscribed folders, this one
                     // among them, list it then.
@@ -8772,19 +9027,26 @@ impl Core {
                         tracing::warn!(account_id, %error, "could not subscribe to a new folder");
                     }
                     imap::logout(session).await;
-                    Ok::<_, CoreError>(())
+                    Ok::<_, CoreError>(delimiter)
                 })
                 .await?;
                 self.db
                     .write(move |conn| {
-                        let folder_id = repo::folders::upsert(
-                            conn,
+                        let tx = conn.transaction()?;
+                        let folder_id = repo::folders::upsert_discovered(
+                            &tx,
                             account_id,
                             &remote_name,
-                            Some(&delimiter),
+                            delimiter.as_deref(),
                             None,
+                            true,
+                            repo::folders::FolderPermissions {
+                                can_create_children: delimiter.is_some(),
+                                ..repo::folders::FolderPermissions::FULL
+                            },
                         )?;
-                        repo::folders::set_parent(conn, folder_id, parent_local_id)?;
+                        repo::folders::set_parent(&tx, folder_id, parent_local_id)?;
+                        tx.commit()?;
                         Ok(folder_id)
                     })
                     .await?
@@ -8905,14 +9167,7 @@ impl Core {
                             .ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
                         let delimiter = match protocol {
                             MailProtocol::Gmail => "/".to_owned(),
-                            // As for a new IMAP folder: its parent's, or
-                            // the account's.
-                            MailProtocol::Imap => std::iter::once(parent)
-                                .chain(&folders)
-                                .find_map(|folder| {
-                                    folder.delimiter.clone().filter(|value| !value.is_empty())
-                                })
-                                .unwrap_or_else(|| "/".into()),
+                            MailProtocol::Imap => imap_child_delimiter(parent)?.to_owned(),
                             _ => folder_path_delimiter(protocol, parent),
                         };
                         format!("{}{delimiter}{leaf}", parent.path)
@@ -8946,20 +9201,30 @@ impl Core {
         let account_id = folder.account_id;
         let protocol = self.account_protocol(account_id).await?;
         let delimiter = folder_path_delimiter(protocol, &folder);
-        if name.contains(&delimiter) {
+        if !delimiter.is_empty() && name.contains(&delimiter) {
             return Err(CoreError::Other(format!(
                 "folder names cannot contain the hierarchy separator {delimiter:?}"
             )));
         }
-        let old_name = folder.path.clone();
-        let parent_prefix = old_name.rsplit_once(&delimiter).map(|(parent, _)| parent);
+        let old_name = folder.path;
+        let parent_prefix = if delimiter.is_empty() {
+            None
+        } else {
+            old_name.rsplit_once(&delimiter).map(|(parent, _)| parent)
+        };
+        let leaf = if protocol == MailProtocol::Imap {
+            imap::encode_mailbox_name(&name)
+        } else {
+            name.clone()
+        };
+        let new_name = parent_prefix
+            .map(|parent| format!("{parent}{delimiter}{leaf}"))
+            .unwrap_or(leaf);
+        let mut exchange_id = None;
         match protocol {
             MailProtocol::Gmail => {
                 let config = self.folder_account_config(account_id).await?;
-                let full_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{name}"))
-                    .unwrap_or(name);
-                sync::gmail::rename_user_folder(&self.sync_ctx(), &config, folder_id, &full_name)
+                sync::gmail::rename_user_folder(&self.sync_ctx(), &config, folder_id, &new_name)
                     .await?;
             }
             MailProtocol::Jmap => {
@@ -8974,23 +9239,9 @@ impl Core {
                     .mailbox_rename(remote_id, &name)
                     .await
                     .map_err(jmap::client::map_error)?;
-                let new_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{name}"))
-                    .unwrap_or(name);
-                self.db
-                    .write(move |conn| {
-                        repo::folders::rename_tree(
-                            conn, account_id, &old_name, &new_name, &delimiter,
-                        )
-                    })
-                    .await?;
             }
             MailProtocol::Imap => {
                 let config = self.folder_account_config(account_id).await?;
-                let encoded = imap::encode_mailbox_name(&name);
-                let new_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{encoded}"))
-                    .unwrap_or(encoded);
                 // As long as the account's server timeout says (#252).
                 net::timeouts::scope(config.settings.connection.server_timeout(), async {
                     let mut session = self.connect_folder_imap(&config).await?;
@@ -9002,13 +9253,6 @@ impl Core {
                     Ok::<_, CoreError>(())
                 })
                 .await?;
-                self.db
-                    .write(move |conn| {
-                        repo::folders::rename_tree(
-                            conn, account_id, &old_name, &new_name, &delimiter,
-                        )
-                    })
-                    .await?;
             }
             MailProtocol::Exchange | MailProtocol::Graph => {
                 let config = self.folder_account_config(account_id).await?;
@@ -9019,41 +9263,31 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound(format!("remote folder {folder_id}")))?;
                 sync::exchange_actions::rename_folder(&self.sync_ctx(), &config, &remote_id, &name)
                     .await?;
-                let new_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{name}"))
-                    .unwrap_or_else(|| name.clone());
-                self.db
-                    .write(move |conn| {
-                        let tx = conn.transaction()?;
+                exchange_id = Some(remote_id);
+            }
+            MailProtocol::Pop3 | MailProtocol::Local => {}
+        }
+        // Gmail refreshes its labels itself. For the other accounts keep
+        // the local paths, choices and favorites together even if a stale
+        // descendant at the destination prevents the last update.
+        if protocol != MailProtocol::Gmail {
+            self.db
+                .write(move |conn| {
+                    let tx = conn.transaction()?;
+                    if matches!(protocol, MailProtocol::Pop3 | MailProtocol::Local)
+                        && new_name != old_name
+                        && repo::folders::path_exists(&tx, account_id, &new_name)?
+                    {
+                        return Err(folder_exists());
+                    }
+                    if let Some(remote_id) = exchange_id {
                         repo::ews::rename_in_tree(&tx, account_id, &remote_id, &name)?;
-                        repo::folders::rename_tree(
-                            &tx, account_id, &old_name, &new_name, &delimiter,
-                        )?;
-                        tx.commit()?;
-                        Ok(())
-                    })
-                    .await?;
-            }
-            MailProtocol::Pop3 | MailProtocol::Local => {
-                let new_name = parent_prefix
-                    .map(|parent| format!("{parent}{delimiter}{name}"))
-                    .unwrap_or(name);
-                self.db
-                    .write(move |conn| {
-                        let tx = conn.transaction()?;
-                        if new_name != old_name
-                            && repo::folders::path_exists(&tx, account_id, &new_name)?
-                        {
-                            return Err(folder_exists());
-                        }
-                        repo::folders::rename_tree(
-                            &tx, account_id, &old_name, &new_name, &delimiter,
-                        )?;
-                        tx.commit()?;
-                        Ok(())
-                    })
-                    .await?;
-            }
+                    }
+                    repo::folders::rename_tree(&tx, account_id, &old_name, &new_name, &delimiter)?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await?;
         }
         self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
         // Rules that file into it name it anew on the server.
@@ -9061,121 +9295,174 @@ impl Core {
         Ok(())
     }
 
+    /// Deletes a folder with the folders and mail in it. While mail is still on
+    /// its way out of there, nothing is deleted (see
+    /// [`CoreError::MailIsLeaving`]).
     pub async fn delete_folder(&self, folder_id: i64) -> Result<()> {
+        use repo::folders::ServerTree;
+        use sync::FolderTree;
+
+        enum Delete {
+            Jmap(Box<AccountConfig>, ServerTree),
+            Exchange(Box<AccountConfig>, ServerTree),
+            Gmail(Box<AccountConfig>, Vec<i64>),
+            /// The paths, each after those in it, and the delimiter.
+            Imap(Box<AccountConfig>, Vec<String>, String),
+            Device(FolderTree),
+        }
+
+        // Bind the account, root and children to one listing.
         self.credentials.ask_again();
-        let folder = self
-            .db
-            .read(move |conn| repo::folders::get(conn, folder_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
-        if folder.role.is_some() {
-            return Err(CoreError::Other("system folders cannot be deleted".into()));
-        }
-        if !folder.can_delete {
-            return Err(CoreError::Other(
-                "the server does not allow deleting this folder".into(),
-            ));
-        }
-        let account_id = folder.account_id;
-        let protocol = self.account_protocol(account_id).await?;
-        let delimiter = folder_path_delimiter(protocol, &folder);
-        let prefix = format!("{}{delimiter}", folder.path);
-        let mut tree = self
+        let (account_id, folders, delete) = self
             .db
             .read(move |conn| {
-                Ok(repo::folders::list(conn, Some(account_id))?
-                    .into_iter()
-                    .filter(|candidate| {
-                        candidate.id == folder_id || candidate.path.starts_with(&prefix)
-                    })
-                    .collect::<Vec<_>>())
-            })
-            .await?;
-        tree.sort_by_key(|candidate| std::cmp::Reverse(candidate.path.len()));
-        match protocol {
-            MailProtocol::Gmail => {
-                let config = self.folder_account_config(account_id).await?;
-                for candidate in &tree {
-                    sync::gmail::delete_user_folder(&self.sync_ctx(), &config, candidate.id)
-                        .await?;
+                let tx = conn.transaction()?;
+                let folder = repo::folders::get(&tx, folder_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
+                if folder.role.is_some() {
+                    return Err(CoreError::Other("system folders cannot be deleted".into()));
                 }
-            }
-            MailProtocol::Jmap => {
-                let config = self.folder_account_config(account_id).await?;
-                let connected =
-                    jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
-                for candidate in &tree {
-                    let remote_id = candidate.jmap_id.as_deref().ok_or_else(|| {
-                        CoreError::NotFound(format!("remote folder {}", candidate.id))
-                    })?;
-                    connected
-                        .mailbox_destroy(remote_id, true)
-                        .await
-                        .map_err(jmap::client::map_error)?;
+                if !folder.can_delete {
+                    return Err(CoreError::Other(
+                        "the server does not allow deleting this folder".into(),
+                    ));
                 }
-                sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
-                    .await?;
-            }
-            MailProtocol::Imap => {
-                let config = self.folder_account_config(account_id).await?;
-                // As long as the account's server timeout says (#252).
-                net::timeouts::scope(config.settings.connection.server_timeout(), async {
-                    let mut session = self.connect_folder_imap(&config).await?;
-                    for candidate in &tree {
-                        imap::delete_folder(&mut session, &candidate.path).await?;
-                        // A server keeps the subscription of a deleted
-                        // folder, which would list a folder made later under
-                        // its name.
-                        if let Err(error) = imap::unsubscribe(&mut session, &candidate.path).await {
-                            tracing::debug!(%error, "deleted folder kept its subscription");
+                let account_id = folder.account_id;
+                let protocol = repo::accounts::protocol(&tx, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                let config = || {
+                    repo::accounts::get_config(&tx, account_id)?
+                        .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))
+                };
+                let (ids, delete) = match protocol {
+                    MailProtocol::Jmap | MailProtocol::Exchange | MailProtocol::Graph => {
+                        let tree = ServerTree::load(&tx, account_id, protocol, folder_id)?;
+                        let account = Box::new(config()?);
+                        let ids = tree.ids();
+                        if protocol == MailProtocol::Jmap {
+                            (ids, Delete::Jmap(account, tree))
+                        } else {
+                            (ids, Delete::Exchange(account, tree))
                         }
                     }
-                    imap::logout(session).await;
-                    Ok::<_, CoreError>(())
-                })
-                .await?;
-                sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
-                    .await?;
-            }
-            MailProtocol::Exchange | MailProtocol::Graph => {
-                let config = self.folder_account_config(account_id).await?;
-                let remote_ids = self
-                    .db
-                    .read({
-                        let ids = tree
-                            .iter()
-                            .map(|candidate| candidate.id)
+                    MailProtocol::Gmail
+                    | MailProtocol::Imap
+                    | MailProtocol::Pop3
+                    | MailProtocol::Local => {
+                        let delimiter = folder_path_delimiter(protocol, &folder);
+                        let prefix = repo::folders::descendant_prefix(&folder.path, &delimiter);
+                        let mut tree = repo::folders::list(&tx, Some(account_id))?
+                            .into_iter()
+                            .filter(|candidate| {
+                                candidate.id == folder_id
+                                    || prefix
+                                        .as_ref()
+                                        .is_some_and(|start| candidate.path.starts_with(start))
+                            })
                             .collect::<Vec<_>>();
-                        move |conn| {
-                            let mut remote_ids = Vec::new();
-                            for id in ids {
-                                remote_ids.extend(repo::ews::folder_ews_id(conn, account_id, id)?);
+                        tree.sort_by_key(|candidate| std::cmp::Reverse(candidate.path.len()));
+                        let ids = tree.iter().map(|f| f.id).collect();
+                        let delete = match protocol {
+                            MailProtocol::Gmail => Delete::Gmail(
+                                Box::new(config()?),
+                                tree.into_iter().map(|f| f.id).collect(),
+                            ),
+                            MailProtocol::Imap => Delete::Imap(
+                                Box::new(config()?),
+                                tree.into_iter().map(|f| f.path).collect(),
+                                delimiter,
+                            ),
+                            _ => Delete::Device(FolderTree::Path {
+                                account_id,
+                                path: folder.path,
+                                delimiter,
+                            }),
+                        };
+                        (ids, delete)
+                    }
+                };
+                if repo::actions::mail_is_leaving(&tx, account_id, &ids)? {
+                    return Err(CoreError::MailIsLeaving);
+                }
+                tx.commit()?;
+                Ok((account_id, Arc::new(ids), delete))
+            })
+            .await?;
+        let local = match delete {
+            Delete::Gmail(config, ids) => {
+                for id in ids {
+                    sync::no_mail_is_leaving(&self.db, account_id, &folders).await?;
+                    sync::gmail::delete_user_folder(&self.sync_ctx(), &config, id).await?;
+                }
+                // Mail that was to go there is read again.
+                self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+                None // The account refreshes its own labels.
+            }
+            Delete::Jmap(config, mut tree) => {
+                let connected =
+                    jmap::client::connect_signed_in(&self.db, &self.credentials, &config).await?;
+                let mut deleted = 0;
+                if let Err(error) =
+                    jmap::sync::delete_mailboxes(&self.db, &connected, &tree, &mut deleted).await
+                {
+                    if deleted == 0 {
+                        return Err(error);
+                    }
+                    // No rollback is possible. Only clean up confirmed
+                    // children. Never replay a delete after a lost reply.
+                    tree.keep_deleted(deleted);
+                    sync::delete_folder_tree(&self.sync_ctx(), FolderTree::Server(tree)).await?;
+                    self.rules_changed(Some(account_id));
+                    return Err(error);
+                }
+                Some(FolderTree::Server(tree))
+            }
+            Delete::Imap(config, paths, delimiter) => {
+                let mut deleted = 0;
+                let done =
+                    net::timeouts::scope(config.settings.connection.server_timeout(), async {
+                        let mut session = self.connect_folder_imap(&config).await?;
+                        for path in &paths {
+                            sync::no_mail_is_leaving(&self.db, account_id, &folders).await?;
+                            imap::delete_folder(&mut session, path).await?;
+                            deleted += 1;
+                            // A server keeps the subscription of a deleted
+                            // folder, which would list a folder made later under
+                            // its name.
+                            if let Err(error) = imap::unsubscribe(&mut session, path).await {
+                                tracing::debug!(%error, "deleted folder kept its subscription");
                             }
-                            Ok(remote_ids)
                         }
+                        imap::logout(session).await;
+                        Ok::<_, CoreError>(())
                     })
-                    .await?;
-                // The folder goes with those in it, so it alone is named.
-                let remote_id = self
-                    .db
-                    .read(move |conn| repo::ews::folder_ews_id(conn, account_id, folder_id))
-                    .await?
-                    .ok_or_else(|| CoreError::NotFound(format!("remote folder {folder_id}")))?;
-                sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, &remote_id)
-                    .await?;
-                self.db
-                    .write(move |conn| {
-                        repo::ews::change_tree(conn, account_id, &[], &remote_ids, false)
-                    })
-                    .await?;
-                sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
-                    .await?;
+                    .await;
+                let tree = |path: &String| FolderTree::Path {
+                    account_id,
+                    path: path.clone(),
+                    delimiter: delimiter.clone(),
+                };
+                if let Err(error) = done {
+                    // The server confirmed these, each after those in it.
+                    for path in &paths[..deleted] {
+                        sync::delete_folder_tree(&self.sync_ctx(), tree(path)).await?;
+                    }
+                    if deleted > 0 {
+                        self.rules_changed(Some(account_id));
+                    }
+                    return Err(error);
+                }
+                paths.last().map(tree)
             }
-            // The folders and their mail exist only here.
-            MailProtocol::Pop3 | MailProtocol::Local => {
-                sync::delete_folder_tree(&self.sync_ctx(), account_id, folder.path, delimiter)
-                    .await?;
+            Delete::Exchange(config, tree) => {
+                // The server removes the folder's children with it.
+                sync::exchange_actions::delete_folder(&self.sync_ctx(), &config, &tree).await?;
+                Some(FolderTree::Server(tree))
             }
+            Delete::Device(local) => Some(local),
+        };
+        if let Some(tree) = local {
+            sync::delete_folder_tree(&self.sync_ctx(), tree).await?;
         }
         self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
         // Rules that filed into it stay on this device.
@@ -13430,16 +13717,22 @@ impl Core {
                 ))
             })
             .await?;
-        let mut own = own_addresses_of(
-            &self.db,
-            events
-                .iter()
-                .chain(masters.iter().map(|master| &master.event)),
-        )
-        .await?;
+        let mut own = EventOwners {
+            accounts: own_addresses_of(
+                &self.db,
+                events
+                    .iter()
+                    .chain(masters.iter().map(|master| &master.event)),
+            )
+            .await?,
+            calendars: HashMap::new(),
+        };
         for calendar in &calendars {
-            if let Some(own) = own.get_mut(&calendar.account_id)
-                && let Some(scheduling) = schedulings.get(&calendar.connection_id)
+            let scheduling = schedulings.get(&calendar.connection_id);
+            if let Some(owner) = event_edit::owner_in(calendar, scheduling) {
+                own.calendars.insert(calendar.id, owner);
+            } else if let Some(own) = own.accounts.get_mut(&calendar.account_id)
+                && let Some(scheduling) = scheduling
             {
                 event_edit::add_owner(own, calendar, scheduling);
             }
@@ -13514,6 +13807,9 @@ impl Core {
                 .calendar_id
                 .and_then(|id| calendars.iter().find(|calendar| calendar.id == id));
             let scheduling = calendar.and_then(|calendar| schedulings.get(&calendar.connection_id));
+            event.owner = calendar
+                .and_then(|calendar| calendar.owner.as_ref())
+                .map(|owner| owner.name.clone());
             event.answerable = event.invited
                 && event_edit::answerable(
                     event,
@@ -13522,8 +13818,7 @@ impl Core {
                     !not_alone.contains(&event.account_id),
                 );
             event.removable = event_edit::removable(event, calendar);
-            event.editable =
-                event_edit::allowed(event, calendar, own.get(&event.account_id), scheduling);
+            event.editable = event_edit::allowed(event, calendar, own.of(event), scheduling);
             // A shared calendar may let us edit an appointment but only
             // delete ones made here. Never offer Delete for an invitation.
             event.deletable =
@@ -13538,7 +13833,9 @@ impl Core {
     /// server when it invites them, else by an invitation mail with an ICS
     /// (METHOD:REQUEST), drafted and queued through the normal send pipeline
     /// (undo window, offline queueing, sent-folder append all apply). See
-    /// [`guests_of`].
+    /// [`guests_of`]. A meeting in the calendar of someone whose mailbox
+    /// isn't open here is theirs, and made only when that server invites
+    /// its guests (see [`event_edit::no_one_told`]).
     pub async fn create_event(&self, args: CreateEventArgs) -> Result<CalendarEvent> {
         self.create_event_with_details(args, calendar::editor::EventEditorPatch::default())
             .await
@@ -13653,13 +13950,14 @@ impl Core {
                             .map(|calendar| calendar.id),
                     };
                     let (calendar, scheduling) = calendar_in(&tx, calendar_id)?;
+                    let own = event_edit::own_in(own, calendar.as_ref(), scheduling.as_ref());
                     event_edit::takes_guests(calendar.as_ref(), !attendees.is_empty())?;
                     let organizer_email = event_edit::organizer_in(
                         calendar.as_ref(),
                         scheduling.as_ref(),
                         &email,
                         !attendees.is_empty(),
-                    );
+                    )?;
                     let join_url = ev.join_url.clone().or_else(|| {
                         calendar::meeting_link_in(ev.location.as_deref(), ev.description.as_deref())
                     });
@@ -13701,9 +13999,9 @@ impl Core {
                     // nothing is saved without them (#252).
                     if !guests.is_empty()
                         && let Some(config) = &config
-                        && !config.sends_mail()
+                        && let Some(error) = cannot_mail_guests(calendar.as_ref(), config)
                     {
-                        return Err(receive_only_error(config));
+                        return Err(error);
                     }
                     tx.commit()?;
                     Ok((event_id, guests))
@@ -13824,7 +14122,9 @@ impl Core {
     /// for an event this app only knows from mail, or that its server keeps
     /// without telling anyone. An account that only receives mail then keeps
     /// the answer in its calendar (#252), and in a shared mailbox the user
-    /// can't send from, whose answers are its owner's, none is given.
+    /// can't send from, whose answers are its owner's, none is given. Nor is
+    /// it in the calendar of someone whose mailbox isn't open here: there
+    /// the user answers for them, which only its server can tell of.
     pub async fn rsvp_event(&self, args: RsvpEventArgs) -> Result<CalendarEvent> {
         self.answer_event(args, None).await
     }
@@ -13852,11 +14152,15 @@ impl Core {
                 let invited = repo::calendar::lone_occurrences::as_invited(conn, &row, answered)?;
                 // The calendar holding the server's copy, when there is one,
                 // or the series Exchange holds for an invitation from mail.
+                // What is in someone else's calendar is theirs to answer
+                // before it has gone up as well.
                 let held_series = repo::calendar::held_series(conn, event_id)?;
-                let held_in = row
-                    .event
-                    .calendar_id
-                    .filter(|_| row.caldav_href.is_some())
+                let calendar_id = row.event.calendar_id;
+                let theirs = calendar_in(conn, calendar_id)?
+                    .0
+                    .is_some_and(|calendar| calendar.owner.is_some());
+                let held_in = calendar_id
+                    .filter(|_| theirs || row.caldav_href.is_some())
                     .or(held_series.as_ref().map(|(_, calendar_id)| *calendar_id));
                 let (held_by, scheduling) = calendar_in(conn, held_in)?;
                 let default = repo::caldav::default_calendar(conn, row.event.account_id)?;
@@ -13894,7 +14198,13 @@ impl Core {
             return Err(CoreError::NotFound("account".into()));
         };
 
-        let answering = Answering::of(&account, &identities, &ev.attendees, scheduling.as_ref());
+        let owner = held_by
+            .as_ref()
+            .and_then(|calendar| calendar.owner.as_ref());
+        let answering = match owner {
+            Some(owner) => Answering::for_owner(owner, &ev.attendees, scheduling.as_ref())?,
+            None => Answering::of(&account, &identities, &ev.attendees, scheduling.as_ref()),
+        };
         let route = AnswerRoute::of(
             held_by.as_ref(),
             scheduling.as_ref(),
@@ -13914,6 +14224,9 @@ impl Core {
             && args.notify
             && route.mails()
         {
+            if let Some(owner) = owner {
+                return Err(event_edit::no_one_told(owner));
+            }
             if config.sends_mail() {
                 // An occurrence the calendar has without its series goes by
                 // the names its organizer knows.
@@ -14139,6 +14452,7 @@ impl Core {
                 ))
             })
             .await?;
+        let own = event_edit::own_in(own, calendar.as_ref(), scheduling.as_ref());
         if !event_edit::allowed(
             &existing,
             calendar.as_ref(),
@@ -14223,7 +14537,7 @@ impl Core {
         if notify_guests
             && let Some(account) = &account
             && let Some(config) = &config
-            && !config.sends_mail()
+            && let Some(error) = cannot_mail_guests(calendar.as_ref(), config)
         {
             let mut after = stored.clone();
             after.event.attendees = guests_after_edit(&existing.attendees, &args.attendees);
@@ -14245,11 +14559,15 @@ impl Core {
             )
             .is_empty()
             {
-                return Err(receive_only_error(config));
+                return Err(error);
             }
         }
         let saved = args.clone();
         let occurrence = args.occurrence.filter(|_| existing.rrule.is_some());
+        let retimed = args.series
+            && shown
+                .as_ref()
+                .is_some_and(|shown| shown.starts_at_ms != args.starts_at);
         let series = match (occurrence, shown) {
             (Some(occurrence), Some(shown)) if args.series => {
                 Self::series_edit_from(&stored, &args, occurrence, &shown, &details)
@@ -14292,6 +14610,16 @@ impl Core {
                 let before = &before_row.event;
                 let basic = repo::calendar::EditedFields::between(before, &args, &attendees);
                 repo::calendar::update_local_fields(&tx, &args, &attendees)?;
+                // Back at the time the copy here has, which the server's
+                // didn't have (see [`graphcal::apart`]).
+                let put_right = retimed && before.starts_at == args.starts_at;
+                if put_right {
+                    repo::calendar::mark_edited(
+                        &tx,
+                        event_id,
+                        repo::calendar::EditedFields::TIMES,
+                    )?;
+                }
                 if changes.any(repo::calendar::EditedFields::RECURRENCE)
                     && !basic.reschedules()
                     && !repo::calendar::keeps_sequence(before)
@@ -14301,10 +14629,18 @@ impl Core {
                         [event_id],
                     )?;
                 }
+                // Such an edit can change the time the server has the series
+                // at, and with it the names of its occurrences.
+                let renames = put_right
+                    || basic.any(repo::calendar::EditedFields::TIMES)
+                    || changes.any(repo::calendar::EditedFields::RECURRENCE);
+                if renames && let Some(copy) = graphcal::on_own_clock(&before_row) {
+                    repo::calendar::set_occurrence_copy(&tx, event_id, None, &copy)?;
+                }
                 event_editor::apply_in(&tx, event_id, None, &details)?;
                 let mode_changed = before.all_day != args.all_day;
                 if before.rrule.is_some()
-                    && basic.any(repo::calendar::EditedFields::TIMES)
+                    && renames
                     && let Some(raw) = before_row.ical_raw.as_deref()
                 {
                     let moved = calendar::edit::moved_with_series(
@@ -14332,7 +14668,9 @@ impl Core {
                         let mut queued: caldav::task::QueuedOccurrence =
                             serde_json::from_str(&payload)?;
                         let original = queued.occurrence;
-                        queued.occurrence = moved(original);
+                        // Named by the time the server had it at.
+                        let off = graphcal::off_clock(&before_row, original);
+                        queued.occurrence = moved(original - off);
                         if let Some(change) = &mut queued.change {
                             // Match follow_series: independently moved events
                             // keep their own time unless the value type changes.
@@ -14341,7 +14679,7 @@ impl Core {
                                     .starts_at
                                     .is_some_and(|at| at.abs_diff(original) < 60_000)
                             {
-                                change.starts_at = change.starts_at.map(&moved);
+                                change.starts_at = change.starts_at.map(|at| moved(at - off));
                             }
                             if change.length.is_some() && change.length == old_length {
                                 change.length = new_length;
@@ -14432,7 +14770,8 @@ impl Core {
     /// for the change), sent the meeting as its copy here now reads, the
     /// parts of it they are invited to (see [`calendar::invitation_for`]),
     /// from the address that organizes it. The mail's text describes
-    /// `about`.
+    /// `about`. None for a meeting in the calendar of someone whose mailbox
+    /// isn't open here (see [`event_edit::no_one_told`]).
     async fn mail_guests(
         &self,
         event_id: i64,
@@ -14441,6 +14780,12 @@ impl Core {
         server_schedules: bool,
     ) -> Result<()> {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
+        if calendar
+            .as_ref()
+            .is_some_and(|calendar| calendar.owner.is_some())
+        {
+            return Ok(());
+        }
         let account_id = row.event.account_id;
         let (account, own) = self
             .db
@@ -14572,8 +14917,20 @@ impl Core {
             )(ms),
             None => ms + args.starts_at - shown_start,
         };
-        let starts_at = moved(existing.starts_at);
+        let saved_length = args.ends_at.map(|end| end - args.starts_at);
         let mode_changed = args.all_day != existing.all_day;
+        // An edit that sends the times sends those that were shown. Any other
+        // leaves them as the server has them.
+        let sends_times = args.starts_at != shown_start
+            || saved_length != shown_length
+            || mode_changed
+            || details.rrule.is_some();
+        let apart = if sends_times {
+            graphcal::apart(row, occurrence)
+        } else {
+            0
+        };
+        let starts_at = moved(existing.starts_at + apart);
         if !mode_changed
             && details.rrule.is_none()
             && let Some(raw) = raw
@@ -14584,7 +14941,6 @@ impl Core {
                 return None;
             }
         }
-        let saved_length = args.ends_at.map(|end| end - args.starts_at);
         let ends_at = if saved_length == shown_length {
             length
         } else {
@@ -14662,7 +15018,7 @@ impl Core {
     /// as it goes up, so that what names its occurrences moves with it here
     /// too (see [`calendar::edit::edited`]). With `own`, one of those
     /// occurrences then changes on its own as well (see
-    /// [`Self::series_edit_from`]).
+    /// [`Self::series_edit_from`]). The account's address is `email`.
     fn keep_series_copy(
         conn: &rusqlite::Connection,
         event_id: i64,
@@ -14671,6 +15027,14 @@ impl Core {
         tell: bool,
     ) -> Result<()> {
         let (row, calendar, scheduling) = edit_context_in(conn, event_id)?;
+        // Someone else's events have them in the user's place.
+        let email = match calendar
+            .as_ref()
+            .and_then(|calendar| calendar.owner.as_ref())
+        {
+            Some(owner) => owner.address.as_deref(),
+            None => email,
+        };
         let mut copy = caldav::push::edited_copy(&row, email)
             .ok_or_else(|| CoreError::NotFound("series".into()))?;
         if let Some(own) = own {
@@ -14928,8 +15292,10 @@ impl Core {
     /// (RFC 6638 section 3.2.1.3), and a JMAP one as it's asked to, unless
     /// the meeting is over (see [`event_edit::is_over`]). With `notify` they
     /// hear of it in any case, those no server tells by mail from here (see
-    /// [`guests_of`] and [`Self::mail_cancellation`]). CalDAV-backed rows become tombstones
-    /// deleted at the next push, purely local rows disappear immediately.
+    /// [`guests_of`] and [`Self::mail_cancellation`]), or the meeting stays
+    /// where they can't (see [`event_edit::no_one_told`]). CalDAV-backed rows
+    /// become tombstones deleted at the next push, purely local rows
+    /// disappear immediately.
     pub async fn delete_event(&self, event_id: i64, notify: bool) -> Result<()> {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
         let ev = &row.event;
@@ -14953,6 +15319,7 @@ impl Core {
                 })
                 .await?;
             let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
+            let own = event_edit::own_in(own, calendar.as_ref(), scheduling.as_ref());
             let attendees = guests_of(
                 &row,
                 calendar.as_ref(),
@@ -14961,6 +15328,12 @@ impl Core {
                 &own,
                 &account.email,
             );
+            let owner = calendar
+                .as_ref()
+                .and_then(|calendar| calendar.owner.as_ref());
+            if let Some(owner) = owner.filter(|_| !attendees.is_empty()) {
+                return Err(event_edit::no_one_told(owner));
+            }
             let meeting = calendar_mail::Cancelled {
                 attendees,
                 ..calendar_mail::Cancelled::of(ev, &row.ical_uid, row.sequence)
@@ -15155,6 +15528,8 @@ impl Core {
         }
 
         self.still_there(account_id).await?;
+        let mut servers = vec![url.clone()];
+        servers.extend(existing.as_ref().map(|before| before.base_url.clone()));
         let mut connection = repo::caldav::ConnectionConfig {
             id: editing.unwrap_or_default(),
             account_id,
@@ -15246,6 +15621,7 @@ impl Core {
         self.refresh_cal_task(account_id).await;
         self.nudge_cal(Some(account_id)).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        self.find_shared_calendars(&servers).await;
         self.check_opened_mailboxes(account_id).await?;
         self.calendar_connection(connection_id).await
     }
@@ -15655,9 +16031,10 @@ impl Core {
             let _ = tokio::time::timeout(LAST_CALDAV_SYNC, calendars.sync_now()).await;
         }
         // As found after the last sync, which ran without the user.
-        let Syncing::Caldav(offer, connections) = self
+        let names = logins.clone();
+        let Syncing::Caldav(_, connections) = self
             .calendar_db
-            .read(move |conn| syncing(conn, &logins))
+            .read(move |conn| syncing(conn, &names))
             .await?
         else {
             return Ok(());
@@ -15665,37 +16042,56 @@ impl Core {
         for connection in &connections {
             self.delete_connection_password(connection).await?;
         }
-        self.calendar_db
+        let switched = self
+            .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
+                // Another tap may have switched meanwhile, and what that
+                // carried over is still to be taken.
+                let Syncing::Caldav(offer, connections) = syncing(&tx, &logins)? else {
+                    return Ok(false);
+                };
                 jmap::calendars::take_over(&tx, &offer, &connections)?;
                 tx.commit()?;
-                Ok(())
+                Ok(true)
             })
             .await?;
+        if !switched {
+            return Ok(());
+        }
         self.refresh_cal_task(account_id).await;
         self.nudge_cal(Some(account_id)).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+        // The account's mail finds those that others share.
+        self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         self.check_opened_mailboxes(account_id).await
     }
 
     /// The calendars of a JMAP account on its server, as it has them now,
-    /// for the user to manage.
+    /// for the user to manage, with those that others share with them whose
+    /// mailboxes aren't open here.
     pub async fn jmap_calendars(&self, account_id: i64) -> Result<JmapCalendars> {
         self.credentials.ask_again();
         let connected = self.jmap_calendars_client(account_id).await?;
-        jmap::calendars::calendars_to_manage(&self.calendar_db, &connected, account_id).await
+        jmap::calendars::Listing::read(&self.db, &self.calendar_db, account_id, &connected)
+            .await?
+            .managed(&self.calendar_db, account_id)
+            .await
     }
 
     /// Makes `change` to a JMAP account's calendars on its server, and
-    /// returns them as they are then. A color or a default chosen for a
-    /// calendar that syncs here applies here too, once the server took it.
-    /// The rest follows in a sync of the account's calendars, which this
-    /// starts: a calendar that comes or goes here does so then, which this
-    /// waits for a while, to return them as this device has them.
+    /// returns them as they are then: to the account's own, or to those of
+    /// `sharer`, the account there of someone who shares them with the user
+    /// (see [`SharedCalendars::remote_account_id`]). A color or a default
+    /// chosen for a calendar that syncs here applies here too, once the
+    /// server took it. The rest follows in a sync of the account's
+    /// calendars, which this starts: a calendar that comes or goes here does
+    /// so then, which this waits for a while, to return them as this device
+    /// has them.
     pub async fn change_jmap_calendars(
         &self,
         account_id: i64,
+        sharer: Option<&str>,
         change: CalendarChange,
     ) -> Result<JmapCalendars> {
         /// How long the sync that follows may take before the calendars
@@ -15714,6 +16110,9 @@ impl Core {
                 id,
                 color: calendar_color(&color)?,
             },
+            CalendarChange::MakeDefault { .. } if sharer.is_some() => {
+                return Err(not_by_default());
+            }
             change => change,
         };
         let connected = self.jmap_calendars_client(account_id).await?;
@@ -15723,31 +16122,31 @@ impl Core {
                 | CalendarChange::Subscribe { .. }
                 | CalendarChange::Delete { .. }
         );
-        let (changed, calendars) =
-            jmap::calendars::change_calendars(&self.calendar_db, &connected, account_id, change)
-                .await?;
+        let (changed, listing) = jmap::calendars::Listing::changed(
+            &self.db,
+            &self.calendar_db,
+            account_id,
+            &connected,
+            sharer,
+            change,
+        )
+        .await?;
         if changed {
             self.bus.emit(CoreEvent::CalendarUpdated { account_id });
+            // The account's mail hears the server's pushes for whoever's
+            // calendars sync here, which may have changed.
+            if sharer.is_some() && comes_or_goes {
+                self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+            }
         }
         let task = self.cal_tasks.handle(account_id).await;
         match task {
             Some(task) if comes_or_goes => {
-                if tokio::time::timeout(SYNC_AFTER, task.sync_now())
-                    .await
-                    .is_ok()
-                    && let Ok(synced) = jmap::calendars::calendars_to_manage(
-                        &self.calendar_db,
-                        &connected,
-                        account_id,
-                    )
-                    .await
-                {
-                    return Ok(synced);
-                }
+                let _ = tokio::time::timeout(SYNC_AFTER, task.sync_now()).await;
             }
             _ => self.nudge_cal(Some(account_id)).await,
         }
-        Ok(calendars)
+        listing.managed(&self.calendar_db, account_id).await
     }
 
     /// A connection to the server of a JMAP account whose calendars sync
@@ -15811,15 +16210,10 @@ impl Core {
         drop(cleanup);
         self.refresh_cal_task(account_id).await;
         self.bus.emit(CoreEvent::CalendarUpdated { account_id });
-        // A JMAP account's server syncs its calendars again once no CalDAV
-        // server on its site does, which its mail finds out in a pass.
-        let jmap = self
-            .db
-            .read(move |conn| repo::accounts::get_config(conn, account_id))
-            .await?
-            .is_some_and(|config| config.mail_protocol == MailProtocol::Jmap);
-        if connection.kind == CalendarConnectionKind::Generic && jmap {
-            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+        // The JMAP servers on its site sync the calendars it had again, the
+        // account's own or someone else's, which mail finds out in a pass.
+        if connection.kind == CalendarConnectionKind::Generic {
+            self.find_shared_calendars(&[connection.base_url]).await;
         }
         self.check_opened_mailboxes(account_id).await
     }
@@ -15903,9 +16297,11 @@ impl Core {
         let account_id = self
             .calendar_db
             .write(move |conn| {
-                let connection = repo::caldav::get_connection(conn, connection_id)?
+                let tx = conn.transaction()?;
+                let connection = repo::caldav::get_connection(&tx, connection_id)?
                     .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
-                repo::caldav::set_connection_enabled(conn, connection_id, enabled)?;
+                repo::caldav::set_connection_enabled(&tx, connection_id, enabled)?;
+                tx.commit()?;
                 Ok(connection.account_id)
             })
             .await?;
@@ -15979,21 +16375,25 @@ impl Core {
     pub async fn set_calendar_color(&self, calendar_id: i64, color: &str) -> Result<Calendar> {
         self.credentials.ask_again();
         let color = calendar_color(color)?;
-        let (calendar, connection) = self
+        let (calendar, connection, sharer) = self
             .calendar_db
             .read(move |conn| {
                 let calendar = repo::caldav::get_calendar(conn, calendar_id)?
                     .ok_or_else(|| CoreError::NotFound("calendar".into()))?;
                 let connection = repo::caldav::get_connection(conn, calendar.connection_id)?
                     .ok_or_else(|| CoreError::NotFound("calendar connection".into()))?;
-                Ok((calendar, connection))
+                let sharer = repo::jmap_calendars::get(conn, calendar.connection_id)?
+                    .and_then(|connection| connection.sharer())
+                    .map(|sharer| sharer.remote_account_id);
+                Ok((calendar, connection, sharer))
             })
             .await?;
         let account_id = calendar.account_id;
         let kept = match calendar.kind {
             CalendarConnectionKind::Jmap => {
                 let id = calendar.url;
-                self.change_jmap_calendars(account_id, CalendarChange::Recolor { id, color })
+                let change = CalendarChange::Recolor { id, color };
+                self.change_jmap_calendars(account_id, sharer.as_deref(), change)
                     .await?;
                 return self
                     .calendar_db
@@ -16062,6 +16462,9 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("calendar".into()))?;
         if cal.read_only {
             return Err(CoreError::Other("calendar is read-only".into()));
+        }
+        if cal.owner.is_some() {
+            return Err(not_by_default());
         }
         let account_id = cal.account_id;
         self.calendar_db
@@ -16887,7 +17290,8 @@ impl Core {
 
     /// The conversation `thread_id` as the mail list's search of `query`
     /// lists it, however far down the list, or None once nothing in it
-    /// matches. `relaxed` comes from the list's cursors. The search covers
+    /// matches. `relaxed` comes from the list's cursors. With `read_too` it
+    /// is found as well when it matched until it was read. The search covers
     /// `account_ids` when given, as
     /// [`Self::search_chronological_page_for_accounts`] does, and otherwise
     /// `account_id`.
@@ -16898,8 +17302,10 @@ impl Core {
         account_ids: Option<Vec<i64>>,
         thread_id: i64,
         relaxed: bool,
+        read_too: bool,
     ) -> Result<Option<ThreadSummary>> {
         let mut parsed = self.parse_search(&query);
+        parsed.read_too = read_too;
         parsed.account_id = account_id;
         parsed.account_ids = account_ids;
         self.db
@@ -16917,8 +17323,10 @@ impl Core {
         account_ids: Option<Vec<i64>>,
         message_id: i64,
         relaxed: bool,
+        read_too: bool,
     ) -> Result<Option<MessageSummary>> {
         let mut parsed = self.parse_search(&query);
+        parsed.read_too = read_too;
         parsed.account_id = account_id;
         parsed.account_ids = account_ids;
         self.db
@@ -19867,6 +20275,29 @@ fn store_discovered_calendars(
     repo::caldav::ensure_default_calendar(conn, connection.account_id, first)
 }
 
+/// Whom the events are of, by the addresses they name them by.
+struct EventOwners {
+    /// The user, by account.
+    accounts: HashMap<i64, repo::sender_identities::OwnAddresses>,
+    /// Whoever shares a calendar with them whose mailbox isn't open here,
+    /// by calendar (see [`event_edit::owner_in`]).
+    calendars: HashMap<i64, repo::sender_identities::OwnAddresses>,
+}
+
+impl EventOwners {
+    fn of(&self, event: &CalendarEvent) -> Option<&repo::sender_identities::OwnAddresses> {
+        event
+            .calendar_id
+            .and_then(|id| self.calendars.get(&id))
+            .or_else(|| self.accounts.get(&event.account_id))
+    }
+}
+
+/// Why someone else's calendar can't be the default one.
+fn not_by_default() -> CoreError {
+    CoreError::Other("new events can't go to someone else's calendar by default".into())
+}
+
 /// The user's own addresses in each account that has events with guests or
 /// an organizer to identify.
 pub(crate) async fn own_addresses_of<'a>(
@@ -20023,13 +20454,13 @@ fn same_text(one: Option<&str>, other: Option<&str>) -> bool {
 /// One occurrence of the repeating `series`, with its RECURRENCE-ID. One
 /// changed on its own is as its VEVENT in the series' copy (`vevents`) has
 /// it: its title, place, description, links and status. So is its guest
-/// list when that VEVENT has one, and the user's answer there, when they
-/// gave one, replaces the series' answer for it.
-pub(crate) fn occurrence_event(
+/// list when that VEVENT has one, and the answer there of whoever the event
+/// is of, `own`, when they gave one, replaces the series' answer for it.
+fn occurrence_event(
     series: &CalendarEvent,
     occurrence: caldav::rrule::Occurrence,
     vevents: &[calendar::IcsEvent],
-    own: &HashMap<i64, repo::sender_identities::OwnAddresses>,
+    own: &EventOwners,
 ) -> CalendarEvent {
     let mut event = series.clone();
     event.starts_at = occurrence.start;
@@ -20050,7 +20481,7 @@ pub(crate) fn occurrence_event(
     let guests: Vec<EventAttendee> = copy.attendees.iter().map(EventAttendee::from).collect();
     if !guests.is_empty() {
         let answer = own
-            .get(&event.account_id)
+            .of(&event)
             .and_then(|own| guests.iter().find(|guest| own.contains(&guest.email)))
             .and_then(|guest| guest.partstat.clone())
             .filter(|answer| answer != "NEEDS-ACTION");
@@ -20069,14 +20500,12 @@ pub(crate) fn reminds(event: &CalendarEvent) -> bool {
     !event.invited || matches!(event.rsvp_status.as_deref(), Some("ACCEPTED" | "TENTATIVE"))
 }
 
-/// Tell which events are the user's to answer, and fill in their answer
-/// where only the guest list holds it, as on a calendar server's copy.
-pub(crate) fn mark_invitations(
-    events: &mut [CalendarEvent],
-    own: &HashMap<i64, repo::sender_identities::OwnAddresses>,
-) {
+/// Tell which events are invitations to answer, to whoever they are of,
+/// `own`, and fill in the answer where only the guest list holds it, as on a
+/// calendar server's copy.
+fn mark_invitations(events: &mut [CalendarEvent], own: &EventOwners) {
     for event in events {
-        let Some(own) = own.get(&event.account_id) else {
+        let Some(own) = own.of(event) else {
             continue;
         };
         let organized = event
@@ -20593,6 +21022,31 @@ struct Answering {
 }
 
 impl Answering {
+    /// Answer for `owner`, in whose calendar the invitation is and whose
+    /// mailbox isn't open here, as the guest its server schedules for, as
+    /// `scheduling` says. No one can when it names no such guest.
+    fn for_owner(
+        owner: &CalendarOwner,
+        attendees: &[EventAttendee],
+        scheduling: Option<&caldav::discovery::Scheduling>,
+    ) -> Result<Self> {
+        let attendee = attendees
+            .iter()
+            .find(|attendee| {
+                scheduling.is_some_and(|scheduling| scheduling.answers_for(&attendee.email))
+            })
+            .map(|attendee| Address {
+                name: attendee.name.clone(),
+                email: attendee.email.clone(),
+            })
+            .ok_or_else(|| event_edit::no_one_told(owner))?;
+        Ok(Self {
+            from: attendee.clone(),
+            attendee,
+            sent_by: None,
+        })
+    }
+
     /// Answer as the account's identity the invitation was sent to, chosen as
     /// for a reply to mail sent to the attendees, or else as the guest its
     /// calendar's server schedules for, as `scheduling` says. An account the
@@ -24872,24 +25326,45 @@ fn revert_action_in(
                         rusqlite::params![mid],
                         |row| row.get(0),
                     )?;
-                    let before = repo::messages::filed_before(tx, mid, &action.payload)?;
+                    let mut before = repo::messages::filed_before(tx, mid, &action.payload)?;
                     // Its home then, unless it was taken out of there since.
-                    let src = before.first().copied().unwrap_or(src);
+                    let mut src = before.first().copied().unwrap_or(src);
+                    let mut src_uid = src_uid;
+                    // The moves before it can have failed while it waited.
+                    if action.state != "done"
+                        && let Some(first) =
+                            queue::not_moved_from(tx, mid, action.id, (src, src_uid))?
+                    {
+                        (src, src_uid) = (first.folder, first.uid);
+                        for payload in &first.moves {
+                            let [left, joined] = repo::actions::move_sides(payload);
+                            before.retain(|id| left.contains(id) || !joined.contains(id));
+                            before.extend(&left - &joined);
+                        }
+                        for id in std::mem::take(&mut before) {
+                            if repo::folders::is_listed(tx, id)? {
+                                before.push(id);
+                            }
+                        }
+                        before.sort_unstable_by_key(|id| (*id != src, *id));
+                        before.dedup();
+                        if protocol == MailProtocol::Gmail {
+                            // Only Gmail knows which labels it has.
+                            repo::gmail::read_again(tx, mid)?;
+                        }
+                    }
+                    // Back in Trash, it would go with an Empty Trash that
+                    // waited for the move. A JMAP one leaves it alone.
+                    if action.state != "done"
+                        && protocol != MailProtocol::Jmap
+                        && repo::folders::get(tx, src)?
+                            .is_some_and(|folder| folder.role.as_deref() == Some(roles::TRASH))
+                    {
+                        repo::actions::end_empty_trash_for_arrival(tx, action.account_id, None)?;
+                    }
                     if was_pending && !noted("serverMoved") {
                         // Remote never changed; restore the original mapping.
                         repo::messages::set_uid_and_folder(tx, mid, src, src_uid)?;
-                        // Back in Trash, it would go with an Empty Trash that
-                        // waited for the move. A JMAP one leaves it alone.
-                        if protocol != MailProtocol::Jmap
-                            && repo::folders::get(tx, src)?
-                                .is_some_and(|folder| folder.role.as_deref() == Some(roles::TRASH))
-                        {
-                            repo::actions::end_empty_trash_for_arrival(
-                                tx,
-                                action.account_id,
-                                None,
-                            )?;
-                        }
                     } else {
                         let filed = folder_ids(tx, mid)?;
                         if !repo::rights::can_refile(tx, mid, &filed, &before)? {
@@ -28145,6 +28620,11 @@ mod local_data_reset_tests {
                      VALUES (1, 1, 'BEGIN:VCALENDAR'), (2, 98, 'BEGIN:VCALENDAR')",
                     [],
                 )?;
+                conn.execute(
+                    "INSERT INTO jmap_calendar_offers (account_id, base_url, remote_account_id)
+                     VALUES (1, 'https://jmap.test/', 'a'), (97, 'https://jmap.test/', 'b')",
+                    [],
+                )?;
                 Ok(())
             })
             .await
@@ -28169,19 +28649,20 @@ mod local_data_reset_tests {
             })
             .await
             .unwrap();
-        let calendar_events = core
+        let calendar_rows = core
             .calendar_db
             .read(|conn| {
                 Ok(conn.query_row(
                     "SELECT (SELECT COUNT(*) FROM calendar_events)
-                          + (SELECT COUNT(*) FROM message_calendars)",
+                          + (SELECT COUNT(*) FROM message_calendars)
+                          + (SELECT COUNT(*) FROM jmap_calendar_offers)",
                     [],
                     |row| row.get::<_, i64>(0),
                 )?)
             })
             .await
             .unwrap();
-        assert_eq!((accounts, operations, calendar_events), (0, 0, 0));
+        assert_eq!((accounts, operations, calendar_rows), (0, 0, 0));
         assert!(!paths.mail_dir(1).exists());
         assert!(!paths.attachments_dir(1).exists());
     }
@@ -28748,10 +29229,12 @@ mod local_data_reset_tests {
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .unwrap()
                 .join("\n");
-            // No table is read row by row, with the text of each row.
+            // No table is read row by row, with the text of each row, but
+            // the one with a row for each JMAP account.
             let reads = plan
                 .lines()
                 .filter(|step| step.starts_with("SCAN") || step.starts_with("SEARCH"))
+                .filter(|step| *step != "SCAN jmap_calendar_offers")
                 .collect::<Vec<_>>();
             assert!(!reads.is_empty(), "{plan}");
             assert!(
@@ -29276,6 +29759,23 @@ mod calendar_connection_tests {
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths::for_tests(temp.path());
         let core = start_test_core(&paths).await;
+        // The mail of an account whose JMAP server is on the same site looks
+        // for calendars that others share there, whenever one comes or goes.
+        let (commands, mut asked) = tokio::sync::mpsc::channel(16);
+        core.handles
+            .write()
+            .await
+            .insert(2, AccountHandle::for_test(2, commands));
+        let jmap = server.clone();
+        core.calendar_db
+            .write(move |conn| repo::jmap_calendars::stand_by(conn, 2, &jmap, "a2"))
+            .await
+            .unwrap();
+        let mut looks = || {
+            std::iter::from_fn(|| asked.try_recv().ok())
+                .filter(|command| matches!(command, SyncCmd::RunActions))
+                .count()
+        };
 
         let own = core
             .connect_caldav(caldav(
@@ -29298,6 +29798,7 @@ mod calendar_connection_tests {
             (vec!["Me".to_owned()], vec!["Team".to_owned()])
         );
         assert_eq!(shared.username, "me");
+        assert_eq!(looks(), 2);
         assert!(own.enabled && shared.enabled);
         assert!(core.cal_tasks.is_running(1).await);
 
@@ -29333,6 +29834,7 @@ mod calendar_connection_tests {
             .await
             .unwrap();
         assert_eq!(changed.id, shared.id);
+        assert_eq!(looks(), 1);
         // Moving it to another server needs the password again; the new
         // server never sees the saved one.
         let (moved, elsewhere) =
@@ -29410,6 +29912,7 @@ mod calendar_connection_tests {
         assert_eq!(own_state.last_error, None);
 
         core.remove_calendar_connection(own.id).await.unwrap();
+        assert_eq!(looks(), 1);
         let calendars = core.list_calendars(Some(1)).await.unwrap();
         assert_eq!(calendars.len(), 1);
         assert!(calendars[0].is_default, "the account keeps a default");
@@ -29437,6 +29940,7 @@ mod calendar_connection_tests {
         // Removing the account takes the connection passwords along, which
         // the system keyring could not list by itself.
         core.remove_account(1).await.unwrap();
+        assert_eq!(looks(), 1);
         assert!(core.list_calendar_connections().await.unwrap().is_empty());
         assert!(
             credentials::load_async(core.credentials.clone(), 1, Slot::CaldavPassword(shared.id))
@@ -29690,7 +30194,8 @@ fn jmap_calendar_switch_is_send(core: &Core) {
     fn send<T: Send>(_: T) {}
     send(core.use_jmap_calendars(1));
     send(core.jmap_calendars(1));
-    send(core.change_jmap_calendars(1, CalendarChange::MakeDefault { id: "a".into() }));
+    let default = CalendarChange::MakeDefault { id: "a".into() };
+    send(core.change_jmap_calendars(1, None, default));
 }
 
 #[cfg(test)]
@@ -29788,8 +30293,11 @@ mod jmap_calendar_switch_tests {
         // team's beside it stays.
         let listed = core.list_calendar_connections().await.unwrap();
         assert_eq!(switches(listed), [(mine, true), (team, false)]);
-        core.use_jmap_calendars(1).await.unwrap();
-        let (connections, events) = core
+        // Two taps are one switch.
+        let (switched, again) =
+            tokio::join!(core.use_jmap_calendars(1), core.use_jmap_calendars(1));
+        switched.and(again).unwrap();
+        let (connections, events, carried) = core
             .calendar_db
             .read(|conn| {
                 let connections = repo::caldav::account_connections(conn, 1)?
@@ -29803,7 +30311,12 @@ mod jmap_calendar_switch_tests {
                     )?
                     .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect::<rusqlite::Result<Vec<(String, bool, Option<i64>)>>>()?;
-                Ok((connections, events))
+                let carried: Option<String> = conn.query_row(
+                    "SELECT carried FROM jmap_calendar_offers WHERE account_id = 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok((connections, events, carried.unwrap_or_default()))
             })
             .await
             .unwrap();
@@ -29824,6 +30337,8 @@ mod jmap_calendar_switch_tests {
                 ("team".to_owned(), true, None)
             ]
         );
+        // So does what the user chose for its calendar.
+        assert!(carried.contains(r#""name":"mine""#), "{carried}");
         // A second tap finds them switched.
         core.use_jmap_calendars(1).await.unwrap();
         let listed = core.list_calendar_connections().await.unwrap();
@@ -29975,6 +30490,39 @@ mod hidden_folder_tests {
             .unwrap();
         assert!(core.set_folder_hidden(notes, true).await.is_err());
         assert!(core.account_folders(1).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_accounts_folders_stay_with_their_parents() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                for path in ["work", "Archive", "Work/Plans", "INBOX/Lists", "Work"] {
+                    repo::folders::upsert(conn, 1, path, Some("/"), None)?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let listed = core.account_folders(1).await.unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|folder| folder.names.join("/"))
+                .collect::<Vec<_>>(),
+            [
+                "INBOX",
+                "INBOX/Lists",
+                "Archive",
+                "Work",
+                "Work/Plans",
+                "work"
+            ]
+        );
     }
 
     /// IMAP and JMAP accounts leave folders out of their sync, but for the
@@ -30555,11 +31103,13 @@ mod invitation_tests {
             .write(|conn| {
                 conn.execute_batch(
                     "INSERT INTO calendar_connections
-                         (id, account_id, kind, base_url, remote_account_id)
-                     VALUES (6, 1, 'jmap', 'https://jmap.example.com/', 'a1'),
-                            (7, 2, 'jmap', 'https://jmap.example.com/', 'a2');
+                         (id, account_id, kind, base_url, remote_account_id, owner_name)
+                     VALUES (6, 1, 'jmap', 'https://jmap.example.com/', 'a1', NULL),
+                            (7, 2, 'jmap', 'https://jmap.example.com/', 'a2', NULL),
+                            (8, 1, 'jmap', 'https://jmap.example.com/', 'a3', 'Carol');
                      INSERT INTO calendars (id, account_id, connection_id, url, shared_in)
-                     VALUES (60, 1, 6, 'a', 0), (61, 1, 6, 'b', 1), (70, 2, 7, 'a', 1);",
+                     VALUES (60, 1, 6, 'a', 0), (61, 1, 6, 'b', 1), (70, 2, 7, 'a', 1),
+                            (80, 1, 8, 'a', 1);",
                 )?;
                 Ok(())
             })
@@ -30591,6 +31141,7 @@ mod invitation_tests {
         add(1, Some(60), "Mine").await;
         add(1, Some(61), "Bob's").await;
         add(2, Some(70), "The team's").await;
+        add(1, Some(80), "Carol's").await;
         add(3, None, "At home").await;
         // One known from its mail alone, whose calendars don't sync here.
         add(4, None, "In support").await;
@@ -30599,8 +31150,8 @@ mod invitation_tests {
             titles.sort();
             titles
         };
-        // A calendar that someone shares with the user's own account is for
-        // the user to look at.
+        // A calendar that a server has among the user's own, though someone
+        // shares it, is for the user to look at, and Carol's events are hers.
         assert_eq!(clashes().await, ["At home", "Bob's", "Mine"]);
         // To a shared mailbox, it clashes with what is in its calendars, and
         // with nothing else.
@@ -32993,6 +33544,7 @@ mod answer_route_tests {
             color_here: false,
             read_only: false,
             shared_in: false,
+            owner: None,
             plain_events_only: false,
             enabled: true,
             is_default: true,
@@ -34795,9 +35347,47 @@ mod contact_import_tests {
         assert_eq!(uids.len(), 5, "each copy has a UID of its own");
     }
 
+    const TEXT_UID_CARD: &str = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID;VALUE=text:external-42\r\n\
+        FN:Alex\r\nEMAIL:alex@people.example\r\nEND:VCARD\r\n";
+
     #[tokio::test]
-    async fn new_contacts_join_the_address_book_of_the_account_chosen() {
+    async fn repeated_cards_with_a_text_uid_get_distinct_local_uids() {
         let (_temp, core) = core().await;
+        let outcome = core
+            .import_contacts(
+                TEXT_UID_CARD.as_bytes().repeat(2),
+                None,
+                ImportedDuplicates::Add,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.added, 2);
+        let entries = core
+            .db
+            .read(|conn| {
+                let mut statement =
+                    conn.prepare("SELECT uid, document FROM contact_entries ORDER BY id")?;
+                Ok(statement
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "external-42");
+        assert_eq!(entries[0].1, TEXT_UID_CARD);
+        let (uid, document) = &entries[1];
+        assert!(uid.starts_with("urn:uuid:"));
+        assert_eq!(carddav::vcard::uid(document).as_ref(), Some(uid));
+        let copy = carddav::vcard::parse(document).unwrap();
+        assert_eq!(copy.name, "Alex");
+        assert_eq!(copy.email, "alex@people.example");
+    }
+
+    async fn core_with_book() -> (tempfile::TempDir, Core) {
+        let (temp, core) = core().await;
         core.db
             .write(|conn| {
                 db::testutil::seed_account(conn);
@@ -34812,6 +35402,48 @@ mod contact_import_tests {
             })
             .await
             .unwrap();
+        (temp, core)
+    }
+
+    #[tokio::test]
+    async fn copies_with_a_text_uid_get_distinct_carddav_resources() {
+        let (_temp, core) = core_with_book().await;
+        let outcome = core
+            .import_contacts(
+                TEXT_UID_CARD.as_bytes().repeat(2),
+                Some(1),
+                ImportedDuplicates::Add,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.added, 2);
+
+        // A later file matches the saved UID alone.
+        let other = TEXT_UID_CARD.replace("alex@", "other@");
+        let outcome = core
+            .import_contacts(other.into_bytes(), Some(1), ImportedDuplicates::Add)
+            .await
+            .unwrap();
+        assert_eq!(outcome.added, 1);
+        let uploads = core
+            .db
+            .read(|conn| repo::carddav::pending_uploads(conn, 1))
+            .await
+            .unwrap();
+        assert_eq!(uploads.len(), 3);
+        assert_eq!(uploads[0].document.as_deref(), Some(TEXT_UID_CARD));
+        assert_eq!(uploads[0].href, "/books/personal/external-42.vcf");
+        assert_ne!(uploads[1].href, uploads[2].href);
+        for upload in &uploads[1..] {
+            let uid = carddav::vcard::uid(upload.document.as_deref().unwrap()).unwrap();
+            let uuid = uid.strip_prefix("urn:uuid:").unwrap();
+            assert_eq!(upload.href, format!("/books/personal/{uuid}.vcf"));
+        }
+    }
+
+    #[tokio::test]
+    async fn new_contacts_join_the_address_book_of_the_account_chosen() {
+        let (_temp, core) = core_with_book().await;
         core.import_contacts(file(), Some(1), ImportedDuplicates::Skip)
             .await
             .unwrap();
@@ -34833,21 +35465,7 @@ mod contact_import_tests {
     /// alone would show no name for a contact made here.
     #[tokio::test]
     async fn an_imported_name_without_parts_stays_as_the_file_has_it() {
-        let (_temp, core) = core().await;
-        core.db
-            .write(|conn| {
-                db::testutil::seed_account(conn);
-                repo::carddav::upsert_addressbook(
-                    conn,
-                    1,
-                    "https://dav.example/books/personal/",
-                    Some("Personal"),
-                    false,
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
+        let (_temp, core) = core_with_book().await;
         let card =
             "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:acme\r\nFN:Acme Widgets\r\nN:;;;;\r\nEND:VCARD\r\n";
         core.import_contacts(card.into(), Some(1), ImportedDuplicates::Skip)
