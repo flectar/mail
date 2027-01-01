@@ -117,6 +117,13 @@ export component SettingsCard inherits CardSurface {
 export global SettingsRowRoom {
     out property <length> start: SettingsMetrics.flush-rows ? 0px : 2 * StyleMetrics.layout-padding;
     out property <length> end: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+
+    // How tall a row is whose control stands beside its texts: two boxes'
+    // padding above them, 2px between them, and the room below them, which is
+    // the same under every row.
+    public pure function height-beside(title: length, description: length) -> length {
+        return 2 * StyleMetrics.layout-padding + title + 2px + description + 5px;
+    }
 }
 
 // Shared preference row for boolean appearance and behavior settings. Keeping
@@ -126,7 +133,9 @@ export component SettingsSwitchRow inherits Rectangle {
     in property <bool> compact: false;
     in property <length> compact-title-height: 17px;
     in property <length> compact-description-height: 34px;
-    in property <length> desktop-height: 48px;
+    // At least this tall on a desktop while each text has one line, for a card
+    // that leaves no room of its own between its rows.
+    in property <length> desktop-height: 0px;
     in property <string> title;
     in property <string> description;
     // Bound with `<=>`, the switch keeps showing the value when it changes elsewhere, such as
@@ -143,7 +152,8 @@ export component SettingsSwitchRow inherits Rectangle {
     // Both texts grow past their designed heights with larger platform fonts.
     height: root.compact
         ? 27px + title-text.height + description-text.height
-        : root.desktop-height + title-text.height + description-text.height - 34px;
+        : max(SettingsRowRoom.height-beside(title-text.height, description-text.height),
+            root.desktop-height + title-text.height + description-text.height - 34px);
     opacity: root.enabled ? 1 : 0.5;
 
     HorizontalBox {
@@ -324,7 +334,7 @@ export component SettingsSelectRow inherits Rectangle {
     min-width: 0px;
     height: root.stacked
         ? 30px + compact-title.height + compact-description.height + under.height
-        : 23px + desktop-title.height + desktop-description.height;
+        : SettingsRowRoom.height-beside(desktop-title.height, desktop-description.height);
     vertical-stretch: 0;
 
     HorizontalBox {
@@ -473,7 +483,7 @@ export component SettingsPickerRow inherits Rectangle {
     callback clicked();
 
     height: root.compact ? 66px + compact-title.height + compact-description.height
-        : 23px + desktop-title.height + desktop-description.height;
+        : SettingsRowRoom.height-beside(desktop-title.height, desktop-description.height);
     vertical-stretch: 0;
 
     HorizontalBox {
@@ -884,7 +894,7 @@ export component SettingsTextRow inherits Rectangle {
 
     height: root.compact
         ? 66px + compact-title.height + compact-description.height
-        : 23px + desktop-title.height + desktop-description.height;
+        : SettingsRowRoom.height-beside(desktop-title.height, desktop-description.height);
     vertical-stretch: 0;
 
     HorizontalBox {
