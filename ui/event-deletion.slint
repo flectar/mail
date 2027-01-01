@@ -1,0 +1,33 @@
+// Whether the guests of a meeting hear that it is deleted, as the core's
+// CancellationNotice says it.
+export enum CancellationNotice {
+    // It has no guests but the user.
+    no-guests,
+    told,
+    not-told,
+    // Only the calendar server knows, or some of them hear of it.
+    may-be-told,
+}
+
+// What the question before an event is deleted says of its guests.
+export global EventDeletion {
+    // For an event, or for the question that offers one occurrence of it (its
+    // RECURRENCE-ID, else empty) and the whole series (src/main.rs).
+    callback notice(int, string) -> CancellationNotice;
+
+    public pure function words(notice: CancellationNotice) -> string {
+        if notice == CancellationNotice.told {
+            // Asked before a meeting is deleted. "Its" and "it" are the meeting.
+            return @tr("Its guests will be told that it's cancelled.");
+        }
+        if notice == CancellationNotice.not-told {
+            // Asked before a meeting is deleted. Nobody tells its guests.
+            return @tr("Its guests won't be told that it's cancelled.");
+        }
+        if notice == CancellationNotice.may-be-told {
+            // Asked before a meeting is deleted. Only its server knows.
+            return @tr("Its guests may be told that it's cancelled.");
+        }
+        return "";
+    }
+}
