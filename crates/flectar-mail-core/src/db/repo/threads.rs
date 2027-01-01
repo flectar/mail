@@ -1704,9 +1704,55 @@ pub fn get_message_summaries(
         .collect())
 }
 
+/// The messages of a conversation as list rows of their own, oldest first.
+pub fn list_thread_messages(conn: &Connection, thread_id: i64) -> Result<Vec<MessageSummary>> {
+    let ids = conn
+        .prepare_cached("SELECT id FROM messages WHERE thread_id = ?1 ORDER BY date, id")?
+        .query_map(params![thread_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    get_message_summaries(conn, &ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_s_messages_are_rows_of_their_own() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let (thread_id, first) =
+            crate::db::testutil::seed_message(&conn, "sender@example.com", "Update", false);
+        let (_, elsewhere) =
+            crate::db::testutil::seed_message(&conn, "other@example.com", "Lunch", false);
+        let insert =
+            |uid: i64, date: i64, read: bool, starred: bool| {
+                conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+                 from_addr, date, is_read, is_starred)
+                 VALUES (?1, 1, 1, ?2, ?3, 'Re: Update', 'second@example.com', ?4, ?5, ?6)",
+                params![thread_id, uid, format!("mid-{uid}@test"), date, read, starred],
+            )
+            .unwrap();
+                conn.last_insert_rowid()
+            };
+        let newest = insert(8, i64::MAX - 1, true, true);
+        let oldest = insert(9, 1, false, false);
+
+        let rows = list_thread_messages(&conn, thread_id).unwrap();
+
+        let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids, [oldest, first, newest]);
+        assert!(!ids.contains(&elsewhere));
+        assert!(rows.iter().all(|row| row.thread_id == thread_id));
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.is_read, row.is_starred))
+                .collect::<Vec<_>>()[2],
+            (true, true)
+        );
+        assert!(!rows[0].is_read);
+    }
 
     #[test]
     fn summary_reports_only_sent_replies_as_replied() {

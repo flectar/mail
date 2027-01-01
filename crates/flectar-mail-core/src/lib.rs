@@ -7369,6 +7369,13 @@ impl Core {
             .await
     }
 
+    /// The messages of a conversation as list rows of their own, oldest first.
+    pub async fn list_thread_messages(&self, thread_id: i64) -> Result<Vec<MessageSummary>> {
+        self.db
+            .read(move |conn| repo::threads::list_thread_messages(conn, thread_id))
+            .await
+    }
+
     /// Load the lightweight message sequence for a conversation. Bodies,
     /// inline images, and attachment rows are deliberately omitted so a long
     /// thread can be opened without materializing every rich message.
