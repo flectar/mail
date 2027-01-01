@@ -9,6 +9,7 @@ use super::*;
 use flectar_mail_core::models::{
     MailboxBadgeCounts, SidebarView, SidebarViews, SidebarVisibility as Visibility,
 };
+use std::borrow::Cow;
 
 /// The built-in mailboxes of the shown accounts that hold mail, read or not.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,6 +25,7 @@ impl NonEmptyViews {
                 (SidebarView::Starred, non_empty.starred),
                 (SidebarView::Snoozed, non_empty.snoozed),
                 (SidebarView::Scheduled, non_empty.scheduled),
+                (SidebarView::Archive, non_empty.archive),
                 (SidebarView::Spam, non_empty.spam),
                 (SidebarView::Trash, non_empty.trash),
                 // The Drafts badge counts every draft.
@@ -108,6 +110,7 @@ const fn shown_in_ui(visibility: Visibility) -> SidebarVisibility {
         Visibility::Always => SidebarVisibility::Always,
         Visibility::IfNotEmpty => SidebarVisibility::IfNotEmpty,
         Visibility::UnderMore => SidebarVisibility::UnderMore,
+        Visibility::Never => SidebarVisibility::Never,
     }
 }
 
@@ -116,6 +119,7 @@ const fn shown_from_ui(visibility: SidebarVisibility) -> Visibility {
         SidebarVisibility::Always => Visibility::Always,
         SidebarVisibility::IfNotEmpty => Visibility::IfNotEmpty,
         SidebarVisibility::UnderMore => Visibility::UnderMore,
+        SidebarVisibility::Never => Visibility::Never,
     }
 }
 
@@ -124,6 +128,7 @@ fn choice(views: &SidebarViews, view: SidebarView) -> SidebarViewChoice {
         role: role_of_view(view),
         visibility: shown_in_ui(views.get(view)),
         offers_if_not_empty: view.offers_if_not_empty(),
+        offers_never: view.offers_never(),
     }
 }
 
@@ -149,12 +154,26 @@ fn row_view(row: &SidebarRow) -> Option<(Option<i64>, SidebarView)> {
 }
 
 /// The scope the row opens, which the list shows while it is selected.
-fn row_scope(row: &SidebarRow) -> &str {
+fn row_scope(row: &SidebarRow) -> Cow<'_, str> {
     match row.kind {
-        SidebarRowKind::Snoozed => "Snoozed",
-        SidebarRowKind::Scheduled => "Scheduled",
-        _ => row.mailbox.scope.as_str(),
+        SidebarRowKind::Snoozed => "Snoozed".into(),
+        SidebarRowKind::Scheduled => "Scheduled".into(),
+        SidebarRowKind::Important => "Important".into(),
+        SidebarRowKind::Other => "Other".into(),
+        SidebarRowKind::Category => format!("Category:{}", row.label.id).into(),
+        _ => row.mailbox.scope.as_str().into(),
     }
+}
+
+/// Whether the row is the Categories section or one in it.
+fn in_categories(row: &SidebarRow) -> bool {
+    matches!(
+        row.kind,
+        SidebarRowKind::CategoriesSection
+            | SidebarRowKind::Important
+            | SidebarRowKind::Other
+            | SidebarRowKind::Category
+    )
 }
 
 /// Gives each mailbox's row its choice, which its menu offers.
@@ -231,10 +250,11 @@ struct Group {
 
 /// Shows each mailbox where its choice says. One that shows only while it
 /// holds mail and holds none leaves the sidebar, unless it has folders in
-/// it. Those under More wait below a More row after their part's last
-/// mailbox, All accounts' or an account's, and show while it's open. The
-/// mailbox the list shows keeps its row: in its place, or below a shut More
-/// row.
+/// it. One that never shows leaves it in any case. The mailboxes under More
+/// wait below a More row after their part's last mailbox, All accounts' or an
+/// account's, and show while it's open. The mailbox the list shows keeps its
+/// row: in its place, or below a shut More row. A hidden Categories section
+/// takes its rows along, but for the one the list shows (#2067).
 pub(super) fn place(
     rows: &mut Vec<SidebarRow>,
     views: &SidebarViews,
@@ -242,6 +262,12 @@ pub(super) fn place(
     selected: &str,
     collapsed: &HashSet<String>,
 ) {
+    if !views.shows_categories() {
+        rows.retain(|row| !in_categories(row) || row_scope(row) == selected);
+        for row in rows.iter_mut() {
+            row.stands_alone = in_categories(row);
+        }
+    }
     let mut placed = Vec::with_capacity(rows.len() + 4);
     let mut part = Part::Between;
     let mut groups: Vec<Group> = Vec::new();
@@ -299,6 +325,11 @@ fn finish_part(
                     }
                 }
                 Visibility::UnderMore => under_more.push(group),
+                Visibility::Never => {
+                    if group.selected {
+                        placed.extend(group.rows);
+                    }
+                }
             },
             None => placed.extend(group.rows),
         }
@@ -342,6 +373,7 @@ pub(super) fn apply(
 /// the keyboard while its choice saves.
 fn publish(app: &AppWindow, views: &SidebarViews) {
     let ui = app.global::<SidebarViewsUi>();
+    ui.set_show_categories(views.shows_categories());
     let choices = SidebarView::ALL.map(|view| choice(views, view));
     let model = ui.get_views();
     match model
@@ -400,39 +432,61 @@ pub(super) fn install(
             refresh_sidebar(&counts_state);
         });
     let app_weak = app.as_weak();
-    let state = Rc::clone(state);
-    let runtime = runtime.clone();
+    let views_state = Rc::clone(state);
+    let views_runtime = runtime.clone();
     app.global::<SidebarViewsUi>()
         .on_choose(move |role, visibility| {
-            let Some(app) = app_weak.upgrade() else {
-                return;
-            };
-            let Some(view) = view_of_role(role) else {
+            let (Some(app), Some(view)) = (app_weak.upgrade(), view_of_role(role)) else {
                 return;
             };
             let visibility = shown_from_ui(visibility);
-            let previous = state.borrow().sidebar_views.clone();
-            let mut views = previous.clone();
-            views.set(view, visibility);
-            if views == previous {
-                return;
-            }
-            let exclude = state.borrow().exclude_spam_trash_from_account_unread;
-            apply(&app, &state, &views, exclude);
-            let Some(core) = state.borrow().core.clone() else {
+            change(&app, &views_state, &views_runtime, move |views| {
+                views.set(view, visibility);
+            });
+        });
+    let app_weak = app.as_weak();
+    let state = Rc::clone(state);
+    let runtime = runtime.clone();
+    app.global::<SidebarViewsUi>()
+        .on_choose_categories(move |shows| {
+            let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            let saved = runtime.block_on(core.update_settings(move |settings| {
-                settings.sidebar_views.set(view, visibility);
-            }));
-            if let Err(error) = saved {
-                apply(&app, &state, &previous, exclude);
-                crate::undo::tell(
-                    &app,
-                    UiMessage::detail("Could not save the sidebar: {}", error),
-                );
-            }
+            change(&app, &state, &runtime, move |views| {
+                views.show_categories(shows);
+            });
         });
+}
+
+/// Makes a choice in the sidebar and saves it. A choice that can't be saved
+/// is taken back.
+fn change(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    choose: impl Fn(&mut SidebarViews) + Send + 'static,
+) {
+    let previous = state.borrow().sidebar_views.clone();
+    let mut views = previous.clone();
+    choose(&mut views);
+    if views == previous {
+        return;
+    }
+    let exclude = state.borrow().exclude_spam_trash_from_account_unread;
+    apply(app, state, &views, exclude);
+    let Some(core) = state.borrow().core.clone() else {
+        return;
+    };
+    let saved = runtime.block_on(core.update_settings(move |settings| {
+        choose(&mut settings.sidebar_views);
+    }));
+    if let Err(error) = saved {
+        apply(app, state, &previous, exclude);
+        crate::undo::tell(
+            app,
+            UiMessage::detail("Could not save the sidebar: {}", error),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -633,6 +687,64 @@ mod tests {
         assert!(shown.contains(&"mailbox:2:Account:2:Trash".to_owned()));
     }
 
+    /// Archive leaves the sidebar of those who never archive, and comes back
+    /// with the first mail in it (#2039).
+    #[test]
+    fn an_empty_archive_can_leave_the_sidebar() {
+        assert!(SidebarView::Archive.offers_if_not_empty());
+        let views = views(&[(SidebarView::Archive, Visibility::IfNotEmpty)]);
+        let shown = |archive| {
+            let held = NonEmptyViews::of(&[MailboxBadgeCounts {
+                account_id: 2,
+                non_empty: NonEmptyMailboxes {
+                    archive,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }]);
+            let mut rows = sidebar();
+            // Without the folder in it, which would keep its row.
+            rows.retain(|row| row.key != "mailbox:2:Folder:20");
+            for row in &mut rows {
+                row.mailbox.has_children = false;
+            }
+            place(&mut rows, &views, &held, "Unified Inbox", &shut());
+            let shown = keys(&rows);
+            ["unified:Unified Archive", "mailbox:2:Account:2:Archive"]
+                .map(|key| shown.contains(&key.to_owned()))
+        };
+        assert_eq!(shown(false), [false; 2]);
+        assert_eq!(shown(true), [true; 2]);
+    }
+
+    /// Starred can stay away though it holds mail, for those whose rules star
+    /// a lot of it (#2039).
+    #[test]
+    fn starred_can_stay_away_whatever_it_holds() {
+        let views = views(&[(SidebarView::Starred, Visibility::Never)]);
+        let held = NonEmptyViews::of(&[1, 2].map(|account_id| MailboxBadgeCounts {
+            account_id,
+            non_empty: NonEmptyMailboxes {
+                starred: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        let starred = |selected: &str| {
+            let mut shown = placed(&views, &held, selected, &shut());
+            assert!(!shown.iter().any(|key| key.starts_with("mailboxes-more")));
+            shown.retain(|key| key.ends_with("Starred"));
+            shown
+        };
+        assert_eq!(starred("Unified Inbox"), [""; 0]);
+        // Its row stays while the list shows it, as when a tab comes back.
+        assert_eq!(starred("Unified Starred"), ["unified:Unified Starred"]);
+        assert_eq!(
+            starred("Account:2:Starred"),
+            ["mailbox:2:Account:2:Starred"]
+        );
+    }
+
     #[test]
     fn a_mailbox_with_folders_in_it_keeps_its_row_while_empty() {
         let views = views(&[(SidebarView::Drafts, Visibility::IfNotEmpty)]);
@@ -752,6 +864,70 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_categories_section_takes_only_its_own_rows_along() {
+        let mut news = kind_row(Kind::Category, "category:4");
+        news.label.id = 4;
+        let mut rows = sidebar();
+        let at = rows
+            .iter()
+            .position(|row| row.kind == Kind::CategoriesSection)
+            .unwrap()
+            + 1;
+        rows.splice(
+            at..at,
+            [
+                kind_row(Kind::Important, "important"),
+                kind_row(Kind::Other, "other"),
+                news,
+                kind_row(Kind::GlobalLabelsSection, "global-labels"),
+            ],
+        );
+        let shown = |views: &SidebarViews, selected: &str| {
+            let mut rows = rows.clone();
+            place(
+                &mut rows,
+                views,
+                &NonEmptyViews::default(),
+                selected,
+                &shut(),
+            );
+            // It has no heading to be under then.
+            for row in &rows {
+                let alone = !views.shows_categories() && in_categories(row);
+                assert_eq!(row.stands_alone, alone, "{}", row.key);
+            }
+            keys(&rows)
+        };
+        let mut views = SidebarViews::default();
+        let all = shown(&views, "Unified Inbox");
+        let without = |kept: &str| {
+            all.iter()
+                .filter(|key| {
+                    *key == kept
+                        || !["categories", "important", "other", "category:4"]
+                            .contains(&key.as_str())
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(all.len(), without("").len() + 4);
+
+        views.show_categories(false);
+        assert_eq!(shown(&views, "Unified Inbox"), without(""));
+        // The one the list shows keeps its row.
+        for (selected, kept) in [
+            ("Important", "important"),
+            ("Other", "other"),
+            ("Category:4", "category:4"),
+        ] {
+            assert_eq!(shown(&views, selected), without(kept), "{selected}");
+        }
+
+        views.show_categories(true);
+        assert_eq!(shown(&views, "Unified Inbox"), all);
+    }
+
+    #[test]
     fn a_part_ending_with_its_mailboxes_ends_with_more() {
         // Mail on this device lists its folders first, then its mailboxes.
         let mut rows = vec![account(9), folder(9, 90, 0), standard(9, "Trash")];
@@ -821,6 +997,7 @@ mod tests {
                 role: MailboxRole::Spam,
                 visibility: SidebarVisibility::UnderMore,
                 offers_if_not_empty: true,
+                offers_never: false,
             }
         );
         assert_eq!(
@@ -829,6 +1006,7 @@ mod tests {
                 role: MailboxRole::Sent,
                 visibility: SidebarVisibility::Always,
                 offers_if_not_empty: false,
+                offers_never: false,
             }
         );
         assert_eq!(

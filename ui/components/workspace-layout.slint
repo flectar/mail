@@ -494,6 +494,12 @@ export component WorkspaceSearchToolbar inherits Rectangle {
         search-edit.focus();
         search-edit.select-all();
     }
+    // Behind the text, which may just have been filled in.
+    public function focus-end() {
+        search-edit.text = root.text;
+        search-edit.focus();
+        search-edit.move-caret-to-end();
+    }
 
     clearance := WindowControlsClearance { width: parent.width; height: parent.height; }
 

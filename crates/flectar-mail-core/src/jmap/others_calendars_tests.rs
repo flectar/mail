@@ -953,6 +953,7 @@ async fn switched_from_caldav(
                 repo::caldav::set_calendar_color(conn, calendar, "#123456", true)?;
                 let rights = Rights {
                     writable: Some(true),
+                    removes: Some(true),
                     shared_in: Some(!own),
                 };
                 repo::caldav::set_calendar_rights(conn, calendar, rights)?;

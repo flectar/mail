@@ -22,7 +22,9 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { Palette } from "std-widgets.slint";
-    import { EmailRow, MailListEntry } from "../ui/models.slint";
+    import { EmailRow, MailListEntry, MailboxRole } from "../ui/models.slint";
+    export { MailboxRole }
+    export { SenderSearch } from "../ui/sender-search.slint";
     export { MailDragApi, MailListNavigation, MailNavigationTarget, EmailReader, MailLabelRow, ReaderItem } from "../ui/models.slint";
     export { AppTheme, MotionSettings } from "../ui/design-system.slint";
     export { MailLimits, MailLimitsUi } from "../ui/mail-limits.slint";
@@ -31,6 +33,7 @@ slint::slint! {
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
     export { AppIcon } from "../ui/app-icon.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
+    export { AfterRemoval } from "../ui/after-removal.slint";
     export { WholeListUi } from "../ui/whole-list.slint";
     import { AppTheme } from "../ui/design-system.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
@@ -51,6 +54,7 @@ slint::slint! {
         in-out property <bool> more: false;
         in-out property <string> scope: "Inbox";
         in property <string> scope_title;
+        in property <MailboxRole> role;
         in-out property <int> checked-count: 0;
         in-out property <bool> compact: false;
         out property <int> cursor: list.keyboard-email-id;
@@ -74,6 +78,7 @@ slint::slint! {
             preview-on-navigation: root.preview;
             selected_scope: root.scope;
             scope_title: root.scope_title;
+            scope_role: root.role;
             can_load_more: root.more;
             selection-count: root.checked-count;
             compact: root.compact;
@@ -123,16 +128,25 @@ slint::slint! {
         in-out property <string> written;
         public function write() { text.focus(); }
         out property <bool> list-ring: view.list-focus-visible;
+        in property <int> list-row-below: -1;
+        in property <int> list-row-above: -1;
+        in property <int> list-shown;
+        // A message being written over the page.
+        out property <string> written-above: above.text;
+        public function write-above() { above.focus(); }
         callback selected(int);
         callback closed();
         callback acted(int, string);
         callback acted-on-open(string);
         callback acted-on-checked(string);
+        callback ranged(int, int, int);
         callback composed();
         callback composed-from(string);
         callback searched(string);
         callback checked-mail();
         callback checked-all-mail();
+        callback open_message_in_browser();
+        in property <bool> browser-supported: true;
         init => {
             Palette.color-scheme = ColorScheme.light;
             ReaderUi.selected_sender = "Navigation sender";
@@ -155,6 +169,9 @@ slint::slint! {
             search_query <=> root.query;
             selection-count: root.checked-count;
             has_selected: !root.reader-empty;
+            list-row-below: root.list-row-below;
+            list-row-above: root.list-row-above;
+            list-shown: root.list-shown;
             replacing: root.replacing;
             surface: AppTheme.surface;
             surface-raised: AppTheme.surface-raised;
@@ -174,12 +191,15 @@ slint::slint! {
             close_preview => { root.closed(); }
             message_action_for_email(id, action) => { root.acted(id, action); }
             message_action(action) => { root.acted-on-open(action); }
+            check_email_range(anchor, target, previous) => { root.ranged(anchor, target, previous); }
             bulk_message_action(action) => { root.acted-on-checked(action); }
             open_compose => { root.composed(); }
             compose_message_action(action) => { root.composed-from(action); }
             search_changed(query) => { root.searched(query); }
             check_mail_in_view => { root.checked-mail(); }
             sync_mail => { root.checked-all-mail(); }
+            browser_supported: root.browser-supported;
+            open_message_in_browser => { root.open_message_in_browser(); }
         }
         if root.covered : Rectangle {
             background: AppTheme.surface;
@@ -190,6 +210,7 @@ slint::slint! {
             width: 200px;
             height: 30px;
         }
+        above := TextInput { x: 0px; y: 0px; width: 100px; height: 20px; }
     }
 
     // The app makes a new mail view when it comes back to mail.
@@ -214,14 +235,15 @@ slint::slint! {
 #[path = "../src/mail_navigation.rs"]
 mod mail_navigation;
 
-#[path = "../src/keyboard_keys.rs"]
-mod keyboard_keys;
-
 #[path = "../src/form_focus.rs"]
 mod form_focus;
+
 #[path = "../src/input_method.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 mod input_method;
+
+#[path = "../src/keyboard_keys.rs"]
+mod keyboard_keys;
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 impl Platform for Headless {
@@ -1261,6 +1283,38 @@ fn mail_shortcuts_act_on_what_has_focus() {
     assert_eq!(searched.borrow().as_str(), "d");
 }
 
+/// On a phone the search is on another page than the message. It keeps the
+/// cursor, though pages slide and the pointer still moves.
+#[test]
+fn search_from_a_message_on_a_phone_keeps_the_cursor() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(true);
+    ui.window().set_size(slint::PhysicalSize::new(390, 800));
+    ui.set_compact(true);
+    ui.show().unwrap();
+    render(&window, 390, 800, "search-phone");
+    for word in ["a", "b"] {
+        ui.set_page("message".into());
+        ui.set_query("".into());
+        // The message slides in.
+        for _ in 0..2 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            render(&window, 390, 800, "search-phone");
+        }
+        chord(ui.window(), Key::Control, "k");
+        slint::platform::update_timers_and_animations();
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(200.0, 400.0),
+        });
+        key(ui.window(), word);
+        assert_eq!(ui.get_page(), "list");
+        assert_eq!(ui.get_query(), word);
+    }
+}
+
 fn archives_nothing(ui: &MailViewKeyboardHarness, nothing: bool) {
     let entries = ui.get_entries();
     let entries = entries.iter().map(|mut entry| {
@@ -1279,6 +1333,194 @@ fn put_in_trash(ui: &MailViewKeyboardHarness, in_trash: bool) {
         entry
     });
     ui.set_entries(ModelRc::new(VecModel::from_iter(entries)));
+}
+
+/// A key that takes a row out of the list goes on as chosen in Settings
+/// (#1272), before the app hears that the message left.
+#[test]
+fn a_key_on_a_row_goes_on_as_chosen() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    let mut entries = (1..=6).map(message).collect::<Vec<_>>();
+    entries[4].email.unread = true;
+    ui.set_emails(ModelRc::new(VecModel::from(
+        entries
+            .iter()
+            .map(|row| row.email.clone())
+            .collect::<Vec<_>>(),
+    )));
+    let entries = Rc::new(VecModel::from(entries));
+    ui.set_entries(entries.clone().into());
+    let done = Rc::new(RefCell::new(Vec::new()));
+    let log = done.clone();
+    ui.on_selected(move |id| log.borrow_mut().push(format!("open {id}")));
+    let log = done.clone();
+    ui.on_acted(move |id, action| log.borrow_mut().push(format!("{action} {id}")));
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+    let archive = |choice: &str| {
+        ui.global::<AfterRemoval>().set_choice(choice.into());
+        key(ui.window(), "a");
+        done.take()
+    };
+
+    assert_eq!(archive("next"), ["archive 1", "open 2"]);
+    assert_eq!(archive("next"), ["archive 2", "open 3"]);
+    assert_eq!(archive("previous"), ["archive 3", "open 2"]);
+    assert_eq!(archive("nextUnread"), ["archive 2", "open 5"]);
+    // No other one is unread.
+    assert_eq!(archive("nextUnread"), ["archive 5", "open 6"]);
+    // The cursor goes on, and nothing opens.
+    assert_eq!(archive("list"), ["archive 6"]);
+    assert_eq!(archive("list"), ["archive 5"]);
+}
+
+/// Once the open message has left and the list is back, the keys go to the
+/// list whichever control of the reader had them. No key acts on a message
+/// before one has shown the cursor there.
+#[test]
+fn the_list_takes_the_keys_of_a_message_that_left() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    form_focus::connect(&ui);
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.global::<AfterRemoval>().set_choice("list".into());
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    let done = Rc::new(RefCell::new(Vec::new()));
+    let log = done.clone();
+    ui.on_selected(move |id| log.borrow_mut().push(format!("open {id}")));
+    let log = done.clone();
+    ui.on_acted(move |id, action| log.borrow_mut().push(format!("{action} {id}")));
+    let log = done.clone();
+    ui.on_acted_on_open(move |action| log.borrow_mut().push(format!("{action} it")));
+    ui.show().unwrap();
+    // Message 3 of 6 is open, and the cursor on its row.
+    let open = |compact: bool| {
+        ui.set_compact(compact);
+        ui.set_page("list".into());
+        ui.set_entries(ModelRc::new(VecModel::from_iter((1..=6).map(message))));
+        ui.set_reader_empty(false);
+        slint::platform::update_timers_and_animations();
+        ui.invoke_focus_list();
+        for pressed in [Key::Home, Key::DownArrow, Key::DownArrow, Key::Return] {
+            key(ui.window(), pressed);
+        }
+        slint::platform::update_timers_and_animations();
+        assert_eq!(ui.get_page() == "message", compact);
+        done.take();
+    };
+    // As the app does once the message has left.
+    let leave = || {
+        let rows = [1, 2, 4, 5, 6].map(message);
+        ui.set_entries(ModelRc::new(VecModel::from_iter(rows)));
+        ui.set_reader_empty(true);
+        ui.set_page("list".into());
+        ui.set_list_row_below(4);
+        ui.set_list_row_above(2);
+        ui.set_list_shown(ui.get_list_shown() + 1);
+        slint::platform::update_timers_and_animations();
+    };
+    let archive = || {
+        let button = shown(
+            ui.window(),
+            AccessibleStringProperty::Label,
+            "Archive message",
+        );
+        press(
+            ui.window(),
+            point_in(&button, 0.5),
+            PointerEventButton::Left,
+        );
+        assert_eq!(done.take(), ["archive it"]);
+    };
+
+    for (pressed, opens) in [(Key::DownArrow, "open 4"), (Key::UpArrow, "open 2")] {
+        // With its button, and from the message itself.
+        for button in [true, false] {
+            open(false);
+            if button {
+                archive();
+            }
+            leave();
+            assert!(!ui.get_list_ring());
+            for acts in [Key::Delete.into(), slint::SharedString::from("a")] {
+                key(ui.window(), acts);
+            }
+            assert!(done.take().is_empty());
+            key(ui.window(), pressed);
+            assert!(ui.get_list_ring());
+            assert_eq!(done.take(), [opens]);
+            key(ui.window(), "a");
+            assert_eq!(done.take(), [opens.replace("open", "archive")]);
+        }
+    }
+    // Shift checks only the row that the cursor comes to.
+    open(false);
+    leave();
+    let checked = Rc::new(RefCell::new(Vec::new()));
+    let log = checked.clone();
+    ui.on_ranged(move |anchor, target, _| log.borrow_mut().push((anchor, target)));
+    holding(ui.window(), Key::Shift, || {
+        key(ui.window(), Key::DownArrow);
+    });
+    assert_eq!(checked.take(), [(4, 4)]);
+
+    // On a phone the list comes back, where the arrow keys open nothing.
+    open(true);
+    leave();
+    key(ui.window(), Key::DownArrow);
+    key(ui.window(), "a");
+    assert_eq!(done.take(), ["archive 4"]);
+
+    // Whoever types goes on typing.
+    for compact in [false, true] {
+        open(compact);
+        ui.invoke_write_above();
+        key(ui.window(), "x");
+        leave();
+        key(ui.window(), "y");
+        assert!(ui.get_written_above().ends_with("xy"));
+        assert!(done.take().is_empty());
+    }
+    open(false);
+    chord(ui.window(), Key::Control, "k");
+    key(ui.window(), "x");
+    leave();
+    key(ui.window(), "y");
+    assert_eq!(ui.get_query(), "xy");
+    // On a phone, somebody who goes back to the list gets it all the same.
+    open(true);
+    ui.set_page("list".into());
+    slint::platform::update_timers_and_animations();
+    key(ui.window(), Key::DownArrow);
+    key(ui.window(), "a");
+    assert_eq!(done.take(), ["archive 4"]);
+}
+
+/// A message that is about to go is no unread one to go on to.
+#[test]
+fn the_next_unread_message_is_one_that_stays() {
+    let mut rows = (1..=6).map(message).collect::<Vec<_>>();
+    for unread in [3, 5] {
+        rows[unread - 1].email.unread = true;
+    }
+    let rows = ModelRc::new(VecModel::from(rows));
+    let to = |leaving: &[i32]| {
+        let after = "after:nextUnread".into();
+        mail_navigation::target_among(rows.clone(), 2, after, 1, |id| leaving.contains(&id)).id
+    };
+    assert_eq!(to(&[]), 3);
+    assert_eq!(to(&[3]), 5);
+    assert_eq!(to(&[3, 5]), 3);
 }
 
 /// Mail that a shared mailbox's folder keeps stays under the cursor, and the
@@ -1503,6 +1745,53 @@ fn changed_keys_act_in_place_of_the_defaults() {
     assert_eq!(searched.borrow().as_str(), "e");
     chord(ui.window(), Key::Alt, "e");
     assert!(take().is_empty());
+}
+
+#[test]
+fn a_key_given_to_open_in_browser_is_for_the_open_message() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    ui.set_emails(ModelRc::new(VecModel::from(vec![message(1).email])));
+    ui.set_entries(ModelRc::new(VecModel::from(vec![message(1)])));
+    let browsed = Rc::new(Cell::new(0));
+    let count = browsed.clone();
+    ui.on_open_message_in_browser(move || count.set(count.get() + 1));
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+    let press = || {
+        chord(ui.window(), Key::Alt, "b");
+        browsed.take()
+    };
+
+    // It comes without a key.
+    let shortcuts = ui.global::<Shortcuts>();
+    assert_eq!(shortcuts.get_open_in_browser().row_count(), 0);
+    assert_eq!(press(), 0);
+
+    shortcuts.set_open_in_browser(ModelRc::new(VecModel::from(vec![Shortcut {
+        keys: slint::Keys::from_parts(["Alt", "b"]).unwrap(),
+        character: false,
+    }])));
+    for place in ["the list", "the message"] {
+        assert_eq!(press(), 1, "from {place}");
+        // A draft has no such command, and neither does a phone.
+        ui.set_draft(true);
+        assert_eq!(press(), 0, "a draft, from {place}");
+        ui.set_draft(false);
+        ui.set_browser_supported(false);
+        assert_eq!(press(), 0, "on a phone, from {place}");
+        ui.set_browser_supported(true);
+        key(ui.window(), Key::Return);
+    }
+    ui.invoke_focus_list();
+    ui.set_reader_empty(true);
+    assert_eq!(press(), 0, "with no message open");
 }
 
 #[test]
@@ -1951,7 +2240,7 @@ fn shown(window: &slint::Window, property: AccessibleStringProperty, value: &str
 /// A point in `item`, `across` of the way along it, in the window.
 fn point_in(item: &ItemRc, across: f32) -> slint::LogicalPosition {
     let geometry = item.geometry();
-    let origin = item.map_to_window(geometry.origin);
+    let origin = item.map_to_native_window(geometry.origin);
     slint::LogicalPosition::new(
         origin.x + geometry.width() * across,
         origin.y + geometry.height() / 2.0,
@@ -1995,6 +2284,62 @@ fn holding(window: &slint::Window, modifier: slint::platform::Key, action: impl 
     window.dispatch_event(WindowEvent::KeyReleased {
         text: modifier.into(),
     });
+}
+
+/// A row's menu finds the mail of whom it names first, by their address. A
+/// row that names those the mail went to has no sender to look for.
+#[test]
+fn a_rows_menu_finds_the_mail_of_its_sender() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 600));
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let list = found.clone();
+    ui.global::<SenderSearch>()
+        .on_find(move |address| list.borrow_mut().push(address.to_string()));
+    ui.show().unwrap();
+    // The entry of the open menu, by its title.
+    let entry = |title: &str| {
+        let popups = WindowInner::from_pub(ui.window());
+        let popups = popups.active_popups();
+        popups.iter().find_map(|popup| {
+            ItemRc::new_root(popup.component.clone()).visit_descendants(|item| {
+                let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                if item.is_visible() && label.as_deref() == Some(title) {
+                    std::ops::ControlFlow::Break(item.clone())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            })
+        })
+    };
+    let open = |to_others: bool, address: &str, role: MailboxRole| {
+        WindowInner::from_pub(ui.window()).close_all_popups();
+        let mut row = message(1);
+        row.email.sender = "Ana, Ben".into();
+        row.email.address = address.into();
+        row.email.to_others = to_others;
+        ui.set_role(role);
+        ui.set_emails(ModelRc::new(VecModel::from(vec![row.email.clone()])));
+        ui.set_entries(ModelRc::new(VecModel::from(vec![row])));
+        render(&window, 500, 600, "sender-menu");
+        let at = row_text(ui.window(), 1);
+        press(ui.window(), at, PointerEventButton::Right);
+        render(&window, 500, 600, "sender-menu");
+        assert!(entry("Mark as unread").is_some(), "the menu is open");
+        entry("Find mail from this sender")
+    };
+    let (ana, none) = ("ana@example.com", MailboxRole::None);
+
+    let find = open(false, ana, none).expect("mail from others has it");
+    press(ui.window(), point_in(&find, 0.5), PointerEventButton::Left);
+    assert_eq!(found.take(), [ana]);
+    assert!(open(true, ana, none).is_none(), "mail sent to others");
+    assert!(open(false, "", none).is_none(), "no address");
+    assert!(open(false, ana, MailboxRole::Drafts).is_none(), "a draft");
+    assert!(open(false, ana, MailboxRole::Sent).is_some());
 }
 
 #[test]

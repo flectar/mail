@@ -92,6 +92,9 @@ enum Shown {
     NotDelivered { message_id: i64 },
     /// Unsent messages moved to Drafts, as their mailbox is no longer shared.
     Moved(MovedDrafts),
+    /// The events whose server's version won, by their ids, and whether what
+    /// was changed here stays in copies.
+    Overruled(Vec<i64>, Overruling),
     /// An action on a lot of mail still runs.
     Working,
     /// Messages are being saved as files.
@@ -110,6 +113,28 @@ enum Shown {
     Note,
 }
 
+/// How a calendar server overruled a change made here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Overruling {
+    /// Its version won, and the change stays in a copy.
+    Kept,
+    /// The event was deleted here, or a date of it, and is back.
+    Restored,
+    /// It deleted the event, and the change stays in a copy.
+    Deleted,
+}
+
+/// An event whose server's version won over a change made here.
+#[derive(Clone)]
+pub(super) struct Overruled {
+    pub(super) event_id: i64,
+    pub(super) title: String,
+    pub(super) outcome: Overruling,
+}
+
+/// From this many events of a kind on, one notice tells of all.
+const MANY_OVERRULED: usize = 3;
+
 struct Undo {
     app: slint::Weak<AppWindow>,
     state: Rc<RefCell<InboxState>>,
@@ -124,6 +149,9 @@ struct Undo {
     uncertain: Cell<bool>,
     /// The same for messages whose recipients the server refused in part.
     refused: Cell<bool>,
+    /// The events whose server's version won. The notice of them comes back
+    /// after others until the user closes it.
+    overruled: RefCell<Vec<Overruled>>,
     /// The moved drafts the user hasn't closed the notice of. It comes back
     /// after others too, as nothing else tells of them.
     moved: RefCell<Vec<MovedDrafts>>,
@@ -174,6 +202,7 @@ pub(super) fn install(
             asking: RefCell::default(),
             uncertain: Cell::new(false),
             refused: Cell::new(false),
+            overruled: RefCell::default(),
             moved: RefCell::default(),
             stayed: RefCell::default(),
             consenting: Cell::new(None),
@@ -475,6 +504,73 @@ pub(super) fn drafts_moved(app: &AppWindow, moved: Vec<MovedDrafts>) {
             undo.ask_again(app);
         }
     });
+}
+
+/// The server's version of events won over changes made here: tell of them,
+/// by their titles or, when there are many, by their number, until the user
+/// closes the notice (#2046).
+pub(super) fn overruled(app: &AppWindow, events: Vec<Overruled>) {
+    with_undo(|undo| {
+        {
+            let mut overruled = undo.overruled.borrow_mut();
+            for event in events {
+                let known = overruled.iter_mut().find(|other| {
+                    other.event_id == event.event_id && other.outcome == event.outcome
+                });
+                match known {
+                    Some(known) => *known = event,
+                    None => overruled.push(event),
+                }
+            }
+        }
+        let shown = undo.shown.borrow().clone();
+        match shown {
+            None => undo.ask_again(app),
+            // The number it gives may be higher now.
+            Some(Shown::Overruled(..)) => undo.show_overruled(app),
+            Some(_) => {}
+        }
+    });
+}
+
+fn overruled_many_message(count: usize, outcome: Overruling) -> UiMessage {
+    match outcome {
+        Overruling::Kept => UiMessage::detail(
+            "The calendar server kept its version of {} events. Your changes are in copies on this device.",
+            count,
+        ),
+        Overruling::Restored => UiMessage::detail(
+            "The calendar server kept its version of {} events, so what you deleted is back.",
+            count,
+        ),
+        Overruling::Deleted => UiMessage::detail(
+            "{} events were removed from their calendars on the server. Your changes are in copies on this device.",
+            count,
+        ),
+    }
+}
+
+fn overruled_message(app: &AppWindow, title: &str, outcome: Overruling) -> UiMessage {
+    let shown = shown_words(title, 80);
+    let shown = if shown.trim().is_empty() {
+        app.global::<I18n>().invoke_untitled_event().to_string()
+    } else {
+        shown
+    };
+    match outcome {
+        Overruling::Kept => UiMessage::detail(
+            "The calendar server kept its version of “{}”. Your change is in a copy on this device.",
+            shown,
+        ),
+        Overruling::Restored => UiMessage::detail(
+            "The calendar server kept its version of “{}”, so what you deleted is back.",
+            shown,
+        ),
+        Overruling::Deleted => UiMessage::detail(
+            "“{}” was removed from its calendar on the server. Your change is in a copy on this device.",
+            shown,
+        ),
+    }
 }
 
 fn moved_message(moved: &MovedDrafts) -> UiMessage {
@@ -976,6 +1072,12 @@ impl Undo {
             Some(Shown::Uncertain { action_id, .. }) => self.told_of_uncertain(action_id),
             Some(Shown::NotDelivered { message_id }) => self.told_of_refused(message_id),
             Some(Shown::Moved(moved)) => self.told_of(moved),
+            Some(Shown::Overruled(events, outcome)) => {
+                self.overruled
+                    .borrow_mut()
+                    .retain(|other| other.outcome != outcome || !events.contains(&other.event_id));
+                self.hide_notice();
+            }
             Some(Shown::Saving) => self.close_saves(),
             _ => self.hide_notice(),
         }
@@ -1083,6 +1185,34 @@ impl Undo {
             draft_id: send.draft_id,
         };
         self.show(app, shown, message, "open-draft", None);
+    }
+
+    /// The event told of first, with the others of its kind when they are
+    /// many.
+    fn show_overruled(self: &Rc<Self>, app: &AppWindow) {
+        let (message, shown) = {
+            let overruled = self.overruled.borrow();
+            let Some(first) = overruled.first() else {
+                return;
+            };
+            let alike: Vec<_> = overruled
+                .iter()
+                .filter(|other| other.outcome == first.outcome)
+                .map(|other| other.event_id)
+                .collect();
+            if alike.len() < MANY_OVERRULED {
+                (
+                    overruled_message(app, &first.title, first.outcome),
+                    Shown::Overruled(vec![first.event_id], first.outcome),
+                )
+            } else {
+                (
+                    overruled_many_message(alike.len(), first.outcome),
+                    Shown::Overruled(alike, first.outcome),
+                )
+            }
+        };
+        self.show(app, shown, message, "", None);
     }
 
     /// The user has read that this send may have gone out.

@@ -52,11 +52,14 @@ people](#calendars-of-other-people)).
 - The first sync lists the calendars, then the events with
   CalendarEvent/query and /get in pages of at most 500, and keeps those of the
   calendars the user subscribes to. Later syncs ask for the changes of both in
-  one request. Calendars are few, so any doubt about their changes lists them
-  again. A server that can't tell its events' changes any more
-  (`cannotCalculateChanges`) lists its events again, and so does a calendar
-  the user subscribes to again, as no change tells of the events that were
-  left out.
+  one request. When the server answers a get with `requestTooLarge`, the sync
+  asks for half as many again, down to one, and keeps to the size that worked
+  until it ends. An event it doesn't send alone either fails the sync, and
+  Settings says so. JMAP contacts sync with the same pages. Calendars are few,
+  so any doubt about their changes lists them again. A server that can't tell
+  its events' changes any more (`cannotCalculateChanges`) lists its events
+  again, and so does a calendar the user subscribes to again, as no change
+  tells of the events that were left out.
 - Whether a calendar shows (`isVisible`) and its color start as the server
   says, follow when they change there, and otherwise stay as the user chose
   here. So does the calendar new events go to, when the account has none or
@@ -86,7 +89,35 @@ people](#calendars-of-other-people)).
   its events or their own (`mayWriteAll`, `mayWriteOwn`). In an event the user
   doesn't organize (`isOrigin` false), they may change only what is theirs
   alone, such as their reminders and their answer. An edit that changes more
-  becomes a conflict copy.
+  becomes a conflict copy, and changed dates of a series give way as in a
+  calendar that turned read-only, below.
+- A calendar may turn read-only while a change made here waits. An event takes
+  a change only when `myRights` allow it in each calendar it is in, so an edit
+  they don't allow becomes a conflict copy too, and a deleted event comes back.
+  Neither is sent, as the server would refuse it every time. The changed dates of
+  a series follow the same rule. They stay in one copy of the series, deleted
+  dates come back, and the changes stop waiting. Dates the server had refused
+  for good before give way at the next sync, as no later change could make up
+  for them there. A new event goes to the account's default calendar when that
+  takes events, and waits otherwise. The sync that finds it out says so on the
+  calendar row in Settings.
+- A notice in the window names each event whose server's version won over a
+  change or deletion made here, and says whether the change stays in a copy.
+  From three events on it gives their number. It stays until the user closes
+  it.
+- A series may no longer have a date changed here, as when its organizer moved
+  it meanwhile. No server takes such a change, whether it waited or had failed
+  before, so the date stays in a conflict copy of its own, an event made from
+  the series as it reads now with the change on top. It is made after a pull,
+  over CalDAV too. A deleted date that is gone ends without a word. When a
+  series of whole days got a time, or the other way round, the change stays
+  failed with its message in Settings, as the series doesn't say any more how
+  long the date was or on which day.
+- When the server deleted a whole series, or moved it to a calendar that
+  doesn't show here, its dates changed here stay the same way, each in a copy
+  of its own made as the pull takes the series away, over CalDAV and from
+  Outlook too. A notice of its own names the series. Nothing stays of a series
+  that was deleted here.
 - An event deleted here that the server changed since stays, as the server has
   it, and one also in calendars that don't sync here only leaves those that
   do. An edit of an event the server deleted meanwhile goes up as a new one.
@@ -94,10 +125,13 @@ people](#calendars-of-other-people)).
 ## Scheduling
 
 - The user's scheduling addresses are the `mailto:` addresses of their
-  participant identities (ParticipantIdentity/get, `calendarAddress`),
-  refreshed when unknown or a day old. A server with none schedules for no
-  one, and the app mails invitations and answers itself, as for a CalDAV
-  server that doesn't schedule.
+  participant identities (ParticipantIdentity/get, `calendarAddress`), asked
+  for in the request each sync makes for changes and stored when they changed.
+  A server that starts or stops scheduling counts from the next sync on. One
+  with none schedules for no one, and the app mails invitations and answers
+  itself, as for a CalDAV server that doesn't schedule. A server is
+  also asked on its own when that is unknown or a day old, a shared account's
+  for whose account it is.
 - Whether the server tells the guests of a change is decided when the change
   is made and kept with it (`calendar_events.server_schedules`, and the
   queued answers and occurrence changes), so an address learned meanwhile
@@ -261,12 +295,31 @@ shared mailboxes too, with these differences.
 ## Switching from CalDAV
 
 An account that already syncs its calendars over CalDAV from the same site,
-signed in as the same user (a user name that is the account's login name or
-address, without regard to case), keeps doing so, as every event would show
-twice. Its JMAP connection gives way, and `jmap_calendar_offers` keeps the
-offer for **Switch to JMAP** on that CalDAV row in Settings. A CalDAV server
-signed in as someone else, such as a team's account, is other calendars, and
-syncs beside the JMAP ones.
+signed in as the same user, keeps doing so, as every event would show twice.
+The CalDAV connection is the same user when its user name is the account's
+login name or address, or when its principal schedules for one of those
+(`calendar-user-address-set`, RFC 6638 section 2.4.1, which the connection's
+syncs keep in `schedule_addresses`), without regard to case, and it has the
+same events. It has them when every event of the JMAP calendars is in its
+calendars that show, by UID, and five of them at least have no guests, as
+everybody invited to a meeting has it. A calendar with fewer never counts as
+the same, and both sync then, as a server may schedule for the user's address
+in other calendars too. While a change made here waits to go up to the JMAP
+server, both sync as well. Only the connection the calendars gave way to
+(`jmap_calendar_offers.gave_way_to`) stands for them afterwards, as no other
+was compared, until it signs in elsewhere. The address lets Nextcloud's own CalDAV, signed in with
+a user name such as `jdoe`, stand for a JMAP server that knows the user as
+`jane.doe@example.com`. A server that doesn't schedule says no addresses, and
+only the user name counts. Until both have synced, the JMAP calendars sync too,
+and they give way at the next pass of mail, for as long as the CalDAV
+connection stays. Its syncs ask again at most once a day, so a changed address
+takes up to a day to count, and a connection edited to sign in to another
+server, as another user or to another principal forgets the addresses until its
+next sync asks. The JMAP connection gives way, and `jmap_calendar_offers` keeps
+the offer for **Switch to JMAP** on that CalDAV row in Settings. A CalDAV
+server signed in as someone else, such as a team's account, is other calendars,
+and syncs beside the JMAP ones. So is one whose principal schedules for an
+address in another domain, even with the same user name.
 
 **Switch to JMAP** runs a last CalDAV sync, then makes these changes in one
 transaction.
@@ -315,6 +368,10 @@ owners' names, and a change goes to the account that has the calendar.
 - Name and color are the user's own, so they can change them in calendars
   others share with them too. In a team's calendar on Stalwart they are the
   same for all members. The colors offered are the 24 in `calendar_colors.rs`.
+  The draft has no right for either, so both are always offered, and the
+  window says why when the server refuses the change: in the server's words, or
+  that it doesn't allow it when it only answers `forbidden` or
+  `accountReadOnly`.
 - **Make default** sets `onSuccessSetIsDefault`. It shows where the server
   lists a default, for a calendar the user may write to that syncs here. In a
   shared mailbox it shows only where the user may create calendars too, as a

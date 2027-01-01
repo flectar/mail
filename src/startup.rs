@@ -102,6 +102,8 @@ pub(crate) struct WarmStartMessage {
     pub(crate) archive_list: mail::ArchiveList,
     #[serde(default)]
     pub(crate) in_scheduled: bool,
+    #[serde(default)]
+    pub(crate) unwanted: bool,
     // Verification codes come from message bodies, which stay out of this
     // file as recipients do, and file chips act on attachment ids that a
     // stored body can replace; the list shows them once the mail store
@@ -142,6 +144,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             archivable: message.archivable,
             archive_list: message.archive_list,
             in_scheduled: message.in_scheduled,
+            unwanted: message.unwanted,
         }
     }
 }
@@ -202,6 +205,8 @@ impl From<WarmStartMessage> for mail::MailMessage {
             in_scheduled: message.in_scheduled,
             in_shared_mailbox: false,
             sender_blocked: false,
+            in_spam: false,
+            unwanted: message.unwanted,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,
@@ -768,6 +773,8 @@ pub(crate) struct PendingCoreUpdates {
     /// The device's network came back, or changed for the better.
     pub(crate) network_back: bool,
     pub(crate) calendar_changed: bool,
+    /// The events whose server's version won over a change here (#2046).
+    pub(crate) overruled: Vec<crate::undo::Overruled>,
     pub(crate) contacts_changed: bool,
     pub(crate) device_sync: DeviceSyncUpdates,
     /// The stores SQLite called damaged, with its words for each.
@@ -930,6 +937,87 @@ pub(crate) async fn load_startup_calendar_snapshot(
 /// caches and the allocator's free pages go back to the operating system.
 const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The break between two goes at giving space back to the disk.
+const SPACE_BREAK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long nobody may have used a window before a store is made anew. Its
+/// last part keeps everything that writes waiting for some seconds. A write
+/// also stops it, so it comes well after the first cleaning of Trash and Junk,
+/// for whoever starts the app and leaves it alone.
+const REST: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+const _: () = assert!(REST.as_secs() > flectar_mail_core::FIRST_CLEANUP_AFTER.as_secs());
+
+/// Giving space back to the disk, which goes on while the core is quiet.
+struct GivingSpace {
+    task: tokio::task::JoinHandle<()>,
+    quiet: tokio::sync::watch::Sender<bool>,
+}
+
+impl GivingSpace {
+    fn is_under_way(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    /// Have it end with the go that is under way.
+    fn stop(&self) {
+        self.quiet.send_replace(false);
+    }
+}
+
+/// How long to wait for the next go at giving space back after one that left
+/// this much to do, while no window was used for `unused`. `None` ends it.
+fn next_go(
+    left: flectar_mail_core::db::SpaceLeft,
+    unused: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    use flectar_mail_core::db::SpaceLeft;
+    match left {
+        SpaceLeft::Nothing => None,
+        SpaceLeft::More => Some(SPACE_BREAK),
+        // Where nothing tells when the app was used, it never counts as at
+        // rest.
+        SpaceLeft::ForARest => Some(REST.saturating_sub(unused?).max(SPACE_BREAK)),
+    }
+}
+
+/// Give the space that deleted mail left in the stores back to the disk, a
+/// little at a time while the core is `quiet`. The core may close between two
+/// goes.
+async fn give_space_back(
+    stores: &std::sync::Weak<flectar_mail_core::Core>,
+    mut quiet: tokio::sync::watch::Receiver<bool>,
+) {
+    use flectar_mail_core::db::SpaceLeft;
+    let mut gave = false;
+    loop {
+        if !*quiet.borrow() {
+            break;
+        }
+        let Some(core) = stores.upgrade() else {
+            break;
+        };
+        let rested = crate::memory::unused_for().is_some_and(|unused| unused >= REST);
+        let left = match core.give_space_back(rested).await {
+            Ok(left) => left,
+            Err(error) => {
+                tracing::debug!(%error, "could not give a store's free space back");
+                break;
+            }
+        };
+        drop(core);
+        gave |= left == SpaceLeft::More;
+        let Some(wait) = next_go(left, crate::memory::unused_for()) else {
+            break;
+        };
+        // An event of the core ends the wait, so that the next quiet moment
+        // finds this over and begins again.
+        let _ = tokio::time::timeout(wait, quiet.wait_for(|quiet| !quiet)).await;
+    }
+    if gave {
+        crate::memory::release_free_heap();
+    }
+}
+
 /// How the memory that work of the core freed goes back to the system.
 #[derive(Debug, PartialEq, Eq)]
 enum Release {
@@ -1084,6 +1172,7 @@ pub(crate) fn spawn_core_event_listener(
         // The launch filled them too.
         let mut release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
         let mut checks = Checks::default();
+        let mut giving_space: Option<GivingSpace> = None;
         loop {
             let event = tokio::select! {
                 event = events.recv() => event,
@@ -1093,15 +1182,31 @@ pub(crate) fn spawn_core_event_listener(
                     // On its own task: the release waits behind any job
                     // still queued on a database thread.
                     let stores = stores.clone();
-                    tokio::spawn(async move {
+                    let gives_space = !giving_space.as_ref().is_some_and(GivingSpace::is_under_way);
+                    let (quiet, still_quiet) = tokio::sync::watch::channel(true);
+                    let task = tokio::spawn(async move {
                         if let Some(core) = stores.upgrade() {
                             let _ = core.release_cache_memory().await;
                         }
                         crate::memory::release_free_heap();
+                        if gives_space {
+                            give_space_back(&stores, still_quiet).await;
+                        }
                     });
+                    if gives_space {
+                        giving_space = Some(GivingSpace { task, quiet });
+                    }
                     continue;
                 }
             };
+            if let Some(giving) = &giving_space
+                && giving.is_under_way()
+            {
+                giving.stop();
+                // A check that brings nothing sets no time for the next
+                // release, and there can be more to give.
+                release_at.get_or_insert_with(|| tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+            }
             let release = match &event {
                 Ok(event) => checks.release(event, release_at.is_some(), crate::memory::take_used),
                 // Those missed can have told of the end of a sync.
@@ -1197,6 +1302,35 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .calendar_changed = true;
+                    true
+                }
+                Ok(CoreEvent::CalendarConflict {
+                    event_id,
+                    summary,
+                    kept,
+                }) => {
+                    use crate::undo::Overruling::{Kept, Restored};
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.overruled.push(crate::undo::Overruled {
+                        event_id,
+                        title: summary.unwrap_or_default(),
+                        outcome: if kept { Kept } else { Restored },
+                    });
+                    pending.calendar_changed = true;
+                    true
+                }
+                Ok(CoreEvent::ChangedSeriesDeleted { event_id, summary }) => {
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.overruled.push(crate::undo::Overruled {
+                        event_id,
+                        title: summary.unwrap_or_default(),
+                        outcome: crate::undo::Overruling::Deleted,
+                    });
+                    pending.calendar_changed = true;
                     true
                 }
                 Ok(CoreEvent::ContactsUpdated { .. }) => {
@@ -1419,6 +1553,7 @@ pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings, change: S
         app.global::<crate::MotionSettings>()
             .set_preference(settings.reduce_motion.as_str().into());
         crate::text_size::apply(app, settings.interface_text_size);
+        crate::compose_zoom::apply(app, settings.compose_zoom);
     }
     let formats_changed = app.get_time_format().as_str() != settings.time_format.as_str()
         || app.get_first_weekday().as_str() != settings.first_weekday.as_str();
@@ -1519,6 +1654,8 @@ pub(crate) fn apply_settings(
     crate::composer::offer_archive(app, settings.send_and_archive);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
+    app.global::<crate::AfterRemoval>()
+        .set_choice(settings.after_removal.as_str().into());
     app.global::<crate::ReadReceipts>()
         .set_policy(settings.read_receipts.as_str().into());
     crate::settings_controller::apply_link_tracking(app, settings.remove_link_tracking);
@@ -1604,6 +1741,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
         app,
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),
     );
+    crate::screen_sharing::apply(app, settings.hide_from_screen_sharing);
     crate::app_icon::apply(app, settings.app_icon);
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
@@ -1657,7 +1795,22 @@ fn apply_theme(app: &AppWindow, settings: &Settings, change: SettingsChange) {
 
 #[cfg(test)]
 mod check_tests {
-    use super::{Checks, CoreEvent, Release};
+    use super::{Checks, CoreEvent, REST, Release, SPACE_BREAK, next_go};
+    use flectar_mail_core::db::SpaceLeft;
+    use std::time::Duration;
+
+    #[test]
+    fn a_store_is_made_anew_only_after_a_rest() {
+        let used = Some(Duration::ZERO);
+        assert_eq!(next_go(SpaceLeft::Nothing, used), None);
+        assert_eq!(next_go(SpaceLeft::More, used), Some(SPACE_BREAK));
+        assert_eq!(next_go(SpaceLeft::ForARest, used), Some(REST));
+        let unused = Some(REST - Duration::from_secs(30));
+        let rest = Some(Duration::from_secs(30));
+        assert_eq!(next_go(SpaceLeft::ForARest, unused), rest);
+        assert_eq!(next_go(SpaceLeft::ForARest, Some(REST)), Some(SPACE_BREAK));
+        assert_eq!(next_go(SpaceLeft::ForARest, None), None, "on a phone");
+    }
 
     fn state(state: &str) -> CoreEvent {
         CoreEvent::AccountState {
@@ -1899,6 +2052,54 @@ mod warm_start_tests {
         harness.apply(&restored, SettingsChange::Restored);
         assert!(!ui.get_include_spam_trash());
         assert_eq!(total(), "");
+    }
+
+    #[test]
+    fn the_categories_section_follows_its_switch_and_synced_settings() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        crate::sidebar_views::install(app, &harness.state, harness.runtime.handle());
+        apply_warm_start_snapshot(
+            app,
+            &harness.state,
+            harness.runtime.handle(),
+            single_account_snapshot(),
+        );
+        let ui = app.global::<crate::SidebarViewsUi>();
+        let shows = |kind| {
+            harness
+                .state
+                .borrow()
+                .sidebar_rows
+                .iter()
+                .any(|row| row.kind == kind)
+        };
+        let section = crate::SidebarRowKind::CategoriesSection;
+        assert!(ui.get_show_categories());
+        assert!(shows(section));
+
+        ui.set_show_categories(false);
+        ui.invoke_choose_categories(false);
+        assert!(!ui.get_show_categories());
+        assert!(!shows(section));
+        assert!(shows(crate::SidebarRowKind::Folder));
+
+        // A mailbox's own choice leaves the section away.
+        ui.invoke_choose(
+            crate::MailboxRole::Spam,
+            crate::SidebarVisibility::UnderMore,
+        );
+        assert!(!ui.get_show_categories());
+        assert!(!shows(section));
+
+        harness.apply(&Settings::default(), SettingsChange::Synced);
+        assert!(ui.get_show_categories());
+        assert!(shows(section));
+        let mut hidden = Settings::default();
+        hidden.sidebar_views.show_categories(false);
+        harness.apply(&hidden, SettingsChange::Restored);
+        assert!(!ui.get_show_categories());
+        assert!(!shows(section));
     }
 
     /// One account whose cache was written while the unified inbox was
@@ -2338,6 +2539,8 @@ mod warm_start_tests {
             in_scheduled: false,
             in_shared_mailbox: false,
             sender_blocked: false,
+            in_spam: false,
+            unwanted: false,
             text_repair: Default::default(),
             invitation: None,
             receipt: None,
@@ -2580,18 +2783,24 @@ mod warm_start_tests {
     }
 
     #[test]
-    fn startup_applies_the_saved_read_receipts_choice() {
+    fn startup_applies_the_saved_choices_for_receipts_and_after_deleting() {
         let harness = Harness::new();
         let app = &harness.app;
         assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "never");
+        assert_eq!(app.global::<crate::AfterRemoval>().get_choice(), "next");
         let settings = Settings {
             read_receipts: flectar_mail_core::models::ReadReceiptPolicy::Ask,
+            after_removal: flectar_mail_core::models::AfterRemoval::NextUnread,
             ..Settings::default()
         };
 
         harness.apply(&settings, SettingsChange::Startup);
 
         assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "ask");
+        assert_eq!(
+            app.global::<crate::AfterRemoval>().get_choice(),
+            "nextUnread"
+        );
     }
 
     /// A backup restore shows every saved choice, and a data reset every
@@ -2699,6 +2908,7 @@ mod warm_start_tests {
         let here = Settings {
             reduce_motion: ReduceMotion::On,
             interface_text_size: InterfaceTextSize::Large,
+            compose_zoom: 144,
             notifications_enabled: false,
             notification_open_in_window: true,
             single_key_shortcuts: false,
@@ -2723,6 +2933,7 @@ mod warm_start_tests {
         assert!(!app.global::<crate::LinkTracking>().get_remove());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
+        assert_eq!(app.global::<crate::ComposeZoom>().get_factor(), 1.44);
         assert!(!app.get_notifications_enabled());
         assert!(app.get_notification_open_in_window());
         assert!(!app.global::<crate::Shortcuts>().get_single_keys());
@@ -2886,6 +3097,25 @@ mod warm_start_tests {
                 .row_count(),
             0
         );
+    }
+
+    #[test]
+    fn images_from_all_senders_leave_out_spam_and_blocked_senders() {
+        let harness = Harness::new();
+        harness.state.borrow_mut().remote_images_enabled = true;
+        let web = cfg!(feature = "remote-content");
+        let mut mail = message();
+        let allowed =
+            |mail: &MailMessage, once| harness.state.borrow().allow_remote_images(mail, once);
+        assert_eq!(allowed(&mail, false), web);
+        mail.in_spam = true;
+        assert!(!allowed(&mail, false));
+        // Load images is for one message, wherever it is.
+        assert_eq!(allowed(&mail, true), web);
+        mail.in_spam = false;
+        mail.sender_blocked = true;
+        assert!(!allowed(&mail, false));
+        assert_eq!(allowed(&mail, true), web);
     }
 
     /// Remote images turned off by a restore, a reset or another device stop

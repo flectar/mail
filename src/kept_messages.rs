@@ -8,7 +8,7 @@ use crate::email_document::ScannedHtml;
 use crate::message_appearance::EmailAppearance;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
 use crate::renderer::{PaintBackend, PaintExtent};
-use flectar_mail_core::repeated_text::RepeatedEnd;
+use flectar_mail_core::repeated_text::{QuotedEnd, RepeatedEnd};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The space under a kept message's body inside its card.
@@ -64,14 +64,46 @@ impl KeptMessage {
     }
 }
 
+/// A message whose remote images were loaded once. Tabs keep it while another
+/// one shows, but never save it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoadedImages {
+    message: i32,
+    /// Tells it from a later message that was given its id.
+    sent: u64,
+    /// Turning remote images on or off for every message ends the choice.
+    setting: u32,
+}
+
 /// The messages open in the reader's conversation and the renderers of the
 /// ones kept open.
 #[derive(Default)]
 pub(crate) struct KeptMessages {
     pub(crate) open: OpenMessageSet,
+    /// The images a tab's message shows again once its conversation opens.
+    pub(crate) restore_images: Option<LoadedImages>,
+    /// Counts the changes of the setting for every message.
+    images_setting: u32,
     kept: Vec<KeptMessage>,
     runtime: Option<tokio::runtime::Handle>,
     notifier: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl LoadedImages {
+    fn sent(message: &MailMessage) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (message.account_id, message.date_ms, &message.address).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether they are those of `message`, whose sender wasn't blocked and
+    /// which wasn't moved to Spam meanwhile.
+    fn shows(self, message: &MailMessage) -> bool {
+        self.message == message.id
+            && self.sent == Self::sent(message)
+            && !message.sender_blocked
+            && !message.in_spam
+    }
 }
 
 impl KeptMessages {
@@ -91,8 +123,21 @@ impl KeptMessages {
         self.kept.clear();
     }
 
+    /// The active message of the conversation `messages`, if its images were
+    /// loaded once.
+    pub(crate) fn loaded_images(&self, messages: &[MailMessage]) -> Option<LoadedImages> {
+        let active = self.open.active()?;
+        let message = messages.iter().find(|message| message.id == active)?;
+        self.open.images_loaded(active).then(|| LoadedImages {
+            message: active,
+            sent: LoadedImages::sent(message),
+            setting: self.images_setting,
+        })
+    }
+
     /// Remote images were turned on or off for every message.
     pub(crate) fn allow_remote_images(&mut self, enabled: bool) {
+        self.images_setting = self.images_setting.wrapping_add(1);
         for message in &mut self.kept {
             if let Some(runtime) = self.runtime.as_ref() {
                 let _ = message
@@ -209,9 +254,8 @@ pub(super) fn shown_end(
     message: &MailMessage,
     end: &RepeatedEnd,
     look: EmailAppearance,
-) -> Option<Arc<str>> {
+) -> Option<QuotedEnd> {
     if end.look != look.number()
-        || end.messages.is_empty()
         || end.shown != body_number(message.html.as_deref(), message.text.as_deref())
         || crate::translation::shown_html(i64::from(message.id)).is_some()
     {
@@ -240,6 +284,16 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
     }
     if !keep_open {
         kept.open.keep_only_active();
+    }
+    // Any other message opening instead forgets the choice.
+    if let Some(images) = kept.restore_images.take()
+        && images.setting == kept.images_setting
+        && state
+            .conversation_messages
+            .iter()
+            .any(|message| message.id == active && images.shows(message))
+    {
+        kept.open.load_images(active);
     }
     let open = kept.open.clone();
     kept.kept.retain(|message| open.is_kept_open(message.id));

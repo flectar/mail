@@ -95,7 +95,8 @@ def event_defaults:
     | .smtp_username = (.smtp_username // "")
     | .server_keeps_mail_days = (.server_keeps_mail_days // -1)
     | .calendar_connections = ((.calendar_connections // [])
-        | map(.switches_to_jmap = (.switches_to_jmap // false)))
+        | map(.switches_to_jmap = (.switches_to_jmap // false)
+            | .error_detail = (.error_detail // "")))
     | .provider_calendar_connected = (.provider_calendar_connected // false)
     | .provider_calendar_error = (.provider_calendar_error // "")
     | .carddav_connected = (.carddav_connected // false)
@@ -136,7 +137,7 @@ def event_defaults:
     .show_row = true
     | .mailbox.avatar_tone = (.mailbox.avatar_tone // -1)
     | .reveal_row = false
-    | .view = (.view // {role: "none", visibility: "always", offers_if_not_empty: false})
+    | .view = (.view // {role: "none", visibility: "always", offers_if_not_empty: false, offers_never: false})
     | .mailbox.role = (.mailbox.role // "none")
     | .mailbox.is_selectable = (if .mailbox.is_selectable == null then true else .mailbox.is_selectable end)
     | .mailbox.no_adding = (.mailbox.no_adding // false)

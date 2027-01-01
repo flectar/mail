@@ -37,6 +37,7 @@ import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
 import { AccountStatusText } from "../components/account-status.slint";
 import { ReadReceipts } from "../read-receipts.slint";
+import { AfterRemoval } from "../after-removal.slint";
 import { Avatar } from "../components/avatar.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
 import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
@@ -59,6 +60,7 @@ import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { ShortcutEditor } from "shortcut-editor.slint";
 import { LinkTracking } from "../link-tracking.slint";
+import { ScreenSharing } from "../screen-sharing.slint";
 import { QuickReply } from "../quick-reply.slint";
 import { SendAndArchive } from "../send-and-archive.slint";
 import { ExternalEditor } from "../external-editor.slint";
@@ -1065,6 +1067,17 @@ export component SettingsDialog inherits Rectangle {
     private property <int> mark-read-index: root.mark_read == "never" ? 3
         : root.mark_read == "afterFiveSeconds" ? 2
         : root.mark_read == "afterTwoSeconds" ? 1 : 0;
+    // What the reader shows once the open message has left the list.
+    private property <[string]> after-removal-options: [
+        @tr("Open the next message"),
+        @tr("Open the previous message"),
+        @tr("Open the next unread message"),
+        @tr("Go back to the list"),
+    ];
+    private property <[string]> after-removal-values: ["next", "previous", "nextUnread", "list"];
+    private property <int> after-removal-index: AfterRemoval.choice == "list" ? 3
+        : AfterRemoval.choice == "nextUnread" ? 2
+        : AfterRemoval.choice == "previous" ? 1 : 0;
     // What a swipe across a message can do, by the names SwipeSettings keeps.
     private property <[string]> swipe-options: [
         @tr("Archive"),
@@ -1280,6 +1293,8 @@ export component SettingsDialog inherits Rectangle {
     // What a search finds a card of the General page by: the titles of its
     // settings, and words for what they do. A card the platform doesn't
     // show has none.
+    // The last one's leave out its heading, "Privacy", by which people look for
+    // remote images too. The page's own words have it.
     pure function general-card-terms(card: int) -> string {
         return card == 0 ? @tr("Message appearance")
                 + (LookSettings.omarchy-available || LookSettings.system-look != "" ? " " + @tr("Look") : "")
@@ -1300,10 +1315,13 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("message list density compact comfortable rows preview lines")
             : card == 4 ? @tr("Sidebar")
                 + " " + @tr("sidebar mailboxes show hide more if not empty starred snoozed sent scheduled archive spam junk trash drafts")
+                + " " + @tr("Show the Categories section") + " " + @tr("Categories")
                 + " " + @tr("Include Spam and Trash in account unread counts")
                 + " " + @tr("spam trash unread count collapsed account badge exclude")
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
+                + " " + @tr("After deleting or archiving") + " " + @tr("Open the next message")
+                + " " + @tr("Open the previous message") + " " + @tr("Open the next unread message") + " " + @tr("Go back to the list")
                 + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
                 + (root.compact ? " " + @tr("Swipe left") + " " + @tr("Swipe right")
@@ -1339,7 +1357,9 @@ export component SettingsDialog inherits Rectangle {
             : card == 14 ? @tr("Sync and notifications") + " " + @tr("Check for new mail")
                 + (SystemNotifications.availability != "" ? " " + root.notifications-title : "")
             : card == 15 ? (RendererSettings.available ? @tr("Renderer") : "")
-            : (root.download_directory_available ? @tr("Download location") : "");
+            : card == 16 ? (root.download_directory_available ? @tr("Download location") : "")
+            : (ScreenSharing.offered ? @tr("Hide from screen sharing")
+                + " " + @tr("Keeps Flectar Mail out of screenshots, recordings and remote control too. Your system doesn't guarantee this.") : "");
     }
 
     // The tab a card of the General page is on.
@@ -1362,7 +1382,7 @@ export component SettingsDialog inherits Rectangle {
                 || root.general-card-matches(8)
             : tab == 2 ? root.general-card-matches(9) || root.general-card-matches(10) || root.general-card-matches(11)
             : root.general-card-matches(12) || root.general-card-matches(13) || root.general-card-matches(14)
-                || root.general-card-matches(15) || root.general-card-matches(16);
+                || root.general-card-matches(15) || root.general-card-matches(16) || root.general-card-matches(17);
     }
 
     // Whether a search found any card of the General page, rather than the
@@ -1398,7 +1418,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + root.general-card-terms(6) + " " + root.general-card-terms(7) + " " + root.general-card-terms(8)
                 + " " + root.general-card-terms(9) + " " + root.general-card-terms(10) + " " + root.general-card-terms(11)
                 + " " + root.general-card-terms(12) + " " + root.general-card-terms(13) + " " + root.general-card-terms(14)
-                + " " + root.general-card-terms(15) + " " + root.general-card-terms(16)
+                + " " + root.general-card-terms(15) + " " + root.general-card-terms(16) + " " + root.general-card-terms(17)
             : section == "Accounts"
             ? @tr("accounts profiles personal work colors providers gmail outlook imap pop3 jmap caldav carddav mail history server oauth security signatures")
                 + " " + @tr("signature separator line dashes --")
@@ -2512,6 +2532,18 @@ export component SettingsDialog inherits Rectangle {
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSwitchRow {
                                             compact: root.compact;
+                                            title: @tr("Show the Categories section");
+                                            description: @tr("Hiding it changes only the sidebar. Mail stays in its categories.");
+                                            checked <=> SidebarViewsUi.show-categories;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                SidebarViewsUi.choose-categories(checked);
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
                                             title: @tr("Include Spam and Trash in account unread counts");
                                             description: @tr("This changes the total beside a collapsed account. Each folder keeps its own count.");
                                             checked <=> SidebarViewsUi.include-spam-trash;
@@ -2631,6 +2663,17 @@ export component SettingsDialog inherits Rectangle {
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSelectRow {
                                             compact: root.compact;
+                                            title: @tr("After deleting or archiving");
+                                            description: @tr("What shows when the message you're reading leaves the list, also when you move it, snooze it or mark it as spam.");
+                                            choices: root.after-removal-options;
+                                            selected-index: root.after-removal-index;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { AfterRemoval.choose(root.after-removal-values[index]); }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
                                             title: @tr("Show messages as");
                                             description: @tr("How messages show when you open them. Each one can switch to plain text or back in its menu.");
                                             choices: root.message-view-options;
@@ -2728,7 +2771,7 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             title: @tr("Load images from all senders");
                                             description: !root.remote-images-available ? @tr("Unavailable in this minimal build.")
-                                                : @tr("Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
+                                                : @tr("Leaves out mail in Spam and from blocked senders. Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
                                             enabled: root.remote-images-available;
                                             checked: root.remote-images-enabled;
                                             title-color: root.body-text;
@@ -3188,6 +3231,29 @@ export component SettingsDialog inherits Rectangle {
                                                 text: @tr("Quit Flectar Mail");
                                                 clicked => { root.quit_app(); }
                                             }
+                                        }
+                                    }
+                                }
+
+                                if ScreenSharing.offered && root.general-card-shown(17) : CardSurface {
+                                    height: self.preferred-height;
+                                    fill: root.surface;
+                                    edge: root.border-subtle;
+                                    VerticalBox {
+                                        padding-top: 18px;
+                                        padding-right: 20px;
+                                        padding-bottom: 18px;
+                                        padding-left: 20px;
+                                        spacing: 7px;
+                                        Text { text: @tr("Privacy"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Hide from screen sharing");
+                                            description: @tr("Keeps Flectar Mail out of screenshots, recordings and remote control too. Your system doesn't guarantee this.");
+                                            checked <=> ScreenSharing.hidden;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { ScreenSharing.choose(checked); }
                                         }
                                     }
                                 }
@@ -5394,13 +5460,14 @@ export component SettingsDialog inherits Rectangle {
                             // Each action's row opens the editor for its keys. The
                             // order is the one `src/shortcuts.rs` lists them in.
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                for action in ExternalEditor.available
-                                    ? ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive", "external-editor",
+                                for action in ReaderWindows.available
+                                    ? ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "open-in-browser", "undo", "send-and-archive", "external-editor",
                                         "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
                                         "archive", "move-to", "copy-to", "spam", "trash"]
-                                    : ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive",
+                                    : ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive", "external-editor",
                                         "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
                                         "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
+                                    visible: action != "external-editor" || ExternalEditor.available;
                                     action: action;
                                     compact: root.compact;
                                     title-color: root.body-text;

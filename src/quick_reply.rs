@@ -128,6 +128,7 @@ pub(crate) fn attach(reader: &ReaderRef) {
     let host = reader.host();
     ui.on_send_and_archive(move || answer(&host, ReplyStep::SendAndArchive));
     composer::answer_keys(&reader.global(), &reader.app().as_weak());
+    crate::compose_zoom::attach(&reader.global());
     let host = reader.host();
     ui.on_go_on(move |anchor, cursor| {
         if let Some(reader) = host.upgrade() {

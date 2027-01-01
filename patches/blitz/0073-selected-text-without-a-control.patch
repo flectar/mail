@@ -1,0 +1,20 @@
+diff --git a/crates/blitz-dom/src/document.rs b/crates/blitz-dom/src/document.rs
+index 9c2c1eb8..99e3b71c 100644
+--- a/crates/blitz-dom/src/document.rs
++++ b/crates/blitz-dom/src/document.rs
+@@ -2935,7 +2935,14 @@ impl BaseDocument {
+ 
+     /// Get the selected text content, supporting selection across multiple inline roots.
+     pub fn get_selected_text(&self) -> Option<String> {
+-        let ranges = self.get_text_selection_ranges();
++        self.get_selected_text_without(None)
++    }
++
++    /// The same without the text of this inline formatting context, such as
++    /// the name of a control among the text.
++    pub fn get_selected_text_without(&self, left_out: Option<NodeId>) -> Option<String> {
++        let mut ranges = self.get_text_selection_ranges();
++        ranges.retain(|(node_id, ..)| Some(*node_id) != left_out);
+         if ranges.is_empty() {
+             return None;
+         }

@@ -434,9 +434,11 @@ export global TabStripMetrics {
     out property <length> new-tab-corner-inset: 2px;
     out property <length> new-tab-gap: 0px;
     // The tabs start after the profile switcher. A look whose sidebar reaches
-    // the window's top has them start beside it, and says where it ends.
+    // the window's top has them start beside it, and says where it ends and
+    // how wide it is once it has opened.
     out property <bool> beside-sidebar: false;
     out property <length> sidebar-end: 0px;
+    out property <length> sidebar-full-width: 0px;
     // The profile switcher before the tabs is a dense row's control.
     out property <length> profile-height: LayoutMetrics.small-control-height;
     // Where it starts while the window's buttons aren't before it.

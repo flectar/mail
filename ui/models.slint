@@ -174,7 +174,7 @@ export struct MailLabelRow {
 // When the sidebar shows a built-in mailbox (#665): always, only while it
 // holds mail, or below the More row of its part of the sidebar. The open
 // mailbox keeps its row whatever the choice.
-export enum SidebarVisibility { always, if-not-empty, under-more }
+export enum SidebarVisibility { always, if-not-empty, under-more, never }
 
 // The choice for one built-in mailbox, which its rows and Settings offer.
 export struct SidebarViewChoice {
@@ -182,8 +182,10 @@ export struct SidebarViewChoice {
     // choice, such as the Inbox and folders.
     role: MailboxRole,
     visibility: SidebarVisibility,
-    // Sent and Archive always hold mail, so they offer no "If not empty".
+    // Sent always holds mail, so it offers no "If not empty".
     offers_if_not_empty: bool,
+    // Starred alone offers "Never", as its mail is in its folders too.
+    offers_never: bool,
 }
 
 // One visible navigation entry per list row; stable keys also identify sections.
@@ -213,6 +215,9 @@ export struct SidebarRow {
     open: bool,
     show_row: bool,
     reveal_row: bool,
+    // A row of the Categories section that shows without its heading, thus in
+    // line with the mailboxes.
+    stands_alone: bool,
 }
 
 // The row of the mail sidebar the keyboard goes to (#1902).
@@ -458,8 +463,11 @@ export struct CalendarConnectionRow {
     calendar_name: string,
     calendar_count: int,
     enabled: bool,
-    // "needs_reauth", "offline" or an error message; empty while it syncs.
+    // "needs_reauth", "offline", "too_large" or an error message;
+    // empty while it syncs.
     error: string,
+    // The error message under "too_large", for the diagnostic.
+    error_detail: string,
     // A CalDAV server syncing the calendars the account's JMAP server offers,
     // which Settings offers to switch from.
     switches_to_jmap: bool,
@@ -958,11 +966,13 @@ export struct ContactSidebarRow {
 // order, and `open` tells whether it shows its content.
 export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool, rtl: bool }
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
-export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
+// `line-left` and `line-right` are where the caret's line begins and ends.
+export struct ReaderCaret { x: float, y: float, height: float, line-left: float, line-right: float, valid: bool }
 export struct ReaderRect { x: float, y: float, width: float, height: float }
-// The button that opens the end of a message that repeats an earlier one, in
-// the body's coordinates. The body draws it, the interface makes it a button.
-export struct ReaderQuote { shown: bool, open: bool, section: int, x: float, y: float, width: float, height: float }
+// The button that opens the quote that a message ends with, in the body's
+// coordinates. The body draws it, the interface makes it a button. The kinds
+// are those of I18n.quoted-text().
+export struct ReaderQuote { shown: bool, open: bool, kind: int, section: int, x: float, y: float, width: float, height: float }
 export global EmailReader {
     in-out property <bool> available: false;
     in-out property <bool> body-pending: false;

@@ -822,6 +822,32 @@ pub(super) fn register_settings_preference_callbacks(
         });
 
     let app_weak = app.as_weak();
+    let state_for_removal = Rc::clone(state);
+    let runtime_for_removal = runtime.clone();
+    app.global::<crate::AfterRemoval>()
+        .on_choose(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(parsed) = flectar_mail_core::models::AfterRemoval::parse(&choice) else {
+                return;
+            };
+            let removal = app.global::<crate::AfterRemoval>();
+            let previous = removal.get_choice();
+            removal.set_choice(choice);
+            let core = state_for_removal.borrow().core.clone();
+            let saved = core.is_some_and(|core| {
+                runtime_for_removal
+                    .block_on(core.set_after_removal(parsed))
+                    .inspect_err(|error| tracing::warn!(%error, "could not save a setting"))
+                    .is_ok()
+            });
+            if !saved {
+                removal.set_choice(previous);
+            }
+        });
+
+    let app_weak = app.as_weak();
     let state_for_invitations = Rc::clone(state);
     let runtime_for_invitations = runtime.clone();
     app.global::<InvitationSettings>().on_choose(move |choice| {

@@ -273,6 +273,7 @@ fn an_open_preview_says_when_its_file_takes_a_while() {
         app: inbox.app.as_weak(),
         preview: Some(ui.get_revision()),
         core: inbox.core.file_core(),
+        _held: inbox.core.file_core().hold_attachment(71),
         file: AttachmentMeta {
             id: 71,
             filename: None,
@@ -303,4 +304,43 @@ fn an_open_preview_says_when_its_file_takes_a_while() {
     assert_eq!(ui.get_status(), "Saving…");
     unsay_saving();
     assert_eq!(ui.get_status(), "Too large to preview.");
+}
+
+/// The message can go while the dialog is open, from here or with a sync. The
+/// file goes with it once the dialog is answered.
+#[test]
+fn a_file_stays_while_its_save_dialog_is_open() {
+    let (inbox, events, dialogs) = open_message();
+    let ui = inbox.app.global::<MailAttachments>();
+    let core = inbox.core.file_core();
+    let folder = flectar_mail_core::config::Paths::for_tests(inbox._dir.path())
+        .attachments_dir(1)
+        .join("71");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("site.zip");
+    std::fs::write(&file, b"PK\x05\x06").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    inbox
+        .runtime
+        .block_on(core.db.write(move |conn| {
+            conn.execute(
+                "UPDATE attachments SET file_path = ?1 WHERE id = 71",
+                [path],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    ui.invoke_command("download".into(), "71".into());
+    until(&inbox, &events, || dialogs.count() == 1);
+    inbox
+        .runtime
+        .block_on(core.db.write(|conn| {
+            conn.execute("DELETE FROM attachments WHERE id = 71", [])?;
+            Ok(())
+        }))
+        .unwrap();
+    wait(&inbox, &events);
+    assert!(file.exists());
+    dialogs.answer(Ok(true));
+    until(&inbox, &events, || !folder.exists());
 }

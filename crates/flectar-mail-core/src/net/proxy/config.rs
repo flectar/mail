@@ -2,13 +2,14 @@
 //!
 //! Connections ask here as they open, so a change applies to the next
 //! connection without rebuilding clients. Settings and accounts write here
-//! when they load or change; see `Core::apply_proxy_settings`.
+//! when they load or change; see `Core::use_proxy`.
 
 use super::system::{self, SystemProxies};
 use super::{Bypass, Credentials, ManualProxy, ProxyServer, Route};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use tokio::sync::Notify;
 
 /// Whose connection this is: one account's, or the app's own, such as
 /// remote images or the update check.
@@ -53,6 +54,21 @@ impl Manual {
         }
     }
 
+    /// This proxy with the password `other` has, where it is the same proxy
+    /// with the same user name.
+    fn with_password_of(mut self, other: &Self) -> Self {
+        let sign_in = |server: &ProxyServer| {
+            let user = server.credentials.as_ref().map(|known| known.user.clone());
+            (server.kind, server.host.clone(), server.port, user)
+        };
+        if sign_in(&self.server) == sign_in(&other.server) {
+            self.server
+                .credentials
+                .clone_from(&other.server.credentials);
+        }
+        self
+    }
+
     fn route(&self, host: &str) -> Route {
         if self.bypass.skips(host) {
             Route::Direct
@@ -73,6 +89,9 @@ pub enum AccountOverride {
 struct Config {
     app: AppProxy,
     accounts: HashMap<i64, AccountOverride>,
+    /// The proxies whose password the keyring couldn't give, the app's under
+    /// `None`, and whom to tell when a connection takes one.
+    unread: HashMap<Option<i64>, Arc<Notify>>,
 }
 
 fn config() -> &'static RwLock<Arc<Config>> {
@@ -104,10 +123,12 @@ fn update(change: impl FnOnce(&mut Config)) {
     let mut next = Config {
         app: guard.app.clone(),
         accounts: guard.accounts.clone(),
+        unread: guard.unread.clone(),
     };
     change(&mut next);
-    if next.app != guard.app || next.accounts != guard.accounts {
-        *guard = Arc::new(next);
+    let changed = next.app != guard.app || next.accounts != guard.accounts;
+    *guard = Arc::new(next);
+    if changed {
         GENERATION.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -167,19 +188,65 @@ pub(crate) fn account_in_force(account_id: i64) -> Option<AccountOverride> {
 /// Use `proxy` for the app's own connections and every account that
 /// follows the app.
 pub fn set_app(proxy: AppProxy) {
-    update(|config| config.app = proxy);
+    update(|config| {
+        config.app = proxy;
+        config.unread.remove(&None);
+    });
+}
+
+/// As [`set_app`], while the password of `proxy` isn't known: it keeps the one
+/// in force for the same proxy, and has none otherwise.
+pub fn set_app_without_password(proxy: AppProxy) {
+    update(|config| {
+        config.app = match (proxy, &config.app) {
+            (AppProxy::Manual(next), AppProxy::Manual(now)) => {
+                AppProxy::Manual(next.with_password_of(now))
+            }
+            (next, _) => next,
+        };
+    });
+}
+
+/// As [`set_account`], while the password of `proxy` isn't known.
+pub fn set_account_without_password(account_id: i64, proxy: Manual) {
+    update(|config| {
+        let next = match config.accounts.get(&account_id) {
+            Some(AccountOverride::Own(now)) => proxy.with_password_of(now),
+            _ => proxy,
+        };
+        config
+            .accounts
+            .insert(account_id, AccountOverride::Own(next));
+    });
 }
 
 /// Give an account its own choice, or `None` to follow the app.
 pub fn set_account(account_id: i64, proxy: Option<AccountOverride>) {
-    update(|config| match proxy {
-        Some(proxy) => {
-            config.accounts.insert(account_id, proxy);
-        }
-        None => {
-            config.accounts.remove(&account_id);
-        }
+    update(|config| {
+        config.unread.remove(&Some(account_id));
+        match proxy {
+            Some(proxy) => config.accounts.insert(account_id, proxy),
+            None => config.accounts.remove(&account_id),
+        };
     });
+}
+
+/// The keyring couldn't give the password of the account's own proxy, or of
+/// the app's without one: `wanted` hears of each connection that takes the
+/// proxy, until its password is known or another choice is made.
+pub fn password_unread(account_id: Option<i64>, wanted: &Arc<Notify>) {
+    update(|config| {
+        config.unread.insert(account_id, wanted.clone());
+    });
+}
+
+/// The proxies whose password `wanted` waits for, the app's as `None`.
+pub fn unread_passwords(wanted: &Arc<Notify>) -> Vec<Option<i64>> {
+    let config = current();
+    let ours = config.unread.iter();
+    ours.filter(|(_, other)| Arc::ptr_eq(other, wanted))
+        .map(|(account_id, _)| *account_id)
+        .collect()
 }
 
 /// What a connection from `owner` follows, apart from the system's settings.
@@ -189,6 +256,16 @@ enum Choice {
 }
 
 impl Config {
+    /// A connection takes `route`, from the proxy of an account or the app.
+    fn taken(&self, account_id: Option<i64>, route: Route) -> Route {
+        if matches!(route, Route::Proxy(_))
+            && let Some(wanted) = self.unread.get(&account_id)
+        {
+            wanted.notify_one();
+        }
+        route
+    }
+
     fn choice(&self, owner: Owner, host: &str) -> Choice {
         // Loopback never goes through a proxy, whatever the settings say.
         if Bypass::default().skips(host) {
@@ -197,13 +274,15 @@ impl Config {
         if let Owner::Account(id) = owner {
             match self.accounts.get(&id) {
                 Some(AccountOverride::Direct) => return Choice::Route(Route::Direct),
-                Some(AccountOverride::Own(manual)) => return Choice::Route(manual.route(host)),
+                Some(AccountOverride::Own(manual)) => {
+                    return Choice::Route(self.taken(Some(id), manual.route(host)));
+                }
                 None => {}
             }
         }
         match &self.app {
             AppProxy::Direct => Choice::Route(Route::Direct),
-            AppProxy::Manual(manual) => Choice::Route(manual.route(host)),
+            AppProxy::Manual(manual) => Choice::Route(self.taken(None, manual.route(host))),
             AppProxy::System => Choice::System,
         }
     }
@@ -355,6 +434,7 @@ mod tests {
                     AccountOverride::Own(manual(ProxyKind::Http, "own.proxy", "", "")),
                 ),
             ]),
+            ..Config::default()
         };
 
         let through_socks = Route::Proxy(socks.server.clone());
@@ -410,6 +490,44 @@ mod tests {
     }
 
     #[test]
+    fn only_a_proxy_without_its_password_tells_of_connections() {
+        let [app, own] = [Arc::new(Notify::new()), Arc::new(Notify::new())];
+        let config = Config {
+            app: AppProxy::Manual(manual(ProxyKind::Http, "app.proxy", "ana", "near.example")),
+            accounts: HashMap::from([
+                (7, AccountOverride::Direct),
+                (
+                    8,
+                    AccountOverride::Own(manual(ProxyKind::Http, "own.proxy", "ana", "")),
+                ),
+                (
+                    9,
+                    AccountOverride::Own(manual(ProxyKind::Http, "known.proxy", "ana", "")),
+                ),
+            ]),
+            unread: HashMap::from([(None, app.clone()), (Some(8), own.clone())]),
+        };
+        let told = |wanted: &Notify| {
+            let mut wanted = std::pin::pin!(wanted.notified());
+            wanted.as_mut().enable()
+        };
+        for (owner, host, expected) in [
+            (Owner::App, "far.example", (true, false)),
+            (Owner::Account(1), "far.example", (true, false)),
+            (Owner::App, "near.example", (false, false)),
+            (Owner::App, "localhost", (false, false)),
+            (Owner::Account(7), "far.example", (false, false)),
+            (Owner::Account(8), "far.example", (false, true)),
+            (Owner::Account(9), "far.example", (false, false)),
+        ] {
+            config.mail_routes(owner, "imaps", host, 993);
+            assert_eq!((told(&app), told(&own)), expected, "{host} by mail");
+            config.http_proxy(owner, &url(&format!("https://{host}/")));
+            assert_eq!((told(&app), told(&own)), expected, "{host} by HTTP");
+        }
+    }
+
+    #[test]
     fn loopback_never_goes_through_a_proxy() {
         let config = Config {
             app: AppProxy::Manual(manual(ProxyKind::Socks5, "socks.proxy", "", "")),
@@ -417,6 +535,7 @@ mod tests {
                 8,
                 AccountOverride::Own(manual(ProxyKind::Http, "own.proxy", "", "")),
             )]),
+            ..Config::default()
         };
         assert_eq!(
             config.http_proxy(Owner::App, &url("http://127.0.0.1:8080/")),
@@ -442,6 +561,7 @@ mod tests {
                 Some("p:w/d".into()),
             )),
             accounts: HashMap::new(),
+            ..Config::default()
         };
         let proxy = config
             .http_proxy(Owner::App, &url("https://example.com/"))
