@@ -496,14 +496,17 @@ pub(crate) fn editor_targets(
 
 /// The addresses of the accounts whose calendars here are all read-only, in
 /// the order of the accounts and each once: a new event can go to none of
-/// them. Calendars whose sync is off in the calendar view count as none.
+/// them. Calendars whose sync is off in the calendar view count as none, and
+/// so do other people's.
 pub(crate) fn read_only_accounts(state: &LocalCalendarState) -> Vec<String> {
     let mut addresses: Vec<String> = Vec::new();
     for account in &state.accounts {
         let mut enabled = state
             .sources
             .iter()
-            .filter(|source| source.account_id == account.id && source.enabled)
+            .filter(|source| {
+                source.account_id == account.id && source.enabled && source.owner.is_none()
+            })
             .peekable();
         if enabled.peek().is_some()
             && enabled.all(|source| source.read_only)
@@ -1781,6 +1784,7 @@ mod tests {
             connection_id: id,
             plain_events_only: false,
             shared_in: false,
+            owner: None,
             color_here: false,
         };
         let paused = HashSet::new();
@@ -1803,6 +1807,14 @@ mod tests {
             read_only_hint(&state, &targets),
             ["work@first.example", "shared@second.example"]
         );
+
+        // Someone else's calendar is no calendar of the account.
+        state.sources[0].owner = Some(CalendarOwner {
+            name: "Carol".into(),
+            address: None,
+        });
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(read_only_hint(&state, &targets), ["shared@second.example"]);
     }
 
     #[test]
