@@ -756,6 +756,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(entries[(capabilities, "ApplicationDescription")], description)
         for scheme in ("mailto", "mid"):
             self.assertEqual(entries[(rf"{capabilities}\URLAssociations", scheme)], prog_id)
+        # Without this key Windows says that no app opens the link.
+        self.assertEqual(entries[(r"Software\Classes\mid", "URL Protocol")], "")
+        self.assertIn('const URL_PROTOCOL: &str = "URL Protocol";', windows)
+        self.assertIn(r'set_value(r"Software\Classes\mid", None, OsStr::new("URL:mid"))', windows)
         self.assertEqual(
             entries[(rf"Software\Classes\{prog_id}\shell\open\command", "")],
             rf'""{{app}}\flectar-mail.exe"" {option} ""%1""',

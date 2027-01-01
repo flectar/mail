@@ -52,6 +52,8 @@ const PORTABLE: Registration = Registration {
 const PACKAGE_APPLICATION_ID: &str = "FlectarMail";
 const DESCRIPTION: &str = "Native, offline-first email client";
 const REGISTERED_APPLICATIONS: &str = r"Software\RegisteredApplications";
+/// The value that makes a key in `Software\Classes` a kind of link.
+const URL_PROTOCOL: &str = "URL Protocol";
 /// Windows 11 opens Default apps at an application's own page.
 const FIRST_WINDOWS_11_BUILD: u32 = 22000;
 
@@ -215,6 +217,13 @@ fn register(registration: &Registration) -> io::Result<()> {
             Some(scheme),
             OsStr::new(registration.prog_id),
         )?;
+    }
+    // Windows looks for an app only when the kind of link has a key with this
+    // empty value. Windows brings the one for mailto. The key names no app and
+    // other apps may use it, so `remove` leaves it.
+    if get_value(HKEY_CLASSES_ROOT, "mid", Some(URL_PROTOCOL))?.is_none() {
+        set_value(r"Software\Classes\mid", None, OsStr::new("URL:mid"))?;
+        set_value(r"Software\Classes\mid", Some(URL_PROTOCOL), OsStr::new(""))?;
     }
     set_value(
         REGISTERED_APPLICATIONS,
