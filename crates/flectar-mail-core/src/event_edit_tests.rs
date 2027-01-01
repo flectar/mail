@@ -4692,6 +4692,39 @@ async fn meetings_in_someone_elses_calendar_are_theirs() {
     assert_eq!(event.rsvp_status.as_deref(), Some("ACCEPTED"));
 }
 
+/// The question before a deletion there goes by the owner too: whose server
+/// tells the guests, and that the user is one of them.
+#[tokio::test]
+async fn the_question_before_a_deletion_in_someone_elses_calendar_goes_by_the_owner() {
+    use CancellationNotice::{NoGuests, NotTold, Told};
+    for (guest, schedules, expected) in [
+        ("guest@", true, Told),
+        ("me@", true, Told),
+        ("me@", false, NotTold),
+        ("owner@", true, NoGuests),
+    ] {
+        let meeting = meeting_in(1, "").replace("mailto:guest@", &format!("mailto:{guest}"));
+        let (_temp, core, id) = core_on_shared_calendar(&meeting, WRITES_ALL).await;
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE calendar_connections SET auto_schedule = ?1 WHERE id = 1",
+                    [schedules],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let case = format!("{guest}, schedules {schedules}");
+        assert!(listed(&core, id).await.deletable, "{case}");
+        let notice = core.cancellation_notice(id, None).await.unwrap();
+        assert_eq!(notice, expected, "{case}");
+        core.delete_event(id, false).await.unwrap();
+        assert_eq!(server_schedules_of(&core, id).await, schedules, "{case}");
+        assert!(mailed(&core).await.is_empty(), "{case}");
+    }
+}
+
 /// Where the server tells no one in the owner's name, the guests would hear
 /// of the owner's meetings from the user, so what they are to hear of isn't
 /// done at all.
