@@ -602,6 +602,16 @@ fn the_next_password_replaces_a_refused_one() {
     assert_eq!(ui.get_password(), "wrong");
     type_keys(&ui, "right");
     assert_eq!(ui.get_password(), "right");
+    // Undo takes back what was typed over it (#2213).
+    let control = slint::SharedString::from(Key::Control);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    press_key(&ui, "z".into());
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: control });
+    assert_eq!(ui.get_password(), "");
+    type_keys(&ui, "right");
     press_key(&ui, Key::Return.into());
     assert_eq!(saved.borrow().len(), 2);
 
