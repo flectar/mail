@@ -1015,6 +1015,22 @@ pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<ser
     Ok(payloads)
 }
 
+/// The payloads of the answers given to the event `event_id` here, oldest
+/// first, whatever became of each, as far back as finished ones are kept.
+pub fn answers_to(conn: &Connection, event_id: i64) -> Result<Vec<serde_json::Value>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT payload FROM pending_actions
+         WHERE kind = 'cal_answer' AND json_extract(payload, '$.eventId') = ?1
+         ORDER BY id",
+    )?;
+    let payloads = statement
+        .query_map([event_id], |row| {
+            parse_json_column(&row.get::<_, String>(0)?, 0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(payloads)
+}
+
 /// The messages the actions `ids` act on, each once.
 pub fn message_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
     let mut statement = conn.prepare("SELECT message_id FROM pending_actions WHERE id = ?1")?;

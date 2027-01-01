@@ -1383,20 +1383,10 @@ pub(crate) async fn answer(
             None => break,
         }
     }
-    let (account_id, given) = (row.event.account_id, queued.clone());
-    db.write(move |conn| {
-        let tx = conn.transaction()?;
-        repo::jmap_calendars::answered_while_deleted(&tx, event_id, |copy| {
-            with_answer(copy, &given)
-        })?;
-        if owed {
-            crate::calendar_mail::owe(&tx, account_id, &OwedMail::Reply(given))?;
-        }
-        tx.commit()?;
-        Ok(())
-    })
-    .await?;
     if owed {
+        let (account_id, given) = (row.event.account_id, queued.clone());
+        db.write(move |conn| crate::calendar_mail::owe(conn, account_id, &OwedMail::Reply(given)))
+            .await?;
         bus.emit(CoreEvent::CalendarMailOwed);
     }
     // Another answer waiting goes next in the state the answer left.
@@ -1818,11 +1808,13 @@ impl Sending {
 /// as the server's events of the row destroyed, unless the server changed
 /// the event meanwhile. `events` are those the server has of the row,
 /// `waiting` the changes of its occurrences still to go up on their own
-/// (see [`change_occurrence`]), and `self_email` the account's address.
+/// (see [`change_occurrence`]), `answers` those given to it here, and
+/// `self_email` the account's address.
 fn sending_of(
     push: PendingPush,
     events: RowEvents,
     waiting: &[QueuedOccurrence],
+    answers: &[QueuedAnswer],
     self_email: &str,
     known: &HashMap<String, Value>,
 ) -> Plan {
@@ -1855,9 +1847,18 @@ fn sending_of(
                 row.event.summary.clone(),
             ));
         }
-        let changed = match (&base, &events.ical) {
+        // Nor do the answers given here count as a change. The server may
+        // have one that isn't known to have got there, as its response was
+        // lost, so each is written into both copies.
+        let with_answers = |raw: String| {
+            answers
+                .iter()
+                .fold(raw, |raw, queued| with_answer(&raw, queued).unwrap_or(raw))
+        };
+        let changed = match (base, &events.ical) {
             (Some(base), Some(current)) => {
-                changes::changed(base, &with_waiting(current)).unwrap_or(false)
+                let current = with_answers(with_waiting(current));
+                changes::changed(&with_answers(base), &current).unwrap_or(false)
             }
             _ => false,
         };
@@ -2288,22 +2289,33 @@ impl Source<'_> {
             // well, and a pull may have linked a new event to the server's.
             // The calendars come along for what the user may change in each,
             // as the pull before this brought them.
-            let (rows, occurrences, known) = self
+            let (rows, occurrences, answers, known) = self
                 .db
                 .read(move |conn| {
                     let mut rows = Vec::new();
                     for id in ids {
                         rows.push(repo::jmap_calendars::pending_row(conn, &connection, id)?);
                     }
+                    // A deletion alone looks at the answers (see `sending_of`).
+                    let mut answers = Vec::new();
+                    for (row, _) in rows.iter().flatten() {
+                        if row.deleted {
+                            answers.extend(repo::actions::answers_to(conn, row.event.id)?);
+                        }
+                    }
                     let occurrences =
                         repo::actions::waiting_occurrences(conn, connection.account_id)?;
                     let known = repo::jmap_calendars::calendars(conn, connection.id)?;
-                    Ok((rows, occurrences, known))
+                    Ok((rows, occurrences, answers, known))
                 })
                 .await?;
             let occurrences = occurrences
                 .into_iter()
                 .filter_map(|payload| serde_json::from_value::<QueuedOccurrence>(payload).ok())
+                .collect::<Vec<_>>();
+            let answers = answers
+                .into_iter()
+                .filter_map(|payload| serde_json::from_value::<QueuedAnswer>(payload).ok())
                 .collect::<Vec<_>>();
             let mut outcomes = Vec::new();
             let mut sending = Vec::new();
@@ -2317,11 +2329,16 @@ impl Source<'_> {
                     .filter(|queued| queued.event_id == row.event.id)
                     .cloned()
                     .collect::<Vec<_>>();
+                let answers = answers
+                    .iter()
+                    .filter(|queued| queued.event_id == row.event.id)
+                    .cloned()
+                    .collect::<Vec<_>>();
                 let push = PendingPush {
                     row,
                     ..(*push).clone()
                 };
-                match sending_of(push, events, &waiting, self_email, &known) {
+                match sending_of(push, events, &waiting, &answers, self_email, &known) {
                     Plan::Send(item) => sending.push(item),
                     Plan::Record(outcome) => outcomes.push(outcome),
                 }

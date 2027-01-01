@@ -11032,6 +11032,7 @@ async fn jmap_series_deleted_while_a_date_goes_up_are_deleted_for_good() {
                     absent: false,
                     mailed: false,
                 };
+                answer_queued(&ctx, id, &queued, "inflight").await;
                 let row = event_row(&ctx, id).await;
                 super::super::calendars::answer(
                     &ctx.calendar_db,
@@ -11068,6 +11069,111 @@ async fn jmap_series_deleted_while_a_date_goes_up_are_deleted_for_good() {
         assert!(left.is_empty(), "answers: {answers} {left:?}");
         assert!(events_here(&ctx).await.is_empty(), "answers: {answers}");
         mock.task.abort();
+    }
+}
+
+/// Queues an answer to the event `id`, now in `state`, and writes it into the
+/// copy here, as the app does.
+async fn answer_queued(
+    ctx: &SyncCtx,
+    id: i64,
+    queued: &crate::caldav::task::QueuedAnswer,
+    state: &'static str,
+) {
+    let raw = event_row(ctx, id).await.ical_raw.unwrap();
+    let (attendee, partstat) = (queued.attendee.as_str(), queued.partstat.as_str());
+    let copy = match queued.occurrence {
+        Some(date) => crate::calendar::with_occurrence_partstat(&raw, date, attendee, partstat, 1),
+        None => crate::calendar::with_partstat(&raw, attendee, partstat),
+    };
+    let payload = serde_json::to_value(queued).unwrap();
+    ctx.calendar_db
+        .write(move |conn| {
+            repo::calendar::set_ical_raw(conn, id, &copy.unwrap())?;
+            let kind = crate::caldav::task::ANSWER_KIND;
+            let action = repo::actions::enqueue(conn, 1, kind, None, None, &payload, None)?;
+            repo::actions::set_state(conn, action, state, None)
+        })
+        .await
+        .unwrap();
+}
+
+/// The server takes an answer and its response is lost, as the connection
+/// drops or the app is closed, and then the event is deleted. What the server
+/// has of it is the user's own, so the event comes back only when someone
+/// changed it there.
+#[tokio::test]
+async fn jmap_events_deleted_after_an_answer_whose_response_was_lost_stay_deleted() {
+    use crate::caldav::task::QueuedAnswer;
+    const SET: &str = "CalendarEvent/set";
+    // The next cycle ends the answer before the deletion goes up. An app that
+    // was closed finds it in flight, and a newer one may have taken its place.
+    for state in ["done", "inflight", "pending", "cancelled", "failed"] {
+        for occurrence in [None, Some(1_798_444_800_000)] {
+            for changed_there in [false, true] {
+                let case = format!("{state} {occurrence:?}, changed there: {changed_there}");
+                let (_dir, ctx, _config) = fixture().await;
+                let mut weekly = invitation("e1", "Standup");
+                weekly["recurrenceRule"] =
+                    json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+                let (server, calendars) =
+                    calendars_server(vec![writable_calendar("work", "Work", 1)], vec![weekly]);
+                let loses = server.loses.clone();
+                let mock = server.start().await;
+                let connection = calendars_offered(&ctx, &mock).await;
+                calendar_sync(&ctx, &mock, connection).await;
+                let id = event_id(&ctx, "Standup").await;
+                let queued = QueuedAnswer {
+                    event_id: id,
+                    partstat: "DECLINED".into(),
+                    attendee: "me@test.dev".into(),
+                    comment: None,
+                    notify: true,
+                    meeting: None,
+                    calendar_id: None,
+                    occurrence,
+                    schedule: true,
+                    absent: false,
+                    mailed: false,
+                };
+                answer_queued(&ctx, id, &queued, state).await;
+                *loses.lock().unwrap() = Some(SET);
+                let before = calendars.lock().unwrap().events.clone();
+                let answered = super::super::calendars::answer(
+                    &ctx.calendar_db,
+                    &ctx.bus,
+                    &mock.connected,
+                    connection,
+                    &event_row(&ctx, id).await,
+                    &queued,
+                )
+                .await;
+                assert!(answered.is_err(), "{case} {answered:?}");
+                let mut there = calendars.lock().unwrap().events.clone();
+                assert_ne!(there, before, "{case}");
+                delete_here(&ctx, id, false).await;
+                if changed_there {
+                    there[0]["title"] = json!("Retro");
+                    calendars.lock().unwrap().put_event(there.remove(0));
+                }
+                let mut told = ctx.bus.subscribe();
+                calendar_upload(&ctx, &mock, connection).await;
+                let (told, shown) = (overruled(&mut told), events_here(&ctx).await);
+                let left = calendars.lock().unwrap().events.len();
+                if changed_there {
+                    assert_eq!(left, 1, "{case}");
+                    assert_eq!(told, [(id, Some("Standup".to_owned()), false)], "{case}");
+                    assert_eq!(shown, [("Retro".to_owned(), true, false)], "{case}");
+                } else {
+                    assert_eq!(left, 0, "{case} {told:?}");
+                    assert!(
+                        told.is_empty() && shown.is_empty(),
+                        "{case} {told:?} {shown:?}"
+                    );
+                }
+                mock.task.abort();
+            }
+        }
     }
 }
 

@@ -1343,32 +1343,6 @@ pub fn keep_server_copy(conn: &Connection, event_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Writes an answer the server just took into the copy of the server's that
-/// the event `event_id` keeps since it was deleted here, if it was (see
-/// [`keep_server_copy`]), with `answered`. The server has changed by that
-/// answer alone, and the deletion still goes.
-pub fn answered_while_deleted(
-    conn: &Connection,
-    event_id: i64,
-    answered: impl FnOnce(&str) -> Option<String>,
-) -> Result<()> {
-    let kept: Option<String> = conn
-        .query_row(
-            "SELECT server_raw FROM calendar_events WHERE id = ?1 AND deleted = 1",
-            [event_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .flatten();
-    if let Some(copy) = kept.as_deref().and_then(answered) {
-        conn.execute(
-            "UPDATE calendar_events SET server_raw = ?2 WHERE id = ?1",
-            params![event_id, copy],
-        )?;
-    }
-    Ok(())
-}
-
 /// Gives the row `event_id` the server's copy of its event back over the
 /// change made here, which goes, as when the server's copy won over an
 /// edit or a deletion here. The row's own dates changed here have to be kept
