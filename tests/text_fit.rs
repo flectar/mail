@@ -769,6 +769,8 @@ fn apply_fixture(app: &AppWindow) {
             id: 1,
             account_id: 1,
             group_start: true,
+            list_key: "calendars-mine:1".into(),
+            list_start: true,
             name: "Work".into(),
             account_name: "Alex Morgan".into(),
             email: "alex.morgan@example.com".into(),
@@ -778,6 +780,18 @@ fn apply_fixture(app: &AppWindow) {
             enabled: true,
             is_default: true,
             last_synced: "Synced 2 minutes ago".into(),
+            ..Default::default()
+        },
+        CalendarSourceRow {
+            id: 3,
+            account_id: 1,
+            list_key: "calendars-other:1".into(),
+            list_others: true,
+            list_start: true,
+            name: "Holidays".into(),
+            provider: "CalDAV".into(),
+            read_only: true,
+            enabled: true,
             ..Default::default()
         },
         CalendarSourceRow {
