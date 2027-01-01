@@ -430,7 +430,26 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                 y: 0px;
                 width: parent.width + 2 * SidebarMetrics.action-inset;
                 height: parent.height;
-                content-y <=> root.scroll-y;
+                // Handed on both ways instead of linked. Slint leaves a linked
+                // place alone where it is past the first row, which left room
+                // above that one after scrolling up.
+                changed content-y => { root.scroll-y = self.content-y; }
+                // A new list takes its first row, a low heading, for the height
+                // of all. It goes to its place again once it knows more of
+                // them, or it would be further down each time.
+                private property <length> left-at;
+                private property <bool> returns;
+                init => {
+                    self.left-at = root.scroll-y;
+                    self.returns = self.left-at < 0px;
+                    self.content-y = self.left-at;
+                }
+                changed content-height => {
+                    if self.returns && self.content-height > 0px {
+                        self.returns = false;
+                        self.content-y = self.left-at;
+                    }
+                }
 
                 mouse-drag-pan-enabled: root.touch-mode;
 
