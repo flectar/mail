@@ -1,0 +1,171 @@
+//! Changes of single dates whose series no longer has them, as when someone
+//! moved it to another day meanwhile. No server can take such a change, so
+//! the date stays as an event of its own that only this device has, like the
+//! user's side of any other conflict (see
+//! [`keep_conflict_copy`](super::push::keep_conflict_copy)).
+
+use std::collections::BTreeMap;
+
+use rusqlite::Connection;
+
+use crate::calendar::edit::{leaves_out, occurrence_stands};
+use crate::db::Db;
+use crate::db::repo;
+use crate::db::repo::calendar::SyncRow;
+use crate::error::Result;
+use crate::events::{CoreEvent, EventBus};
+
+use super::push::keep_conflict_copy;
+use super::task::QueuedOccurrence;
+
+/// What a change says when its date is gone and couldn't be kept.
+pub(crate) const GONE: &str =
+    "the calendar server no longer has this occurrence; reopen the series to review the change";
+
+/// Keeps the dates changed here that the server's copies of their series no
+/// longer have, or have cancelled, whether their changes wait to go up or
+/// failed for good, and ends those changes. One that was deleted last has
+/// nothing to keep and only ends, unless the series leaves it out: the copy
+/// here does so from the deletion on, whatever the server's does, so the
+/// deletion still goes up. Outlook tells of its own dates (see
+/// [`crate::graphcal`]), whose series here don't say which there are. Whether
+/// any change ended.
+pub(crate) async fn keep(db: &Db, bus: &EventBus, account_id: i64) -> Result<bool> {
+    // Most cycles find no change of a date, and need no write.
+    let open = db
+        .read(move |conn| repo::actions::events_with_open_occurrences(conn, account_id))
+        .await?;
+    if open.is_empty() {
+        return Ok(false);
+    }
+    let (kept, ended) = db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut kept = Vec::new();
+            let mut any = false;
+            for event_id in repo::actions::events_with_open_occurrences(&tx, account_id)? {
+                if let Some(row) = repo::calendar::sync_row_for(&tx, event_id)? {
+                    let ended = keep_of(&tx, &row)?;
+                    any |= ended != Ended::None;
+                    if ended == Ended::Kept {
+                        kept.push((event_id, row.event.summary));
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok((kept, any))
+        })
+        .await?;
+    for (event_id, summary) in kept {
+        tracing::warn!(event_id, "the series no longer has a date changed here");
+        bus.emit(CoreEvent::CalendarConflict {
+            event_id,
+            summary,
+            kept: true,
+        });
+    }
+    Ok(ended)
+}
+
+/// What became of the changes of a series' dates that are gone.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Ended {
+    /// There were none, or they couldn't be kept.
+    None,
+    /// Only deletions.
+    Deleted,
+    /// A date is in a conflict copy now.
+    Kept,
+}
+
+/// [`keep`] for the dates of the series `row`.
+fn keep_of(tx: &Connection, row: &SyncRow) -> Result<Ended> {
+    let Some(raw) = row.ical_raw.as_deref() else {
+        return Ok(Ended::None);
+    };
+    let mut dates: BTreeMap<i64, Vec<(i64, QueuedOccurrence)>> = BTreeMap::new();
+    for (action, payload) in repo::actions::open_occurrences(tx, row.event.id)? {
+        if let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload) {
+            let changes = dates.entry(queued.occurrence).or_default();
+            changes.push((action, queued));
+        }
+    }
+    let mut ended = Ended::None;
+    for (occurrence, changes) in dates {
+        if occurrence_stands(raw, &row.ical_uid, occurrence) {
+            continue;
+        }
+        let (actions, mut changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+        let Some(last) = changes.pop() else {
+            continue;
+        };
+        let change = last.after(changes);
+        if change.change.is_none() {
+            if leaves_out(raw, &row.ical_uid, occurrence) {
+                continue;
+            }
+            ended = ended.max(Ended::Deleted);
+        } else if let Some(copy) = change
+            .alone(raw, &row.ical_uid, row.on_google)
+            .and_then(|alone| single(row, occurrence, &alone))
+        {
+            keep_conflict_copy(tx, &copy)?;
+            ended = Ended::Kept;
+        } else {
+            continue;
+        }
+        for action in actions {
+            repo::actions::set_state(tx, action, "done", None)?;
+        }
+    }
+    Ok(ended)
+}
+
+/// The series `row` as only the date `occurrence` of it, which reads `alone`.
+fn single(row: &SyncRow, occurrence: i64, alone: &str) -> Option<SyncRow> {
+    // Two dates of one series may be kept at once, and are two events.
+    let uid = format!("{}-{occurrence}", row.ical_uid);
+    let alone = crate::calendar::editor::detached_copy(alone, &row.ical_uid, &uid);
+    let date = crate::calendar::parse_ics_on(&alone, row.on_google)
+        .into_iter()
+        .next()?;
+    let mut copy = row.clone();
+    copy.event.message_id = None;
+    copy.event.summary = date.summary;
+    copy.event.location = date.location;
+    copy.event.description = date.description;
+    copy.event.join_url = date.join_url;
+    copy.event.url = date.url;
+    copy.event.organizer = date.organizer;
+    copy.event.attendees = date.attendees.iter().map(Into::into).collect();
+    copy.event.status = date.status;
+    copy.event.rrule = None;
+    copy.event.starts_at = date.starts_at_ms;
+    copy.event.ends_at = date.ends_at_ms;
+    copy.event.all_day = date.all_day;
+    copy.sequence = date.sequence;
+    copy.ical_uid = uid;
+    copy.ical_raw = Some(alone);
+    copy.server_raw = None;
+    Some(copy)
+}
+
+/// Ends the changes that wait for dates of the series `event_id` that the
+/// server's copy, which it just took, doesn't have: the conflict copy of the
+/// whole series has them already.
+pub(crate) fn kept_with_series(tx: &Connection, event_id: i64) -> Result<()> {
+    let Some(row) = repo::calendar::sync_row_for(tx, event_id)? else {
+        return Ok(());
+    };
+    let Some(raw) = row.ical_raw.as_deref() else {
+        return Ok(());
+    };
+    for (action, payload) in repo::actions::unsent_occurrences(tx, event_id)? {
+        if let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload)
+            && !occurrence_stands(raw, &row.ical_uid, queued.occurrence)
+        {
+            repo::actions::set_state(tx, action, "done", None)?;
+        }
+    }
+    Ok(())
+}

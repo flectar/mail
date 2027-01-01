@@ -538,6 +538,92 @@ fn occurrence_at(
     Some(master + 1)
 }
 
+/// Whether the occurrence `original` names of the repeating event `uid` in
+/// `raw` was cancelled by a VEVENT of its own, as an organizer cancels one
+/// (RFC 5546 §3.2.5) in a copy that doesn't leave it out, or without one
+/// along with the whole series.
+pub(crate) fn occurrence_cancelled(raw: &str, uid: &str, original: i64) -> bool {
+    let parts = CalendarParts::parse(raw);
+    occurrence_index(&parts, &parts.zones(), uid, original)
+        .or_else(|| series_index(&parts, uid))
+        .is_some_and(|index| parts.components[index].own_lines().any(cancels))
+}
+
+fn cancels(line: &str) -> bool {
+    raw_parts(line).is_some_and(|(name, _, value)| {
+        name.eq_ignore_ascii_case("STATUS") && value.trim().eq_ignore_ascii_case("CANCELLED")
+    })
+}
+
+/// Whether the repeating event `uid` in `raw` has the occurrence `original`
+/// names, and it wasn't cancelled.
+pub(crate) fn occurrence_stands(raw: &str, uid: &str, original: i64) -> bool {
+    occurrence_read(raw, uid, original).is_some() && !occurrence_cancelled(raw, uid, original)
+}
+
+/// Whether the repeating event `uid` in `raw` leaves out the occurrence
+/// `original` names (EXDATE) and has no VEVENT of its own for it, as
+/// [`without_occurrence`] leaves one that was deleted here.
+pub(crate) fn leaves_out(raw: &str, uid: &str, original: i64) -> bool {
+    let parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    occurrence_index(&parts, &zones, uid, original).is_none()
+        && series_index(&parts, uid).is_some_and(|index| {
+            parts.components[index]
+                .left_out_dates(&zones)
+                .iter()
+                .any(|date| (date - original).abs() < 60_000)
+        })
+}
+
+/// `raw`, a copy of the repeating event `uid` that no longer has the
+/// occurrence `original` names, with a VEVENT for it all the same, made from
+/// the series' at `stamp_ms`. `whole_day`: whether it was one as the series
+/// had it then. None when the series is the other now, as its length and the
+/// day it was on in the series' time zone aren't known. When that wasn't
+/// noted, only a start that no whole day has tells the two apart.
+pub(crate) fn with_lost_occurrence(
+    raw: &str,
+    uid: &str,
+    original: i64,
+    whole_day: Option<bool>,
+    stamp_ms: i64,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    // The one that cancels it.
+    if let Some(index) = occurrence_index(&parts, &zones, uid, original) {
+        parts.components.remove(index);
+    }
+    let master = series_index(&parts, uid)?;
+    let series = read_alone(&parts, master, false).filter(|now| match whole_day {
+        Some(whole_day) => now.all_day == whole_day,
+        // Whole days start at midnight UTC here.
+        None => !now.all_day || original.rem_euclid(86_400_000) == 0,
+    })?;
+    let mut own = occurrence_component(&parts.components[master], &series, original, stamp_ms);
+    own.lines.retain(|line| !cancels(line));
+    parts.components.insert(master + 1, own);
+    Some(parts.render())
+}
+
+/// The occurrence `original` names of the repeating event `uid` in `raw`,
+/// which has a VEVENT of its own there, as an event that doesn't repeat.
+pub(crate) fn occurrence_alone(raw: &str, uid: &str, original: i64) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let index = occurrence_index(&parts, &zones, uid, original)?;
+    let mut own = parts.components.swap_remove(index);
+    own.lines
+        .retain(|line| !property_is(line, &["RECURRENCE-ID"]));
+    parts
+        .components
+        .retain(|component| component.kind != "VEVENT");
+    parts.components.push(own);
+    as_stored(&mut parts);
+    Some(parts.render())
+}
+
 /// `raw`, the server's copy of the repeating event `uid`, without the
 /// occurrence `original` names (its start in the series): the series leaves
 /// it out (EXDATE, RFC 5545 §3.8.5.1), written as the series writes its
