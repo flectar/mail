@@ -177,6 +177,12 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     in property <int> focus-asked: 0;
     // A row opened its mailbox from the keyboard, which goes on in the list.
     callback opened-by-keyboard();
+    // A click opened a mailbox or a saved search.
+    callback opened-by-click();
+    function click-scope(scope: string) {
+        root.select-scope(scope);
+        root.opened-by-click();
+    }
 
     // Whether the row at `index` is the first or the last of the favorites.
     pure function first-favorite(index: int) -> bool {
@@ -535,7 +541,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         muted-color: root.muted-color;
                         icon-color: root.monochrome-icons ? (root.selected-scope == "Unified Inbox" ? root.accent-color : root.muted-color) : MailIconPalette.inbox;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
-                        clicked(scope) => { root.select-scope(scope); }
+                        clicked(scope) => { root.click-scope(scope); }
                     }
 
                     if entry.kind == SidebarRowKind.unified-mailbox: SidebarItem {
@@ -581,7 +587,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             : entry.mailbox.scope == "Unified Archive" ? MailIconPalette.archive
                             : MailIconPalette.drafts;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
-                        clicked(scope) => { root.select-scope(scope); }
+                        clicked(scope) => { root.click-scope(scope); }
                         empty-trash(account-id) => { root.request-empty-trash(account-id); }
                     }
 
@@ -604,7 +610,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         body-color: root.body-color;
                         muted-color: root.muted-color;
                         icon-color: root.monochrome-icons ? (root.selected-scope == "Snoozed" ? root.accent-color : root.muted-color) : MailIconPalette.snoozed;
-                        clicked(scope) => { root.select-scope(scope); }
+                        clicked(scope) => { root.click-scope(scope); }
                     }
 
                     if entry.kind == SidebarRowKind.scheduled: SidebarItem {
@@ -626,7 +632,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         body-color: root.body-color;
                         muted-color: root.muted-color;
                         icon-color: root.monochrome-icons ? (root.selected-scope == "Scheduled" ? root.accent-color : root.muted-color) : MailIconPalette.scheduled;
-                        clicked(scope) => { root.select-scope(scope); }
+                        clicked(scope) => { root.click-scope(scope); }
                     }
 
                     if entry.kind == SidebarRowKind.categories-section: SidebarSectionHeader {
@@ -674,7 +680,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         muted-color: root.muted-color;
                         icon-color: root.monochrome-icons ? (root.selected-scope == "Important" ? root.accent-color : root.muted-color) : MailIconPalette.inbox;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
-                        clicked(scope) => { root.select-scope(scope); }
+                        clicked(scope) => { root.click-scope(scope); }
                     }
 
                     if entry.kind == SidebarRowKind.other: SidebarItem {
@@ -700,7 +706,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         muted-color: root.muted-color;
                         icon-color: root.monochrome-icons ? (root.selected-scope == "Other" ? root.accent-color : root.muted-color) : MailIconPalette.other;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
-                        clicked(scope) => { root.select-scope(scope); }
+                        clicked(scope) => { root.click-scope(scope); }
                     }
 
                     if entry.kind == SidebarRowKind.category: SidebarItem {
@@ -728,7 +734,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             ? (root.selected-scope == "Category:" + entry.label.id ? root.accent-color : root.muted-color)
                             : entry.label.color;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
-                        clicked(scope) => { root.select-scope(scope); }
+                        clicked(scope) => { root.click-scope(scope); }
                     }
 
                     if entry.kind == SidebarRowKind.global-labels-section: SidebarSectionHeader {
@@ -784,7 +790,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             ? (root.selected-scope == "GlobalLabel:" + entry.label.id ? root.accent-color : root.muted-color)
                             : entry.label.color;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
-                        clicked(scope) => { root.select-scope(scope); }
+                        clicked(scope) => { root.click-scope(scope); }
                         rename-label(id, name, color, account, global) => { root.request-rename-label(id, name, color, account, global); }
                         delete-label(id, name, account, global, has-children) => {
                             root.request-delete-label(id, name, account, global, has-children);
@@ -837,7 +843,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         icon-color: root.monochrome-icons
                             ? (SavedSearchUi.selected-id == entry.label.id ? root.accent-color : root.muted-color)
                             : MailIconPalette.folders;
-                        clicked(scope) => { SavedSearchUi.open(entry.label.id); }
+                        clicked(scope) => { SavedSearchUi.open(entry.label.id); root.opened-by-click(); }
                     }
 
                     if entry.kind == SidebarRowKind.accounts-heading: SidebarGroupLabel {
@@ -973,7 +979,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         opens-on-drag: true;
                         clicked(scope) => {
                             if (entry.mailbox.is_selectable || entry.mailbox.role != MailboxRole.none) {
-                                root.select-scope(scope);
+                                root.click-scope(scope);
                             } else if (entry.mailbox.has_children) {
                                 root.toggle-folder(entry.mailbox.folder_id, !entry.mailbox.expanded);
                             }
@@ -1057,7 +1063,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             : entry.label.color;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
                         opens-on-drag: true;
-                        clicked(scope) => { root.select-scope(scope); }
+                        clicked(scope) => { root.click-scope(scope); }
                         toggled(label-id, expanded) => { root.toggle-section(entry.key, expanded); }
                         new-child-label(account-id, label-id, path, account) => {
                             root.request-create-label(account-id, account, label-id, path);

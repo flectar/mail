@@ -433,6 +433,11 @@ export component MailView inherits FocusScope {
         }
     }
 
+    // A click opened a mailbox, whose list gets the keys if it hasn't got them.
+    function go-to-list() {
+        if root.list-page-shown && !root.list-has-keys { root.focus-list(false); }
+    }
+
     // The folders opened a mailbox from the keyboard, which goes on in its list.
     function show-list() {
         if root.single-pane { root.compact-page = "list"; }
@@ -646,6 +651,7 @@ export component MailView inherits FocusScope {
                 rows-focused <=> root.folders-focused;
                 focus-asked: root.folders-asked;
                 opened-by-keyboard => { root.show-list(); }
+                opened-by-click => { root.go-to-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;
@@ -918,6 +924,7 @@ export component MailView inherits FocusScope {
                 collapsed: false;
                 rows-focused <=> root.folders-focused;
                 opened-by-keyboard => { root.show-list(); }
+                opened-by-click => { root.go-to-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;
