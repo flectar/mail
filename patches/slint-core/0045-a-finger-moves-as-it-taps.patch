@@ -1,0 +1,37 @@
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 57dc8a8a1c..46be69e3ea 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -264,6 +264,9 @@ pub struct StyledTextItem {
+     /// The unit of the mouse selection under way, if any.
+     #[cfg_attr(not(feature = "shared-parley"), allow(dead_code))]
+     mouse_selection: Cell<MouseSelection>,
++    /// Where a finger came down, until it moves on from there.
++    #[cfg_attr(not(feature = "shared-parley"), allow(dead_code))]
++    tapped_at: Cell<Option<LogicalPoint>>,
+ }
+ 
+ /// What a mouse selection in a `StyledText` grows by: a press selects by character, a double
+@@ -704,6 +707,7 @@ impl StyledTextItem {
+                 };
+                 let hit = place_at(position, unit)?;
+                 self.mouse_selection.set(Some(unit).into());
++                self.tapped_at.set(event.is_from_touch().then_some(*position));
+                 *cursor = selectable_text_cursor(link.is_some());
+                 // As in a `TextInput`, the press takes the focus, which clears the selection
+                 // of the item that had it. A no-op when this item has it already.
+@@ -723,6 +727,14 @@ impl StyledTextItem {
+                     *cursor = selectable_text_cursor(find_link(position).is_some());
+                     return Some(InputEventResult::EventAccepted);
+                 };
++                // A finger always moves a little while it taps.
++                if let Some(tapped) = self.tapped_at.get() {
++                    let way = (*position - tapped).abs();
++                    if way.x.max(way.y) <= super::flickable::DISTANCE_THRESHOLD.get() {
++                        return Some(InputEventResult::GrabMouse);
++                    }
++                    self.tapped_at.set(None);
++                }
+                 *cursor = selectable_text_cursor(false);
+                 if let Some(hit) = place_at(position, unit) {
+                     self.select_to_pointer(hit, unit);

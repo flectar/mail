@@ -1,7 +1,7 @@
 import { VerticalBox } from "std-widgets.slint";
 import { Button } from "components/button.slint";
 import { ButtonPair } from "components/button-pair.slint";
-import { LineEdit } from "components/controls.slint";
+import { LineEdit, TextKind } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
 import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
@@ -88,6 +88,7 @@ component Field inherits VerticalLayout {
     in property <string> label;
     in property <string> placeholder;
     in property <bool> secret: false;
+    in property <TextKind> text-kind: TextKind.verbatim;
     in property <color> label-color;
     in-out property <string> text;
     callback edited();
@@ -101,6 +102,7 @@ component Field inherits VerticalLayout {
     LineEdit {
         height: LayoutMetrics.medium-control-height;
         text <=> root.text;
+        text-kind: root.text-kind;
         input-label: root.label;
         placeholder-text: root.placeholder;
         input-type: root.secret ? InputType.password : InputType.text;
@@ -152,6 +154,7 @@ component ProxyFields inherits VerticalLayout {
             placeholder: root.kind-index == 0 ? "1080" : "3128";
             label-color: root.secondary-text;
             text <=> root.port;
+            text-kind: number;
             edited => { root.edited(); }
         }
     }
@@ -167,6 +170,7 @@ component ProxyFields inherits VerticalLayout {
         placeholder: root.kind-index == 0 ? "1080" : "3128";
         label-color: root.secondary-text;
         text <=> root.port;
+        text-kind: number;
         edited => { root.edited(); }
     }
     Field {

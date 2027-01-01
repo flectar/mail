@@ -1,11 +1,88 @@
 import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { Badge } from "badge.slint";
 import { Button } from "button.slint";
-import { IconButton, LineEdit } from "controls.slint";
+import { IconButton, LineEdit, TextKind } from "controls.slint";
 import { FormCard } from "form-card.slint";
-import { FormTitle, Icons } from "../look.slint";
+import { PopupMenuSpace } from "popup-menu.slint";
+import { FormTitle, Icons, SwitchFace } from "../look.slint";
 import { ArchiveByDateField } from "../archive-by-date.slint";
+
+component ColumnHeading inherits Text {
+    // The part of its width there is room for.
+    in property <float> share: 1;
+
+    width: self.preferred-width * root.share;
+    color: AppTheme.muted;
+    font-size: TypeScale.caption;
+    font-weight: 600;
+    overflow: elide;
+    accessible-role: none;
+}
+
+// The name in a row, and what marks it, each "" where it doesn't.
+export component AccountListName inherits HorizontalLayout {
+    // The marks stand under the name (`AccountListCard.stacked`).
+    in property <bool> stacked;
+    in property <string> name;
+    in property <color> color;
+    // That it is the one for new entries, that others see it, and that only they
+    // can change it.
+    in property <string> default-mark;
+    in property <string> shared-mark;
+    in property <string> read-only-mark;
+
+    private property <string> marks: !root.stacked ? ""
+        : root.joined(root.joined(root.default-mark, root.shared-mark), root.read-only-mark);
+
+    pure function joined(first: string, second: string) -> string {
+        first == "" || second == "" ? first + second : first + " · " + second
+    }
+
+    spacing: 8px;
+    alignment: start;
+
+    VerticalLayout {
+        min-width: 0px;
+        horizontal-stretch: 1;
+        alignment: root.stacked ? center : stretch;
+        Text {
+            text: root.name;
+            color: root.color;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            // Without marks there is room for a second line.
+            wrap: root.stacked && root.marks == "" ? word-wrap : no-wrap;
+            max-lines: 2;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if root.marks != "" : Text {
+            text: root.marks;
+            color: AppTheme.muted;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
+            max-lines: 2;
+            overflow: elide;
+        }
+    }
+    if !root.stacked && root.default-mark != "" : VerticalLayout {
+        alignment: center;
+        Badge {
+            text: root.default-mark;
+            tone: "accent";
+        }
+    }
+    if !root.stacked && root.shared-mark != "" : VerticalLayout {
+        alignment: center;
+        Badge { text: root.shared-mark; }
+    }
+    if !root.stacked && root.read-only-mark != "" : VerticalLayout {
+        alignment: center;
+        Badge { text: root.read-only-mark; }
+    }
+}
 
 // The card of a list one account has, such as its folders or its calendars, with
 // a column of switches for each thing to turn on. Its rows are its children. The
@@ -26,13 +103,20 @@ export component AccountListCard inherits FormCard {
     // What the search field asks for, or "" for a list without one.
     in property <string> search-label;
     in-out property <string> query;
-    // What the switches in each column do, and the room for a menu after them.
+    // What the switches do in the one or two columns, and the room for a menu
+    // after them.
     in property <[string]> columns;
     in property <length> menu-width;
     in property <int> row-count;
     // The rows the card makes room for, which can be more than a search leaves.
     in property <int> room-for: root.row-count;
-    in property <length> row-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
+    // The rows have an `AccountListName`.
+    in property <bool> marked;
+    // Its marks stand under the name on phones and tablets, as in their own
+    // lists, and take no room from it. The row has room for two lines of them.
+    out property <bool> stacked: root.marked && (root.compact || PopupMenuSpace.touch);
+    in property <length> row-height: root.stacked ? max(56px, 3.8rem)
+        : root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
     // What shows when the list is empty, what stands under it, and what went
     // wrong.
     in property <string> empty-text;
@@ -47,7 +131,10 @@ export component AccountListCard inherits FormCard {
 
     // Where a row goes, and its switches, clear of the scroll bar.
     out property <length> row-width: rows.visible-width;
-    out property <length> column-width: 52px;
+    // Room for a switch of the look. Two headings side by side get more as far as
+    // that leaves the names enough of the row.
+    out property <length> column-width: max(52px, a-switch.natural-width + 8px,
+        root.columns.length > 1 ? min(root.width / 5, (first-whole.width + second-whole.width) / 2 + 8px) : 0px);
     out property <length> columns-x: root.row-width - root.columns.length * root.column-width - root.menu-width - 6px;
 
     // As tall as the card wants to be. On a lower page the list gets shorter.
@@ -63,6 +150,28 @@ export component AccountListCard inherits FormCard {
     clip: true;
 
     leave => { root.close(); }
+
+    a-switch := SwitchFace { visible: false; }
+
+    first-whole := ColumnHeading {
+        visible: false;
+        text: root.columns[0];
+    }
+    second-whole := ColumnHeading {
+        visible: false;
+        text: root.columns[1];
+    }
+
+    // The headings have the part of their size at which each shows whole over its
+    // own switch, the last one up to the end of the row. Letters of less than 11px
+    // are too small to read, so then the first one makes way instead.
+    private property <length> after-first: root.row-width - root.columns-x - root.column-width / 2;
+    private property <float> heading-scale: clamp(
+        root.columns.length > 1
+            ? min(2 * (root.column-width - 8px) / max(1px, first-whole.width + second-whole.width),
+                (root.after-first - 8px) / max(1px, first-whole.width / 2 + second-whole.width))
+            : 2 * root.after-first / max(1px, first-whole.width),
+        min(1, 11px / TypeScale.caption), 1);
 
     VerticalLayout {
         padding-top: 20px;
@@ -121,6 +230,7 @@ export component AccountListCard inherits FormCard {
             if root.loaded && root.search-label != "" : LineEdit {
                 height: root.compact ? LayoutMetrics.touch-target : 36px;
                 text <=> root.query;
+                text-kind: TextKind.search;
                 placeholder-text: root.search-label;
                 input-label: root.search-label;
                 show-leading-icon: true;
@@ -129,18 +239,28 @@ export component AccountListCard inherits FormCard {
                 edited(value) => { root.search(value); }
             }
 
-            if root.loaded : HorizontalLayout {
-                alignment: end;
-                padding-right: root.menu-width + 6px;
-                padding-bottom: 4px;
-                for column in root.columns : Text {
-                    width: root.column-width;
-                    text: column;
-                    color: AppTheme.muted;
-                    font-size: TypeScale.caption;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    accessible-role: none;
+            if root.loaded : heads := Rectangle {
+                // What stays between the two, if there are two.
+                property <length> gap: root.columns.length > 1 ? 8px : 0px;
+                property <float> share: min(1, (root.row-width - self.gap) / max(1px, first.preferred-width + second.preferred-width));
+
+                height: max(first-whole.preferred-height, second-whole.preferred-height) + 4px;
+
+                // Each is over its column as far as the end of the row and the
+                // other one let it, so that both show whole.
+                first := ColumnHeading {
+                    x: min(root.columns-x + (root.column-width - self.width) / 2, (root.columns.length > 1 ? second.x : root.row-width) - heads.gap - self.width);
+                    y: parent.height - 4px - self.height;
+                    text: root.columns[0];
+                    font-size: TypeScale.caption * root.heading-scale;
+                    share: heads.share;
+                }
+                second := ColumnHeading {
+                    x: min(root.columns-x + root.column-width + (root.column-width - self.width) / 2, root.row-width - self.width);
+                    y: parent.height - 4px - self.height;
+                    text: root.columns[1];
+                    font-size: TypeScale.caption * root.heading-scale;
+                    share: heads.share;
                 }
             }
         }

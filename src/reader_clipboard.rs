@@ -1,4 +1,4 @@
-//! Optional desktop formats; the Slint text clipboard remains the fallback.
+//! Formats beside plain text; the Slint text clipboard remains the fallback.
 use std::sync::Arc;
 
 #[cfg(desktop)]
@@ -19,10 +19,7 @@ pub fn set_html(html: &str, text: &str) -> bool {
             .is_some_and(|clipboard| clipboard.set_html(html, Some(text)).is_ok())
     });
     #[cfg(mobile)]
-    {
-        let _ = (html, text);
-        false
-    }
+    crate::platform::set_clipboard_html(html, text)
 }
 
 /// `text` with CRLF line ends, as Windows apps read the text on the clipboard, and as the
@@ -112,8 +109,9 @@ pub fn html() -> Option<String> {
     crate::platform::clipboard_html()
 }
 
-/// A picture on the clipboard, such as a screenshot, as a PNG file.
-pub fn image_png() -> Option<Arc<[u8]>> {
+/// A picture on the clipboard, such as a screenshot, as a PNG file. A phone may
+/// have it as a file of another kind that the composer takes.
+pub fn picture() -> Option<Arc<[u8]>> {
     #[cfg(desktop)]
     return CLIPBOARD.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -133,7 +131,7 @@ pub fn image_png() -> Option<Arc<[u8]>> {
         Some(Arc::from(png))
     });
     #[cfg(mobile)]
-    crate::platform::clipboard_image_png()
+    crate::platform::clipboard_picture()
 }
 
 pub fn set_primary(text: &str) {

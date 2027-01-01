@@ -42,6 +42,7 @@ export component ZoomControls inherits HorizontalBox {
             changed applied => { self.text = "\{round(root.zoom * 100)}%"; }
             changed revision => { self.text = "\{round(root.zoom * 100)}%"; }
             width: parent.width; height: parent.height;
+            text-kind: verbatim;
             enabled: root.available; input-label: @tr("Zoom percentage");
             text: "\{round(root.zoom * 100)}%";
             accepted(value) => { root.command("zoom-set:" + value); self.text = "\{round(root.zoom * 100)}%"; }

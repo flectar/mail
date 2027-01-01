@@ -1,0 +1,12 @@
+// How wide the names of the rail's destinations are, for a look that writes
+// them there and goes by them (`LayoutMetrics.product-rail-width`). A look's
+// measures can't ask for a text's size themselves.
+export global RailNames {
+    // What the widest word needs, or 0px where no name shows.
+    in property <length> least-width;
+}
+
+// The rail says it here (workspace-navigation.slint).
+export component RailNamesWidth {
+    in property <length> least-width <=> RailNames.least-width;
+}

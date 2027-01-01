@@ -3,7 +3,7 @@ import { TypeScale } from "../../typography.slint";
 import { Apple, MenuChevron, PopUpChevrons } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Glass, SidebarGlass } from "glass.slint";
-import { SidebarMaterial } from "tokens.slint";
+import { TabStripMetrics } from "tokens.slint";
 
 // What a MenuButton looks like in the Apple-style look
 // (docs/design-system.md, Looks). In a pane it is AppKit's pop-up button: a
@@ -38,9 +38,11 @@ export component MenuButtonFace inherits Rectangle {
     private property <length> radius: root.on-bar ? root.height / 2 : Apple.grown(root.border-radius, root.height);
     private property <color> ink: !root.enabled ? Apple.disabled-label : root.on-bar || root.toolbar ? Apple.on-glass : AppTheme.heading;
 
-    // The bar is the sidebar's own ground where one shows.
-    if root.on-bar && SidebarMaterial.shown : SidebarGlass { }
-    if root.on-bar && !SidebarMaterial.shown : Glass {
+    // A bar is the sidebar's own ground as far as that reaches.
+    private property <bool> on-sidebar: root.on-bar
+        && root.absolute-position.x < TabStripMetrics.sidebar-end;
+    if root.on-sidebar : SidebarGlass { }
+    if root.on-bar && !root.on-sidebar : Glass {
         shadow-blur: 12px;
         shadow-y: 2px;
     }

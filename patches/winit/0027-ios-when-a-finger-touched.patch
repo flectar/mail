@@ -1,0 +1,64 @@
+diff --git a/crates/winit/src/event.rs b/crates/winit/src/event.rs
+index 83100fb595..ef8141e3bd 100644
+--- a/crates/winit/src/event.rs
++++ b/crates/winit/src/event.rs
+@@ -883,6 +883,13 @@ pub struct Touch {
+     pub force: Option<Force>,
+     /// Unique identifier of a finger.
+     pub id: u64,
++    /// When the finger did so. A busy application gets to that later.
++    ///
++    /// ## Platform-specific
++    ///
++    /// - Only exists on **iOS**.
++    #[cfg(ios_platform)]
++    pub time: Instant,
+ }
+ 
+ /// Describes the force of a touch event
+diff --git a/crates/winit/src/platform_impl/ios/view.rs b/crates/winit/src/platform_impl/ios/view.rs
+index 418968c70c..e2d5a97322 100644
+--- a/crates/winit/src/platform_impl/ios/view.rs
++++ b/crates/winit/src/platform_impl/ios/view.rs
+@@ -1,10 +1,13 @@
+ #![allow(clippy::unnecessary_cast)]
+ use std::cell::{Cell, RefCell};
++use std::time::{Duration, Instant};
+ 
+ use objc2::rc::Retained;
+ use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+ use objc2::{declare_class, msg_send, msg_send_id, mutability, sel, ClassType, DeclaredClass};
+-use objc2_foundation::{CGFloat, CGPoint, CGRect, MainThreadMarker, NSObject, NSSet, NSString};
++use objc2_foundation::{
++    CGFloat, CGPoint, CGRect, MainThreadMarker, NSObject, NSProcessInfo, NSSet, NSString,
++};
+ use objc2_ui_kit::{
+     UICoordinateSpace, UIEvent, UIForceTouchCapability, UIGestureRecognizer,
+     UIGestureRecognizerDelegate, UIGestureRecognizerState, UIKeyInput, UIPanGestureRecognizer,
+@@ -478,6 +481,9 @@ impl WinitView {
+         let window = self.window().unwrap();
+         let mut touch_events = Vec::new();
+         let os_supports_force = app_state::os_capabilities().force_touch;
++        // UIKit counts the seconds that the system has been up.
++        let now = Instant::now();
++        let uptime = unsafe { NSProcessInfo::processInfo().systemUptime() };
+         for touch in touches {
+             let logical_location = touch.locationInView(None);
+             let touch_type = touch.r#type();
+@@ -525,6 +531,8 @@ impl WinitView {
+                     scale_factor as f64,
+                 )
+             };
++            let waited =
++                Duration::try_from_secs_f64(uptime - touch.timestamp()).unwrap_or_default();
+             touch_events.push(EventWrapper::StaticEvent(Event::WindowEvent {
+                 window_id: RootWindowId(window.id()),
+                 event: WindowEvent::Touch(Touch {
+@@ -533,6 +541,7 @@ impl WinitView {
+                     location: physical_location,
+                     force,
+                     phase,
++                    time: now.checked_sub(waited).unwrap_or(now),
+                 }),
+             }));
+         }
