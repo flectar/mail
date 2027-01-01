@@ -70,12 +70,23 @@ fn check_parts(mut raw: &[u8]) -> Result<usize> {
 }
 
 pub(super) fn parse(raw: &[u8]) -> Result<Option<Message<'_>>> {
-    check_parts(raw)?;
+    parse_with_reserve(raw, 0)
+}
+
+/// An outgoing detached signature adds the wrapper and the signature part.
+/// Reserve their places before asking the provider to sign anything.
+pub(super) fn parse_with_reserve(raw: &[u8], reserve: usize) -> Result<Option<Message<'_>>> {
+    let budget = MAX_PARTS.checked_sub(reserve).ok_or(Failure::Limit)?;
+    if check_parts(raw)? > budget {
+        return Err(Failure::Limit);
+    }
     let Some(parsed) = MessageParser::default().parse(raw) else {
         return Ok(None);
     };
     // Encoded message/rfc822 bodies only become visible after decoding.
-    tree_parts(&parsed)?;
+    if tree_parts(&parsed)? > budget {
+        return Err(Failure::Limit);
+    }
     Ok(Some(parsed))
 }
 

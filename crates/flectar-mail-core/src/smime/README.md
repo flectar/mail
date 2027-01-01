@@ -291,6 +291,50 @@ recovered bytes with the original and checks that changes to the content,
 tag, nonce or wrapped key fail. OpenSSL supplies the test provider and
 independent comparison.
 
+## Preparing signed mail
+
+`signing::sign` takes the composer's message and one selected personal
+certificate. It returns the Message-ID and the recipient copy. It has no
+connection to the Send command yet. The caller must authorize the From
+address on that account, keep the full delivery envelope separately and
+retain the signed bytes unchanged for retries. Cancellation or failure
+must stop delivery. There is no unsigned retry.
+
+The [protected headers](https://www.rfc-editor.org/rfc/rfc9788.html#section-5.2.1)
+inside the signed part carry the visible fields, including From, Subject,
+Date, recipients and Message-ID. Signing alone leaves these public.
+The Bcc field and all its continuations are absent from both copies.
+A message sent only to blind recipients keeps the builder's undisclosed
+group. The body and attachments use the same seven-bit conversion as
+other signed mail, before computing the digest.
+
+The selected certificate must name the From address, be current, permit
+[mail signing](https://www.rfc-editor.org/rfc/rfc8550.html#section-4.4.2)
+and pass the offline system check, including revocation. A missing status
+or an unavailable mail policy stops signing. This also keeps signing off
+on systems without a policy implementation. A CA certificate cannot
+serve as a personal identity. The provider can supply up to six issuing
+certificates in order, omitting the root. Each certificate has a 64 KiB
+limit. The prepared message reserves 768 KiB of the 32 MiB limit for
+the signature part and wrapper.
+
+The [detached signature](https://www.rfc-editor.org/rfc/rfc8551.html#section-3.5.3)
+uses SHA-256 with RSA PKCS#1 v1.5 (2048–8192 bits) or ECDSA P-256.
+The provider signs the [DER attribute set](https://www.rfc-editor.org/rfc/rfc5652.html#section-5.4)
+once, with content type, content digest, signing time, the
+[certificate identifier](https://www.rfc-editor.org/rfc/rfc5035.html#section-5.4.1)
+and the [algorithm identifiers](https://www.rfc-editor.org/rfc/rfc6211.html#section-3.1).
+It supplies no private key material to the core. There is no encryption
+key preference or capability advertisement until a receiving identity
+and its capabilities are known. The receiving code checks the finished
+message and the exact signer certificate before the caller gets any bytes.
+
+The manual S/MIME certificate workflow uses temporary keys on GitHub.
+OpenSSL supplies only the test provider's signing operation. The workflow
+checks both messages with the native mail policy and independently with
+`openssl cms -verify -cades` against the temporary root. It compares the
+signed bytes and changes the protected Subject to check rejection.
+
 ## Examples
 
 The signed bytes matched OpenSSL for all twelve signed messages from the

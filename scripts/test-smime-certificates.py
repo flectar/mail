@@ -67,7 +67,8 @@ def crl(issuer, output, *times):
 
 
 def request(name):
-    openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN=Mail trial {name}",
+    key = ["ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"] if name == "ec" else ["rsa:2048"]
+    openssl("req", "-new", "-newkey", *key, "-nodes", "-subj", f"/CN=Mail trial {name}",
             "-keyout", f"{name}.key", "-out", f"{name}.csr")
 
 
@@ -134,6 +135,12 @@ authorityInfoAccess=caIssuers;URI:{url}/issuer.der,OCSP;URI:{url}/ocsp""", *date
         assert Path("checked.bin").read_bytes() == Path("body").read_bytes()
         leaf = openssl("x509", "-in", "selected.pem", "-outform", "DER")
         assert leaf == Path(f"{name}.der").read_bytes()
+    issue("ec", "issuer", f"""basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=emailProtection
+subjectAltName=email:pat@example.test
+crlDistributionPoints=URI:{url}/issuer.crl
+authorityInfoAccess=caIssuers;URI:{url}/issuer.der,OCSP;URI:{url}/ocsp""")
     crl("root", "root.crl")
     crl("issuer", "stale.crl", "-crl_lastupdate", date(-2), "-crl_nextupdate", date(-1))
     openssl("ca", "-batch", "-config", "issuer.cnf", "-revoke", "revoked.pem")
@@ -143,16 +150,47 @@ authorityInfoAccess=caIssuers;URI:{url}/issuer.der,OCSP;URI:{url}/ocsp""", *date
     Path("lists.pem").write_bytes(chain)
     verify = ["verify", "-CAfile", "root.pem", "-untrusted", "issuer.pem", "-purpose", "smimesign",
               "-crl_check_all", "-CRLfile", "lists.pem"]
-    assert b": OK" in openssl(*verify, "normal.pem")
+    for name in ("normal", "ec"):
+        assert b": OK" in openssl(*verify, f"{name}.pem")
     bad = sp.run(["openssl", *verify, "revoked.pem"], capture_output=True, timeout=30)
     assert bad.returncode and b"certificate revoked" in bad.stderr, bad.stderr
     print("OpenSSL controls passed for the signed bytes, signer, valid and revoked chains", flush=True)
     if sys.platform == "darwin":
-        for name, ca in (("normal", "issuer"), ("unbound", "issuer"), ("revoked", "issuer"), ("issuer", "root")):
+        for name, ca in (("normal", "issuer"), ("ec", "issuer"), ("unbound", "issuer"),
+                         ("revoked", "issuer"), ("issuer", "root")):
             openssl("ocsp", "-index", f"{ca}.db", "-CA", f"{ca}.pem", "-rsigner", f"{ca}.pem",
                     "-rkey", f"{ca}.key", "-issuer", f"{ca}.pem", "-cert", f"{name}.pem",
                     "-no_nonce", "-ndays", "1", "-respout", f"{name}.ocsp")
     print("Created the signed fixtures and independent test CRLs in temporary storage", flush=True)
+
+
+def outgoing_mail(workspace):
+    test = "smime::signing::hosted::outgoing_mail"
+    result = sp.run(["cargo", "test", "--locked", "-p", "flectar-mail-core", "--lib",
+                     test, "--", "--ignored", "--exact", "--nocapture"],
+                    env={**os.environ, "MAIL_SIGN_DIR": str(Path.cwd())}, cwd=workspace, timeout=240,
+                    stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace")
+    print(result.stdout, flush=True)
+    result.check_returncode()
+    assert "test result: ok. 1 passed" in result.stdout
+    for name in ("normal", "ec"):
+        path = f"sent-{name}.eml"
+        wire = Path(path).read_bytes()
+        signed = Path(f"sent-{name}.mime").read_bytes()
+        assert b"hidden@example.test" not in wire and b"Bcc:" not in wire
+        # In verify mode the output is the content. Select binary file
+        # I/O for that output on Windows, keeping S/MIME canonicalization
+        # on input. -binary would change how the detached part is read.
+        verify = ["cms", "-verify", "-inform", "SMIME", "-CAfile", "root.pem",
+                  "-cades", "-outform", "DER", "-out", "checked.bin", "-in"]
+        openssl(*verify, path)
+        assert Path("checked.bin").read_bytes() == signed
+        assert wire.count(signed) == 1 and signed.count(b"Subject: Project notes") == 1
+        changed = signed.replace(b"Subject: Project notes", b"Subject: Revised notes")
+        Path("changed.eml").write_bytes(wire.replace(signed, changed))
+        bad = sp.run(["openssl", *verify, "changed.eml"], timeout=30, capture_output=True)
+        assert bad.returncode and b"verification failure" in bad.stderr.lower(), bad.stderr
+        print(f"OpenSSL verified the {name} message and refused a changed signed subject", flush=True)
 
 
 def encrypted_mail(workspace):
@@ -210,6 +248,7 @@ with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(("12
         os.chdir(temp)
         print(openssl("version").decode().strip(), flush=True)
         fixtures(f"http://127.0.0.1:{monitor.server_port}")
+        outgoing_mail(workspace)
         encrypted_mail(workspace)
     finally:
         os.chdir(workspace)

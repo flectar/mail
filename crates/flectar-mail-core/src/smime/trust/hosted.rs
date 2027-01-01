@@ -85,6 +85,16 @@ fn mail_certificates() {
         println!("SMIME {name} {result:?}");
         assert_eq!(result, reason);
     }
+    for name in ["normal", "ec"] {
+        let result = check_with(&sample(&format!("sent-{name}.eml")), |leaf, issuers| {
+            assert_eq!(leaf, sample(&format!("{name}.der")));
+            assert_eq!(issuers, &[sample("issuer.der")]);
+            policy("valid", name, leaf, issuers)
+        })
+        .unwrap();
+        println!("SMIME outgoing {name} {:?}", result.certificate_status);
+        assert_eq!(result.certificate_status, Accepted);
+    }
     assert!(
         failures.is_empty(),
         "unexpected mail policy results {failures:?}"

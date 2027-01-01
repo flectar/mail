@@ -377,6 +377,10 @@ fn verify(signer: &SignerInfo, cert: &Certificate, input: &Input<'_>) -> Result<
 }
 
 pub(super) fn rsa_modulus_len(key: &[u8]) -> Result<usize> {
+    Ok(rsa_modulus_bits(key)?.div_ceil(8))
+}
+
+pub(super) fn rsa_modulus_bits(key: &[u8]) -> Result<usize> {
     use der::asn1::UintRef;
     let mut reader = SliceReader::new(key)?;
     let len = reader.sequence(|r| -> Result<_> {
@@ -390,13 +394,13 @@ pub(super) fn rsa_modulus_len(key: &[u8]) -> Result<usize> {
         {
             return Err(Failure::Unsupported);
         }
-        Ok(n.as_bytes().len())
+        Ok(n.as_bytes().len() * 8 - n.as_bytes()[0].leading_zeros() as usize)
     })?;
     reader.finish()?;
     Ok(len)
 }
 
-const CMS_ALGORITHM_PROTECT: ObjectIdentifier =
+pub(super) const CMS_ALGORITHM_PROTECT: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.52");
 
 // RFC 6211 §3.1. Reject a MAC field, extra data or a different signature
