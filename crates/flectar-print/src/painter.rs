@@ -23,13 +23,37 @@ use std::{any::Any, collections::HashMap, sync::Arc};
 
 /// The fonts and pictures of a document. Each goes into the file once,
 /// whatever number of pages shows it.
-#[derive(Default)]
 pub(crate) struct Resources {
     fonts: HashMap<(u64, u32, Vec<NormalizedCoord>), Option<Font>>,
     images: HashMap<u64, Option<Image>>,
+    /// How much is drawn on all pages, and how much may be. A box is drawn on
+    /// each page it reaches, and the PDF writer keeps all of it until the end.
+    drawn: usize,
+    most_drawn: usize,
 }
 
 impl Resources {
+    pub(crate) fn new(most_drawn: usize) -> Self {
+        Self {
+            fonts: HashMap::new(),
+            images: HashMap::new(),
+            drawn: 0,
+            most_drawn,
+        }
+    }
+
+    /// Counts one more shape, clip or run of text, and says whether it may
+    /// still be drawn.
+    fn has_room(&mut self) -> bool {
+        self.drawn += 1;
+        !self.is_over()
+    }
+
+    /// Whether something was left out because there was too much.
+    pub(crate) fn is_over(&self) -> bool {
+        self.drawn > self.most_drawn
+    }
+
     fn font(&mut self, font: &FontData, coords: &[NormalizedCoord]) -> Option<Font> {
         self.fonts
             .entry((font.data.id(), font.index, coords.to_vec()))
@@ -161,7 +185,7 @@ impl<'p, 's> PageScene<'p, 's> {
     fn note(&mut self, brush: &PaintRef<'_>, place: Option<Rect>) -> bool {
         let white =
             matches!(brush, Paint::Solid(color) if color.to_rgba8().to_u8_array()[..3] == [255; 3]);
-        let here = self.is_here(place);
+        let here = self.is_here(place) && self.resources.has_room();
         self.drawn |= here && !white;
         here
     }
@@ -411,6 +435,7 @@ impl PaintScene for PageScene<'_, '_> {
     fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
         let place = placed(transform, clip.bounding_box());
         let open = self.is_here(place) && place.is_some_and(|place| !place.is_zero_area());
+        let open = open && self.resources.has_room();
         let clip = path(clip)
             .filter(|_| open)
             .and_then(|clip| clip.transform(matrix(transform)));
@@ -546,6 +571,9 @@ impl PaintScene for PageScene<'_, '_> {
         let Some((paint, opacity)) = self.paint(&brush.into(), Affine::IDENTITY) else {
             return;
         };
+        if !self.resources.has_room() {
+            return;
+        }
         self.drawn = true;
         let opacity = unit(opacity.get() * brush_alpha);
         let Some(font) = self.resources.font(font, coords) else {

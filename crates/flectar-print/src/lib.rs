@@ -56,6 +56,9 @@ pub struct Part<'d> {
 /// of a message for all of it.
 const MOST_PAGES: f32 = 1000.0;
 
+/// The most shapes, clips and runs of text on all pages of a message together.
+const MOST_DRAWN: usize = 1_000_000;
+
 /// A page at the end of `pdf`, and what `draw` says about it. When the PDF
 /// writer is dropped it checks that all it opened is closed. After a panic in
 /// `draw` that would be a second one, which ends the app. So it is left alone
@@ -77,6 +80,15 @@ fn on_page<T>(
 /// width decides how large a CSS pixel is on the paper to break the pages.
 /// `cancelled` is asked before each page.
 pub fn write(
+    parts: &mut [Part<'_>],
+    paper: Paper,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Vec<u8>, usize), Unwritten> {
+    write_at_most(MOST_DRAWN, parts, paper, cancelled)
+}
+
+fn write_at_most(
+    most_drawn: usize,
     parts: &mut [Part<'_>],
     paper: Paper,
     cancelled: impl Fn() -> bool,
@@ -113,7 +125,7 @@ pub fn write(
         let settings = PageSettings::from_wh(paper.width, paper.height)
             .ok_or_else(|| failed("no such paper"))?;
         let (start, end) = (page[0] as f32, page[1] as f32);
-        Ok(on_page(pdf, settings, |surface| {
+        let drawn = on_page(pdf, settings, |surface| {
             let mut drawn = false;
             for (part, (top, zoom)) in parts.iter_mut().zip(&places) {
                 // What of the page this part covers, in pixels of the page.
@@ -150,18 +162,26 @@ pub fn write(
                 surface.pop();
             }
             drawn
-        }))
+        });
+        if resources.is_over() {
+            return Err(failed("too much to draw"));
+        }
+        Ok(drawn)
     };
 
     // A message may end in empty room, such as that of a blocked picture. It gets no paper.
     while let [_, .., from, to] = pages[..] {
-        if draw(&mut Document::new(), &mut Resources::default(), &[from, to])? {
+        if draw(
+            &mut Document::new(),
+            &mut Resources::new(most_drawn),
+            &[from, to],
+        )? {
             break;
         }
         pages.pop();
     }
     let mut pdf = Document::new();
-    let mut resources = Resources::default();
+    let mut resources = Resources::new(most_drawn);
     for page in pages.windows(2) {
         draw(&mut pdf, &mut resources, page)?;
     }
@@ -177,6 +197,40 @@ pub fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blitz_dom::DocumentConfig;
+    use blitz_html::HtmlDocument;
+    use blitz_traits::shell::{ColorScheme, Viewport};
+
+    #[test]
+    fn a_message_with_too_much_to_draw_is_refused() {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(200, 200, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        };
+        // Each box is on each of the ten pages.
+        let boxes = "<div style='height:2000px;background:red;padding:1px'>".repeat(5);
+        let mut document = HtmlDocument::from_html(&boxes, config);
+        document.resolve(0.0);
+        let mut written = |most_drawn| {
+            let part = Part {
+                document: &mut document,
+                width: 200.0,
+                height: 2000.0,
+            };
+            let paper = Paper {
+                width: 200.0,
+                height: 200.0,
+                left: 0.0,
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+            };
+            write_at_most(most_drawn, &mut [part], paper, || false).map(|(_, pages)| pages)
+        };
+        assert_eq!(written(200), Ok(10));
+        let refused = Err(Unwritten::Failed("too much to draw".into()));
+        assert_eq!(written(40), refused);
+    }
 
     #[test]
     fn a_panic_on_a_page_can_be_caught() {
