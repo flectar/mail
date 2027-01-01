@@ -66,7 +66,7 @@ fn extent(outline: &str, axis: usize) -> (f32, f32) {
         .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
         .filter_map(|number| number.parse().ok())
         .collect();
-    let places = numbers.chunks_exact(2).map(|point| point[axis]);
+    let places = numbers.as_chunks::<2>().0.iter().map(|point| point[axis]);
     places.fold((f32::MAX, f32::MIN), |(low, high), place| {
         (low.min(place), high.max(place))
     })
