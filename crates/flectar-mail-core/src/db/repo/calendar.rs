@@ -3162,6 +3162,16 @@ pub(crate) fn reread_links(conn: &Connection) -> Result<()> {
     }
 }
 
+/// Whether a stored event with `sequence` and `dtstamp` is a later version
+/// than its copy, which a server's keeps when a message changes the event
+/// (see [`apply_request`]). That takes a message of the same SEQUENCE too
+/// when the copy doesn't say when it was written.
+fn newer_than_copy(copy: &StoredTimes, sequence: i64, dtstamp: Option<i64>) -> bool {
+    sequence > copy.sequence
+        || (sequence == copy.sequence
+            && dtstamp.is_some_and(|new| copy.dtstamp_ms.is_none_or(|old| new > old)))
+}
+
 /// Takes the times of the stored events from their copy again where it has
 /// them in a time zone known by its Windows name alone, which were read on
 /// this device's clock before (see [`StoredTimes`]). What names a date of a
@@ -3169,8 +3179,11 @@ pub(crate) fn reread_links(conn: &Connection) -> Result<()> {
 /// up. A reminder stays as it was answered, and shows again at the right time.
 ///
 /// An event whose time was changed here and waits to go up keeps it. So does
-/// one on this device alone whose time may have been changed here, and one
-/// that Outlook has, where it is at the time stored.
+/// one on this device alone whose time may have been changed here, one that
+/// Outlook has, where it is at the time stored, and one that a message moved
+/// after its copy was written (see [`newer_than_copy`]). The last stays only
+/// when its time isn't the copy's on this device's clock. Otherwise the
+/// message changed something else, such as its end.
 pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
     let ids = conn
         .prepare(
@@ -3185,7 +3198,10 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
         .query_map([EditedFields::TIMES.bits()], |row| row.get::<_, i64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut stored = conn.prepare(
-        "SELECT ical_uid, starts_at, ends_at, ical_raw, calendar_id IS NULL AND is_local = 1
+        // Without an organizer it is the user's to change, wherever it is from.
+        "SELECT ical_uid, starts_at, ends_at, ical_raw,
+                calendar_id IS NULL AND (is_local = 1 OR COALESCE(organizer, '') = ''),
+                sequence, dtstamp
          FROM calendar_events WHERE id = ?1",
     )?;
     let mut waiting = conn.prepare(
@@ -3197,15 +3213,18 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
     // The events of one file all have it as their copy.
     let mut file = (String::new(), false);
     for id in ids {
-        let (uid, starts_at, ends_at, raw, on_device) = stored.query_row([id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, bool>(4)?,
-            ))
-        })?;
+        let (uid, starts_at, ends_at, raw, on_device, sequence, dtstamp) =
+            stored.query_row([id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, bool>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                ))
+            })?;
         if raw != file.0 {
             let named = crate::calendar::stored_times::has_windows_names(&raw);
             file = (raw, named);
@@ -3213,18 +3232,21 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
         let (raw, true) = (&file.0, file.1) else {
             continue;
         };
-        let Some(read) =
-            StoredTimes::of(raw, &uid, starts_at).filter(|read| read.read_here || !on_device)
-        else {
+        let Some(read) = StoredTimes::of(raw, &uid, starts_at) else {
             continue;
         };
+        let newer = newer_than_copy(&read, sequence, dtstamp);
+        if !read.read_here && (on_device || newer) {
+            continue;
+        }
+        let ends_now = read.end_now(starts_at, ends_at, newer);
         let copy = read.renamed(raw, &uid);
-        if copy.is_some() || (read.starts_at, read.ends_at) != (starts_at, ends_at) {
+        if copy.is_some() || (read.starts_at, ends_now) != (starts_at, ends_at) {
             conn.execute(
                 "UPDATE calendar_events SET starts_at = ?2, ends_at = ?3,
                     ical_raw = COALESCE(?4, ical_raw)
                  WHERE id = ?1",
-                params![id, read.starts_at, read.ends_at, copy],
+                params![id, read.starts_at, ends_now, copy],
             )?;
         }
         let names = waiting

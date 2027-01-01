@@ -25,6 +25,8 @@ pub(crate) struct StoredTimes {
     pub(crate) ends_at: Option<i64>,
     /// Whether the time stored is the copy's on this device's clock.
     pub(crate) read_here: bool,
+    pub(crate) sequence: i64,
+    pub(crate) dtstamp_ms: Option<i64>,
     series: Option<Series>,
 }
 
@@ -123,8 +125,26 @@ impl StoredTimes {
             starts_at: event.starts_at_ms,
             ends_at: event.ends_at_ms,
             read_here: read_here(component, event),
+            sequence: event.sequence,
+            dtstamp_ms: event.dtstamp_ms,
             series,
         })
+    }
+
+    /// When the event ends now, which was stored from `starts_at` to
+    /// `ends_at`: where the copy has it, or as long after its start as it was
+    /// when `changed` says that the copy doesn't know its length.
+    pub(crate) fn end_now(
+        &self,
+        starts_at: i64,
+        ends_at: Option<i64>,
+        changed: bool,
+    ) -> Option<i64> {
+        if changed {
+            ends_at.map(|end| self.starts_at + (end - starts_at))
+        } else {
+            self.ends_at
+        }
     }
 
     /// The name now of the occurrence of the series in `raw` that was named

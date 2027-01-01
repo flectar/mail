@@ -1921,6 +1921,15 @@ mod tests {
         assert_eq!(conn.execute(&sql, [uid]).unwrap(), 1);
     }
 
+    fn times(conn: &Connection) -> Vec<(String, i64, Option<i64>)> {
+        conn.prepare("SELECT ical_uid, starts_at, ends_at FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
     #[test]
     fn stored_events_take_the_time_of_the_windows_zone_they_name() {
         let mut conn = before_windows_times();
@@ -2060,8 +2069,8 @@ mod tests {
             let events: Vec<_> = times.iter().map(|times| (*name, *times)).collect();
             conn.execute(
                 "INSERT INTO calendar_events (account_id, calendar_id, caldav_href, ical_uid,
-                    is_local, dirty, edited_fields, starts_at, ical_raw)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5 <> 0, ?5, ?6, ?7)",
+                    is_local, dirty, edited_fields, starts_at, ical_raw, organizer)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5 <> 0, ?5, ?6, ?7, 'host@example.com')",
                 rusqlite::params![
                     calendar,
                     on_server.then_some(name),
@@ -2115,6 +2124,96 @@ mod tests {
         assert_eq!(
             starts(&conn),
             [("first".to_owned(), right), ("second".to_owned(), right)]
+        );
+    }
+
+    #[test]
+    fn a_stored_meeting_keeps_the_time_a_newer_message_gave_it() {
+        const HOUR: i64 = 3_600_000;
+        let mut conn = before_windows_times();
+        let stamp = "DTSTAMP:20270101T080000Z\r\n";
+        let (stamped, later) = (at("20270101T080000Z"), at("20270102T080000Z"));
+        let here = at("20270105T100000");
+        let moved = at("20270107T123000Z");
+        let elsewhere = at("20270105T093000Z");
+        let right = at("20270105T180000Z");
+        // (name, whether its copy says when it was written, columns)
+        for (name, has_stamp, columns) in [
+            (
+                "sequence",
+                true,
+                format!("sequence = 2, starts_at = {moved}"),
+            ),
+            (
+                "stamp",
+                true,
+                format!("sequence = 1, dtstamp = {later}, starts_at = {moved}"),
+            ),
+            (
+                "no stamp",
+                false,
+                format!("sequence = 1, dtstamp = {later}, starts_at = {moved}"),
+            ),
+            // Its calendar isn't kept here any more.
+            (
+                "message",
+                true,
+                format!(
+                    "sequence = 2, starts_at = {moved}, calendar_id = NULL, caldav_href = NULL,
+                     message_id = 5, organizer = 'host@example.com'"
+                ),
+            ),
+            // Nor is that of one without an organizer, which the user moved.
+            (
+                "own",
+                true,
+                format!(
+                    "sequence = 1, starts_at = {moved}, calendar_id = NULL, caldav_href = NULL,
+                     message_id = 6"
+                ),
+            ),
+            // A newer version that moved its end alone.
+            ("longer", true, format!("sequence = 2, starts_at = {here}")),
+            // No newer than its copy.
+            (
+                "same",
+                true,
+                format!("sequence = 1, dtstamp = {stamped}, starts_at = {elsewhere}"),
+            ),
+        ] {
+            let raw = calendar_with(&[(
+                name,
+                &format!(
+                    "SEQUENCE:1\r\n{}DTSTART;TZID=Pacific Standard Time:20270105T100000\r\n\
+                     DTEND;TZID=Pacific Standard Time:20270105T110000",
+                    if has_stamp { stamp } else { "" }
+                ),
+            )]);
+            store(&conn, name, &raw, &columns);
+        }
+        conn.execute_batch(
+            "UPDATE calendar_events SET ends_at = starts_at + 5400000;
+             UPDATE calendar_events SET ends_at = starts_at + 3600000 WHERE ical_uid = 'same';",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let long = HOUR + HOUR / 2;
+        assert_eq!(
+            times(&conn),
+            [
+                ("sequence", moved, long),
+                ("stamp", moved, long),
+                ("no stamp", moved, long),
+                ("message", moved, long),
+                ("own", moved, long),
+                ("longer", right, long),
+                ("same", right, HOUR),
+            ]
+            .map(|(name, start, length)| (
+                name.to_owned(),
+                start,
+                Some(start + length)
+            ))
         );
     }
 }
