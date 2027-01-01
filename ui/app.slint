@@ -1737,6 +1737,7 @@ export component AppWindow inherits Window {
     // RECURRENCE-ID (else empty).
     callback calendar-edit-event(int, string);
     callback calendar-delete-event(int, string);
+    callback calendar-duplicate-event(int, string);
     // Saves the event in the editor, whose times are in CalendarEditorTimes;
     // the argument is whether the change is for every event in a repeating
     // series.
@@ -3442,6 +3443,7 @@ export component AppWindow inherits Window {
             new-event => { root.calendar-open-editor(); }
             edit-event(event-id, occurrence) => { root.calendar-edit-event(event-id, occurrence); }
             delete-event(event-id, occurrence) => { root.calendar-delete-event(event-id, occurrence); }
+            duplicate-event(event-id, occurrence) => { root.calendar-duplicate-event(event-id, occurrence); }
             answer-event(event-id, response, occurrence) => { root.calendar-answer-event(event-id, response, occurrence); }
             reveal-event: root.calendar-reveal-event;
             reveal-request: root.calendar-reveal-request;

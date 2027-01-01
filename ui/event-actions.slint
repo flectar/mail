@@ -1,0 +1,20 @@
+// How an event can be taken away.
+export enum EventEnding {
+    // It can't be.
+    none,
+    // It is the user's to delete.
+    delete,
+    // Someone else cancelled it, and the user takes it out of their calendar.
+    remove,
+}
+
+// What may be done with an event, for its details and its menu alike.
+export global EventActions {
+    public pure function ending(deletable: bool, removable: bool) -> EventEnding {
+        return deletable ? EventEnding.delete : removable ? EventEnding.remove : EventEnding.none;
+    }
+    public pure function ending-label(ending: EventEnding) -> string {
+        return ending == EventEnding.delete ? @tr("Delete")
+            : ending == EventEnding.remove ? @tr("Remove from calendar") : "";
+    }
+}

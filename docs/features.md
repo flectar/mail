@@ -1332,6 +1332,19 @@ On a computer, or a tablet held sideways, the calendar shows a day, a week, a
 month or an agenda. **Day** has the hours of one day, and the arrows move by a
 day. In the day and week views, a line across today shows the current time.
 
+Right-click an event in any of these views, or hold a finger on it, to edit,
+duplicate or delete it. In the agenda the menu key and Shift+F10 open the same
+menu for the event the arrow keys chose. What an event doesn't allow, such as
+editing someone else's, its menu doesn't allow either.
+
+**Duplicate** opens a new event with the title, place, description, categories,
+reminders and times of the one you chose, in the same calendar if that takes new
+events. Nothing is saved until you choose **Create** or **Send**. A copy of a
+meeting you organize has its guests in the attendees field, without their old
+answers, and a copy of someone else's meeting has none. A copy of one event of a
+repeating series doesn't repeat. The copy doesn't keep the event's own meeting
+link, but a link in the place or the description stays there.
+
 The filter button beside **Today**, or below it on a phone held upright, chooses
 which calendars every view shows. The button stays marked while any are hidden.
 The choice is kept for the next start and holds on this device alone. Hidden

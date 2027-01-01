@@ -70,6 +70,7 @@ mod document_preview;
 pub mod documents;
 mod email_document;
 mod emoji_font;
+mod event_copy;
 mod event_from_message;
 #[cfg(test)]
 mod event_from_message_tests;
@@ -4626,6 +4627,49 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.global::<CalendarEditorForm>()
             .invoke_request_category_suggestions();
         app.set_calendar_editor_open(true);
+    });
+
+    let app_weak = app.as_weak();
+    let calendar_for_copy = Rc::clone(&calendar_state);
+    let runtime_for_copy = runtime.clone();
+    let inbox_for_copy = Rc::clone(&state);
+    app.on_calendar_duplicate_event(move |event_id, occurrence| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        // As for an edit, but any event can be copied.
+        let occurrence = occurrence.parse::<i64>().ok();
+        let event = calendar_for_copy
+            .borrow()
+            .events
+            .iter()
+            .find(|event| {
+                event.id == event_id && (occurrence.is_none() || event.recurrence_id == occurrence)
+            })
+            .cloned();
+        // A sync can take it away while its menu is open.
+        let Some(event) = event else {
+            return;
+        };
+        let Some(core) = inbox_for_copy.borrow().core.clone() else {
+            undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
+            return;
+        };
+        let id = i64::from(event.id);
+        let read = runtime_for_copy.block_on(async {
+            let details = core.event_editor_details(id, occurrence).await?;
+            let reminders = core.event_reminder_choice(id, occurrence).await?;
+            let guests = core
+                .guests_for_copy(id, event.attendee_addresses.clone())
+                .await?;
+            Ok::<_, String>((details, reminders.minutes, guests))
+        });
+        let Some((details, reminders, guests)) = calendar_editor_details_or_warn(&app, read) else {
+            return;
+        };
+        calendar_for_copy.borrow_mut().prefill =
+            Some(event_copy::prefill(&event, details, reminders, &guests));
+        app.invoke_calendar_open_editor();
     });
 
     let app_weak = app.as_weak();

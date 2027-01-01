@@ -4193,6 +4193,43 @@ async fn change_events(core: &Core, set: &'static str) {
         .unwrap();
 }
 
+/// A copy of a meeting invites its guests again, without the user, and a copy
+/// of someone else's meeting invites nobody.
+#[tokio::test]
+async fn a_copy_invites_the_guests_of_the_users_own_meeting() {
+    let others = meeting().replace(
+        "mailto:owner@calendar.example\r\nATT",
+        "mailto:boss@calendar.example\r\nATT",
+    );
+    assert_ne!(others, meeting());
+    for (raw, expected) in [
+        (
+            meeting(),
+            vec![
+                "guest@calendar.example",
+                "client@elsewhere.example",
+                "nobody@elsewhere.example",
+            ],
+        ),
+        (others, vec![]),
+    ] {
+        let (_temp, core, id) = core(&raw).await;
+        let attendees = listed(&core, id)
+            .await
+            .attendees
+            .into_iter()
+            .map(|attendee| Address {
+                name: attendee.name,
+                email: attendee.email,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(attendees.len(), 4);
+        let guests = core.guests_for_copy(id, attendees).await.unwrap();
+        let guests: Vec<_> = guests.iter().map(|guest| guest.email.as_str()).collect();
+        assert_eq!(guests, expected);
+    }
+}
+
 /// The deletion goes up without an edit that still waits, so the server
 /// tells the guests its copy has.
 #[tokio::test]

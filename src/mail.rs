@@ -5275,6 +5275,18 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Whom a copy of an event invites (see [`Core::guests_for_copy`]).
+    pub async fn guests_for_copy(
+        &self,
+        event_id: i64,
+        attendees: Vec<flectar_mail_core::models::Address>,
+    ) -> Result<Vec<flectar_mail_core::models::Address>, String> {
+        self.core
+            .guests_for_copy(event_id, attendees)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn delete_event(&self, event_id: i64) -> Result<(), String> {
         self.core
             .delete_event(event_id, false)

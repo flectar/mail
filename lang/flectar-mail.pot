@@ -191,6 +191,7 @@ msgstr ""
 
 #: ui/address-books.slint
 #: ui/calendars.slint
+#: ui/components/event-menu.slint
 #: ui/device-sync.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/files-view.slint
@@ -1068,8 +1069,8 @@ msgstr ""
 #: ui/app.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/email-templates.slint
-#: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/delete-question.slint
+#: ui/event-actions.slint
 #: ui/views/files-view.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Delete"
@@ -6042,6 +6043,7 @@ msgid "Search sender addresses"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint
+#: ui/components/event-menu.slint
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Edit"
@@ -8698,6 +8700,11 @@ msgstr ""
 msgid "Delete this template from this device?"
 msgstr ""
 
+#. In an event's menu. Opens a new event with the same details.
+#: ui/components/event-menu.slint
+msgid "Duplicate"
+msgstr ""
+
 #: ui/components/event-reminder-settings.slint
 msgid "Default reminder"
 msgstr ""
@@ -8986,7 +8993,7 @@ msgid "Decline"
 msgstr ""
 
 #: ui/components/invitation-card.slint
-#: ui/dialogs/calendar-details-dialog.slint
+#: ui/event-actions.slint
 msgid "Remove from calendar"
 msgstr ""
 

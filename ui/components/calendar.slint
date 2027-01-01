@@ -9,7 +9,9 @@ import { CalendarFiles } from "../calendar-files.slint";
 import { CalendarSubscriptions } from "../calendar-subscriptions.slint";
 import { FloatingActionButton, IconButton, ToolbarIconButton } from "controls.slint";
 import { CalendarDetailsDialog } from "../dialogs/calendar-details-dialog.slint";
+import { EventActions, EventEnding } from "../event-actions.slint";
 import { CancellationNotice, EventDeletion } from "../event-deletion.slint";
+import { EventHit, EventMenu } from "event-menu.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
@@ -88,6 +90,8 @@ export component CalendarEvent inherits Rectangle {
     // the text: a title struck through is a cancelled event's.
     in property <length> now-y: -1px;
     callback clicked;
+    // Its menu is wanted at this point of the window.
+    callback menu-wanted(x: length, y: length);
 
     border-radius: LayoutMetrics.corner-base * 0.7;
     border-width: root.pending ? 1.5px : 1px;
@@ -138,13 +142,11 @@ export component CalendarEvent inherits Rectangle {
         font-size: TypeScale.caption;
         overflow: elide;
     }
-    event-hit := TouchArea {
-        accessible-role: button;
+    event-hit := EventHit {
         accessible-label: @tr("View details for {}", root.title);
         accessible-description: root.spoken;
-        accessible-action-default => { root.clicked(); }
-        clicked => { root.clicked(); }
-        mouse-cursor: ControlMetrics.press-cursor;
+        activated => { root.clicked(); }
+        menu-wanted(x, y) => { root.menu-wanted(x, y); }
     }
 }
 
@@ -582,6 +584,8 @@ export component FunctionalCalendarView inherits Rectangle {
     // repeating event the occurrence its RECURRENCE-ID names (else empty).
     callback edit-event(int, string);
     callback delete-event(int, string);
+    // Open a new event with what this one says.
+    callback duplicate-event(int, string);
     // Answer the invitation with this id: "accepted", "tentative" or
     // "declined", and for one occurrence its RECURRENCE-ID (else empty).
     callback answer-event(int, string, string);
@@ -595,8 +599,11 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <bool> editor-open: false;
     changed editor-open => { root.take-focus-back(); }
     changed detail-open => { root.take-focus-back(); }
+    // An event's menu asks it without the details.
+    changed delete-confirmation-open => { root.take-focus-back(); }
+    private property <bool> dialog-shown: root.editor-open || root.detail-open || root.delete-confirmation-open;
     function take-focus-back() {
-        if !root.editor-open && !root.detail-open && root.view-mode != "agenda" { calendar-start.focus(); }
+        if !root.dialog-shown && root.view-mode != "agenda" { calendar-start.focus(); }
     }
     // From here Tab goes to the calendar's first control.
     calendar-start := FocusScope {
@@ -673,6 +680,8 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <string> detail-my-answer: "";
     private property <bool> detail-repeats: false;
     private property <string> detail-recurrence-id: "";
+    // The date a change is of, or empty for a whole event.
+    private property <string> detail-occurrence: root.detail-repeats ? root.detail-recurrence-id : "";
     // A series whose rule isn't read here. It shows once and is deleted whole.
     private property <bool> detail-only-whole: root.detail-recurrence != "" && root.detail-recurrence-id == "";
     // Whether the guests hear of the deletion the question is about.
@@ -757,6 +766,44 @@ export component FunctionalCalendarView inherits Rectangle {
     }
 
     function show-event(event: CalendarEventRow) {
+        root.take-event(event);
+        EventReminderChoice.load(event.id, event.recurrence-id);
+        root.detail-open = true;
+    }
+
+    // What an event's details and its menu do with it.
+    function edit(event: CalendarEventRow) {
+        root.take-event(event);
+        root.edit-taken();
+    }
+
+    function duplicate(event: CalendarEventRow) {
+        root.take-event(event);
+        root.duplicate-event(root.detail-event-id, root.detail-occurrence);
+    }
+
+    function end(event: CalendarEventRow) {
+        root.take-event(event);
+        root.end-taken();
+    }
+
+    function edit-taken() {
+        root.detail-open = false;
+        root.edit-event(root.detail-event-id, root.detail-occurrence);
+    }
+
+    // Asks before it deletes one. A cancelled one just leaves the calendar.
+    function end-taken() {
+        if EventActions.ending(root.detail-event-deletable, root.detail-removable) == EventEnding.delete {
+            root.detail-notice = EventDeletion.notice(root.detail-event-id, root.detail-occurrence);
+            root.delete-confirmation-open = true;
+        } else {
+            root.detail-open = false;
+            root.delete-event(root.detail-event-id, "");
+        }
+    }
+
+    function take-event(event: CalendarEventRow) {
         root.detail-kind = "event";
         root.detail-title = event.title;
         root.detail-subtitle = event.provider == "subscription" ? CalendarSubscriptions.published
@@ -788,8 +835,6 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-my-answer = event.rsvp-status;
         root.detail-repeats = event.recurrence != "" && event.recurrence-id != "";
         root.detail-recurrence-id = event.recurrence-id;
-        EventReminderChoice.load(event.id, event.recurrence-id);
-        root.detail-open = true;
     }
 
     // An invitation still waiting for the user's answer.
@@ -1125,6 +1170,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         title-color: root.event-ink(bar.event, root.title-color);
                         detail-color: root.event-ink(bar.event, root.body-color);
                         clicked => { root.show-event(bar.event); }
+                        menu-wanted(x, y) => { event-menu.open-for(bar.event, x, y, false); }
                     }
                     for day[index] in root.week-days : DayMoreButton {
                         count: day.more-from[root.strip-lanes];
@@ -1215,6 +1261,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     detail-color: root.event-ink(block.event, root.body-color);
                     now-y: root.now-shown && root.week-days[block.column].is-today ? root.now-y - self.y : -1px;
                     clicked => { root.show-event(block.event); }
+                    menu-wanted(x, y) => { event-menu.open-for(block.event, x, y, false); }
                 }
             }
         }
@@ -1278,13 +1325,11 @@ export component FunctionalCalendarView inherits Rectangle {
                     vertical-alignment: center;
                 }
                 if root.faded(bar.event) : Rectangle { x: chip-title.x; y: parent.height / 2; width: min(chip-title.width, chip-title.preferred-width); height: 1px; background: chip-title.color; }
-                bar-hit := TouchArea {
-                    accessible-role: button;
+                bar-hit := EventHit {
                     accessible-label: @tr("View details for {}", bar.event.title);
                     accessible-description: root.spoken(bar.event) + (bar.event.detail != "" ? " · " + bar.event.detail : "");
-                    accessible-action-default => { root.show-event(bar.event); }
-                    clicked => { root.show-event(bar.event); }
-                    mouse-cursor: ControlMetrics.press-cursor;
+                    activated => { root.show-event(bar.event); }
+                    menu-wanted(x, y) => { event-menu.open-for(bar.event, x, y, false); }
                 }
             }
             for day[index] in root.month-days : DayMoreButton {
@@ -1531,13 +1576,11 @@ export component FunctionalCalendarView inherits Rectangle {
                     agenda-title := Text { x: 14px; y: 8px; width: parent.width - 28px; height: max(24px, self.preferred-height); text: event.title; color: root.event-ink(event, root.title-color); font-size: TypeScale.body-large; font-weight: 700; overflow: elide; vertical-alignment: center; }
                     if root.faded(event) : Rectangle { x: agenda-title.x; y: agenda-title.y + agenda-title.height / 2; width: min(agenda-title.width, agenda-title.preferred-width); height: 1px; background: agenda-title.color; }
                     agenda-detail := Text { x: 14px; y: agenda-title.y + agenda-title.height + 2px; width: parent.width - 28px; height: max(20px, self.preferred-height); text: root.state(event) != "" ? root.state(event) + " · " + event.detail : event.detail; color: root.event-ink(event, root.body-color); font-size: TypeScale.secondary; overflow: elide; vertical-alignment: center; }
-                    TouchArea {
-                        accessible-role: button;
+                    EventHit {
                         accessible-label: @tr("View details for {}", event.title);
                         accessible-description: root.spoken(event);
-                        accessible-action-default => { root.show-event(event); }
-                        clicked => { root.show-event(event); }
-                        mouse-cursor: ControlMetrics.press-cursor;
+                        activated => { root.show-event(event); }
+                        menu-wanted(x, y) => { event-menu.open-for(event, x, y, false); }
                     }
                 }
                 Rectangle {
@@ -1599,7 +1642,7 @@ export component FunctionalCalendarView inherits Rectangle {
         changed scroll-offset => { root.page-content-y = self.scroll-offset; }
         scrolled => { bars-scroll.user-scrolled(); }
         // The editor can open from an event's details, which close for it.
-        private property <bool> form-open: root.editor-open || root.detail-open;
+        private property <bool> form-open: root.dialog-shown;
         changed form-open => {
             if !self.form-open { self.focus-list(); }
         }
@@ -1611,10 +1654,17 @@ export component FunctionalCalendarView inherits Rectangle {
         selected-date: root.selected-date;
         period-title: root.month-title;
         event-clicked(event) => { root.show-event(event); }
+        event-menu-wanted(event, x, y, keyboard) => { event-menu.open-for(event, x, y, keyboard); }
         new-event => { root.new-event(); }
         clear-filters => { root.clear-agenda-filters(); }
     }
     }
+    }
+
+    event-menu := EventMenu {
+        edit => { root.edit(self.event); }
+        duplicate => { root.duplicate(self.event); }
+        end => { root.end(self.event); }
     }
 
     more-menu := PopupMenu {
@@ -1685,16 +1735,20 @@ export component FunctionalCalendarView inherits Rectangle {
                         day-list-name := Text { x: 20px; y: 8px; width: parent.width - 28px; height: max(20px, self.preferred-height); text: event.title; color: ControlMetrics.contrast && day-list-hit.has-hover ? ControlMetrics.contrast-ink : root.event-ink(event, root.title-color); font-size: TypeScale.secondary; font-weight: 700; overflow: elide; vertical-alignment: center; }
                         if root.faded(event) : Rectangle { x: day-list-name.x; y: day-list-name.y + day-list-name.height / 2; width: min(day-list-name.width, day-list-name.preferred-width); height: 1px; background: day-list-name.color; }
                         day-list-detail := Text { x: 20px; y: day-list-name.y + day-list-name.height + 2px; width: parent.width - 28px; height: max(16px, self.preferred-height); text: root.state(event) != "" ? root.state(event) + " · " + event.detail : event.detail; color: ControlMetrics.contrast && day-list-hit.has-hover ? ControlMetrics.contrast-ink : root.secondary-color; font-size: TypeScale.caption; overflow: elide; vertical-alignment: center; }
-                        day-list-hit := TouchArea {
-                            accessible-role: button;
+                        day-list-hit := EventHit {
                             accessible-label: @tr("View details for {}", event.title);
                             accessible-description: root.spoken(event);
-                            accessible-action-default => { day-list.close(); root.show-event(event); }
-                            clicked => { day-list.close(); root.show-event(event); }
-                            mouse-cursor: ControlMetrics.press-cursor;
+                            activated => { day-list.close(); root.show-event(event); }
+                            menu-wanted(x, y) => { day-list-menu.open-for(event, x, y, false); }
                         }
                     }
                 }
+            }
+
+            day-list-menu := EventMenu {
+                edit => { day-list.close(); root.edit(self.event); }
+                duplicate => { day-list.close(); root.duplicate(self.event); }
+                end => { day-list.close(); root.end(self.event); }
             }
 
             // The close button's help, over the list.
@@ -1762,21 +1816,11 @@ export component FunctionalCalendarView inherits Rectangle {
         muted-text: root.muted-color;
         title-color: root.title-color;
         open-link(url) => { root.open-link(url); }
-        edit-event => {
-            root.detail-open = false;
-            root.edit-event(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
-        }
-        delete-event => {
-            root.detail-notice = EventDeletion.notice(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
-            root.delete-confirmation-open = true;
-        }
+        edit-event => { root.edit-taken(); }
+        end-event => { root.end-taken(); }
         answer(response, whole) => {
             root.detail-my-answer = response == "accepted" ? "ACCEPTED" : response == "tentative" ? "TENTATIVE" : "DECLINED";
             root.answer-event(root.detail-event-id, response, whole ? "" : root.detail-recurrence-id);
-        }
-        remove-event => {
-            root.detail-open = false;
-            root.delete-event(root.detail-event-id, "");
         }
     }
 
@@ -1805,7 +1849,7 @@ export component FunctionalCalendarView inherits Rectangle {
         muted-color: root.secondary-color;
         confirmed => {
             root.detail-open = false;
-            root.delete-event(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
+            root.delete-event(root.detail-event-id, root.detail-occurrence);
         }
         alternative-confirmed => {
             root.detail-open = false;

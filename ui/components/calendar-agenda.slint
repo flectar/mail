@@ -13,6 +13,7 @@ import { Icons, PressSurface } from "../look.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { CalendarColors } from "../calendar-colors.slint";
+import { EventHit } from "event-menu.slint";
 
 export global CalendarAgendaNavigation {
     pure callback index([CalendarAgendaRow], string) -> int;
@@ -156,6 +157,8 @@ export component CalendarAgenda inherits Rectangle {
     in property <length> top-cover: 0px;
     in property <length> bottom-cover: 0px;
     callback event-clicked(CalendarEventRow);
+    // An event's menu is wanted at a point of the window, by a key or not.
+    callback event-menu-wanted(event: CalendarEventRow, x: length, y: length, keyboard: bool);
     callback new-event;
     callback clear-filters;
     // After the user scrolls the agenda.
@@ -221,6 +224,14 @@ export component CalendarAgenda inherits Rectangle {
             if (event.text == Key.Return || event.text == Key.Space) && current-index >= 0 && root.rows[current-index].kind == "event" {
                 root.event-clicked(root.rows[current-index].event); return accept;
             }
+            if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) && current-index >= 0 && root.rows[current-index].kind == "event" {
+                // Under its times, where a menu on the row covers neither.
+                root.event-menu-wanted(root.rows[current-index].event,
+                    agenda-keyboard.absolute-position.x + (root.compact ? 16px : LayoutMetrics.content-inset),
+                    agenda-keyboard.absolute-position.y + root.scroll-y + root.rows[current-index].offset * 1px + root.top-room + root.slot,
+                    true);
+                return accept;
+            }
             reject
         }
         agenda-list := ListView {
@@ -249,6 +260,11 @@ export component CalendarAgenda inherits Rectangle {
                 private property <bool> declined: entry.event.rsvp-status == "DECLINED";
                 // An invitation still waiting for the user's answer.
                 private property <bool> pending: entry.event.answerable && entry.event.rsvp-status == "";
+                function take-keyboard() {
+                    agenda-keyboard.focus();
+                    agenda-keyboard.pointer-activated();
+                    root.keyboard-key = entry.key;
+                }
                 background: entry.kind == "event" && (event-hit.has-hover || (agenda-keyboard.focus-visible && root.keyboard-key == entry.key)) ? AppTheme.muted-control-bg : transparent;
                 border-width: entry.kind == "event" && agenda-keyboard.focus-visible && root.keyboard-key == entry.key ? 2px : 0px;
                 border-color: AppTheme.accent;
@@ -316,14 +332,13 @@ export component CalendarAgenda inherits Rectangle {
                         }
                     }
                 }
-                event-hit := TouchArea {
+                event-hit := EventHit {
                     enabled: entry.kind == "event";
                     visible: entry.kind == "event";
-                    accessible-role: button;
                     accessible-label: @tr("View details for {}", entry.event.title) + " · " + entry.event.date-label + " · " + entry.time-label + " · " + entry.event.calendar;
-                    accessible-action-default => { if entry.kind == "event" { root.event-clicked(entry.event); } }
                     mouse-cursor: entry.kind == "event" ? ControlMetrics.press-cursor : MouseCursor.default;
-                    clicked => { agenda-keyboard.focus(); agenda-keyboard.pointer-activated(); root.keyboard-key = entry.key; root.event-clicked(entry.event); }
+                    activated => { agenda-row.take-keyboard(); root.event-clicked(entry.event); }
+                    menu-wanted(x, y) => { agenda-row.take-keyboard(); root.event-menu-wanted(entry.event, x, y, false); }
                 }
                 if entry.kind == "now": HorizontalBox {
                     padding-left: parent.inset;

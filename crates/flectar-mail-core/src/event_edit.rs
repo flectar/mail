@@ -494,6 +494,29 @@ fn guests_but(copy: &str, scheduling: Option<&Scheduling>, own: &OwnAddresses) -
         .collect()
 }
 
+/// Whom a copy of a meeting invites, of its `attendees`: those who aren't the
+/// user, as `own` and `scheduling` know them, when they organize it. A copy of
+/// someone else's invites nobody.
+pub(crate) fn guests_for_copy(
+    organizer: Option<&str>,
+    attendees: Vec<Address>,
+    scheduling: Option<&Scheduling>,
+    own: &OwnAddresses,
+) -> Vec<Address> {
+    // The addresses themselves: a wildcard identity covers colleagues too.
+    let is_own = |address: &str| {
+        own.contains_exactly(address) || scheduling.is_some_and(|server| server.knows(address))
+    };
+    let organizer = organizer.map(str::trim).unwrap_or_default();
+    if !organizer.is_empty() && !is_own(organizer) {
+        return Vec::new();
+    }
+    attendees
+        .into_iter()
+        .filter(|guest| !is_own(&guest.email))
+        .collect()
+}
+
 /// Whether the server of `calendar` tells the guests of the meeting that
 /// `organizer` organizes of a change to it: a CalDAV server that schedules
 /// for the organizer (RFC 6638 §3.1), as `scheduling` says, and a JMAP

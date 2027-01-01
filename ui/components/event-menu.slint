@@ -1,0 +1,105 @@
+import { PopupMenu } from "popup-menu.slint";
+import { CalendarEventRow } from "../models.slint";
+import { ControlMetrics } from "../design-system.slint";
+import { EventActions, EventEnding } from "../event-actions.slint";
+import { KeyboardKeys } from "kbd.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
+
+// An event's pointer area. A click opens the event, and a right click or a
+// finger that holds still opens its menu. It tells the two apart itself, as a
+// ContextMenuArea over it would take a finger's taps on Android.
+export component EventHit inherits TouchArea {
+    // The event was clicked, or chosen with a screen reader.
+    callback activated();
+    // Its menu is wanted at this point of the window.
+    callback menu-wanted(x: length, y: length);
+    private property <bool> holding: false;
+    // This press opened the menu, so it isn't a click.
+    private property <bool> menu-opened: false;
+    private property <duration> hold-time;
+    private property <length> hold-x;
+    private property <length> hold-y;
+
+    accessible-role: button;
+    accessible-action-default => { root.activated(); }
+    mouse-cursor: ControlMetrics.press-cursor;
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            root.menu-opened = false;
+            root.hold-x = self.mouse-x;
+            root.hold-y = self.mouse-y;
+            if event.button == PointerEventButton.right
+                    // Control-click is a Mac's secondary click.
+                    || (event.button == PointerEventButton.left && KeyboardKeys.apple && event.modifiers.meta) {
+                root.holding = false;
+                root.open-menu();
+            } else if event.button == PointerEventButton.left && event.touch-finger-id != 0 {
+                root.hold-time = TouchFeedback.left-to-hold(event, 0ms);
+                root.holding = true;
+            }
+        } else if event.kind == PointerEventKind.move {
+            if root.holding && (abs(self.mouse-x - root.hold-x) > 8px || abs(self.mouse-y - root.hold-y) > 8px) {
+                root.holding = false;
+            }
+        } else {
+            root.holding = false;
+        }
+    }
+    clicked => {
+        if !root.menu-opened { root.activated(); }
+        root.menu-opened = false;
+    }
+
+    function open-menu() {
+        root.menu-opened = true;
+        root.menu-wanted(root.absolute-position.x + root.hold-x, root.absolute-position.y + root.hold-y);
+    }
+
+    Timer {
+        interval: root.hold-time;
+        running: root.holding;
+        triggered => {
+            root.holding = false;
+            TouchFeedback.held();
+            root.open-menu();
+        }
+    }
+}
+
+// An event's menu. What it offers is what the event's details offer
+// (EventActions).
+export component EventMenu inherits PopupMenu {
+    out property <CalendarEventRow> event;
+    private property <EventEnding> ending: EventActions.ending(root.event.deletable, root.event.removable);
+    callback edit();
+    callback duplicate();
+    callback end();
+
+    label: root.event.title;
+    entries: [
+        { id: "edit", title: @tr("Edit"), disabled: !root.event.editable },
+        {
+            id: "duplicate",
+            // In an event's menu. Opens a new event with the same details.
+            title: @tr("Duplicate"),
+        },
+        {
+            id: "end",
+            title: root.ending == EventEnding.remove ? EventActions.ending-label(root.ending) : @tr("Delete…"),
+            group: 1,
+            disabled: root.ending == EventEnding.none,
+            destructive: root.ending != EventEnding.remove,
+        },
+    ];
+    activated(id, index) => {
+        if id == "edit" { root.edit(); }
+        else if id == "duplicate" { root.duplicate(); }
+        else if id == "end" { root.end(); }
+    }
+
+    // At a point in window coordinates.
+    public function open-for(event: CalendarEventRow, x: length, y: length, keyboard: bool) {
+        root.event = event;
+        root.open-at(x, y, keyboard);
+    }
+}

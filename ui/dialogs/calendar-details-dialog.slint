@@ -9,6 +9,7 @@ import { Badge } from "../components/badge.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { ReminderRow } from "../components/reminder-row.slint";
+import { EventActions, EventEnding } from "../event-actions.slint";
 import { EventReminderChoice } from "../event-reminders.slint";
 import { CalendarColorChoice } from "../calendar-colors.slint";
 import { CalendarColorPicker } from "../components/calendar-color-picker.slint";
@@ -466,6 +467,7 @@ export component CalendarDetailsDialog inherits Rectangle {
     in property <bool> editable: false;
     // An event of the user's own made here, which they can delete.
     in property <bool> deletable: false;
+    private property <EventEnding> ending: EventActions.ending(root.deletable, root.removable);
     in property <color> accent;
     in property <color> accent-soft;
     in property <color> border;
@@ -474,10 +476,10 @@ export component CalendarDetailsDialog inherits Rectangle {
     in property <color> title-color;
     callback open-link(string);
     callback edit-event;
-    callback delete-event;
+    // Delete it, or take it out of the calendar.
+    callback end-event;
     // The response, and whether it answers the whole event.
     callback answer(string, bool);
-    callback remove-event;
 
     visible: root.open;
     background: AppTheme.scrim;
@@ -658,9 +660,9 @@ export component CalendarDetailsDialog inherits Rectangle {
             confirm-leads: true;
             confirm-label: root.kind == "event" && root.editable ? @tr("Edit") : "";
             confirm-room: 82px;
-            other-label: root.kind != "event" ? "" : root.deletable ? @tr("Delete") : root.removable ? @tr("Remove from calendar") : "";
+            other-label: root.kind == "event" ? EventActions.ending-label(root.ending) : "";
             other-room: 90px;
-            other-destroys: root.deletable;
+            other-destroys: root.ending == EventEnding.delete;
             cancel-label: @tr("Close");
             cancel-room: 82px;
             answered(answer) => {
@@ -668,10 +670,8 @@ export component CalendarDetailsDialog inherits Rectangle {
                     root.edit-event();
                 } else if answer == 0 {
                     root.open = false;
-                } else if root.deletable {
-                    root.delete-event();
                 } else {
-                    root.remove-event();
+                    root.end-event();
                 }
             }
         }

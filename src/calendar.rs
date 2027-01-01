@@ -1747,6 +1747,7 @@ fn apply_hour_labels(app: &AppWindow, formats: &DateFormats) {
 mod tests {
     use super::*;
     use slint::Model;
+    use std::slice;
 
     fn date(day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 10, day).unwrap()
@@ -2310,6 +2311,81 @@ mod tests {
         assert_eq!(found(EventPlace::Account(2)), None);
         assert!(found(EventPlace::Calendar(13)).is_some());
         assert_eq!(found(EventPlace::ThisDevice).as_deref(), Some("Local"));
+    }
+
+    /// A copy says what its event says and is a new event: it doesn't repeat,
+    /// has no answers of the guests and none of the event's own links.
+    #[test]
+    fn a_copied_event_is_a_new_one() {
+        use flectar_mail_core::calendar::editor::EventEditorDetails;
+        let guest = Address {
+            name: Some("Guest".into()),
+            email: "guest@calendar.example".into(),
+        };
+        let mut meeting = timed_editor_event(9, 14 * 60, 90);
+        meeting.title = "Planning".into();
+        meeting.location = "Room 2".into();
+        meeting.description = "Agenda".into();
+        meeting.account_id = 1;
+        meeting.calendar_id = Some(11);
+        meeting.recurrence = "FREQ=DAILY".into();
+        meeting.recurrence_id = Some(1000);
+        meeting.status = "CANCELLED".into();
+        meeting.rsvp_status = "DECLINED".into();
+        meeting.join_url = "https://meet.example/1".into();
+        meeting.url = "https://calendar.example/1".into();
+        let details = EventEditorDetails {
+            categories: vec!["Work".into()],
+            html: Some("<p><b>Agenda</b></p>".into()),
+            rrule: Some("FREQ=DAILY".into()),
+            has_overrides: true,
+            floating: true,
+        };
+        let copy = crate::event_copy::prefill(
+            &meeting,
+            details.clone(),
+            vec![15],
+            slice::from_ref(&guest),
+        );
+        assert_eq!(copy.place, Some(EventPlace::Calendar(11)));
+        assert_eq!(
+            (&*copy.title, &*copy.location, &*copy.notes),
+            ("Planning", "Room 2", "Agenda")
+        );
+        assert_eq!(copy.attendees, "Guest <guest@calendar.example>");
+        assert_eq!(copy.reminders, Some(vec![15]));
+        assert_eq!(copy.link, None);
+        assert_eq!(
+            copy.details,
+            EventEditorDetails {
+                categories: details.categories.clone(),
+                html: details.html.clone(),
+                ..Default::default()
+            }
+        );
+        let times = copy.times.unwrap();
+        assert_eq!((times.start_minutes, times.end_minutes), (840, 930));
+        assert_eq!(times.start_date, times.end_date);
+
+        // Without an end it gets the half hour it is drawn with.
+        meeting.given_end = None;
+        meeting.calendar_id = None;
+        let copy = crate::event_copy::prefill(&meeting, details.clone(), vec![], &[]);
+        assert_eq!(copy.place, Some(EventPlace::Account(1)));
+        assert_eq!(copy.times.unwrap().end_minutes, 870);
+
+        // Days stay days, and the last one is the last one shown.
+        let days = event(2, 9, 0, 3 * 1440, true);
+        let copy = crate::event_copy::prefill(&days, details, vec![], &[]);
+        assert_eq!(copy.place, Some(EventPlace::ThisDevice));
+        let times = copy.times.unwrap();
+        assert!(times.all_day);
+        assert_eq!(
+            (&*times.start_date, &*times.end_date),
+            ("2026-10-09", "2026-10-11")
+        );
+        // Unticking All day gives the usual hour.
+        assert_eq!((times.start_minutes, times.end_minutes), (540, 600));
     }
 
     #[test]

@@ -15354,6 +15354,43 @@ impl Core {
         Ok(server_schedules)
     }
 
+    /// The addresses of whoever the events in `calendar` are of.
+    async fn own_around(
+        &self,
+        account_id: i64,
+        calendar: Option<&Calendar>,
+        scheduling: Option<&caldav::discovery::Scheduling>,
+    ) -> Result<repo::sender_identities::OwnAddresses> {
+        let mut own = self
+            .db
+            .read(move |conn| repo::sender_identities::own_addresses(conn, account_id))
+            .await?;
+        if let (Some(calendar), Some(scheduling)) = (calendar, scheduling) {
+            event_edit::add_owner(&mut own, calendar, scheduling);
+        }
+        Ok(event_edit::own_in(own, calendar, scheduling))
+    }
+
+    /// Whom a copy of the event `event_id` invites, of its `attendees`: its
+    /// guests without the user, or nobody when someone else organizes it.
+    pub async fn guests_for_copy(
+        &self,
+        event_id: i64,
+        attendees: Vec<Address>,
+    ) -> Result<Vec<Address>> {
+        let (row, calendar, scheduling) = self.edit_context(event_id).await?;
+        let own = self
+            .own_around(row.event.account_id, calendar.as_ref(), scheduling.as_ref())
+            .await?;
+        let organizer = row.event.organizer.as_deref();
+        Ok(event_edit::guests_for_copy(
+            organizer,
+            attendees,
+            scheduling.as_ref(),
+            &own,
+        ))
+    }
+
     /// Whether the guests of the event `event_id` hear that it is deleted (see
     /// [`Self::delete_event`], without `notify`), for the question before it.
     /// With `occurrence`, one date of a repeating event by its RECURRENCE-ID,
@@ -15364,15 +15401,9 @@ impl Core {
         occurrence: Option<i64>,
     ) -> Result<CancellationNotice> {
         let (row, calendar, scheduling) = self.edit_context(event_id).await?;
-        let account_id = row.event.account_id;
-        let mut own = self
-            .db
-            .read(move |conn| repo::sender_identities::own_addresses(conn, account_id))
+        let own = self
+            .own_around(row.event.account_id, calendar.as_ref(), scheduling.as_ref())
             .await?;
-        if let (Some(calendar), Some(scheduling)) = (&calendar, &scheduling) {
-            event_edit::add_owner(&mut own, calendar, scheduling);
-        }
-        let own = event_edit::own_in(own, calendar.as_ref(), scheduling.as_ref());
         // The deletion goes up alone, so an edit that still waits doesn't count.
         let copy = row
             .caldav_href
