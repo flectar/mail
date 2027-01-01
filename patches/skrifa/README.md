@@ -54,8 +54,8 @@ fonts with the newer version of the table, as skrifa 0.50's `ScalerFont` does.
 ## Fonts that need their hinting
 
 The programs of some old fonts, such as MingLiU and DFKai-SB, put the parts of a
-letter in place, and skrifa has a list of them. They follow only the first
-patch, as in skrifa 0.50.
+letter in place, and skrifa has a list of them. They are left out of the second
+and third patch, which skrifa 0.50 does too.
 
 ## Verification and removal
 
