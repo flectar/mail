@@ -63,7 +63,7 @@ impl Running {
                 tokio::spawn(run_history_backfill(
                     sync,
                     account,
-                    nudges,
+                    (nudges, FolderChecks::default()),
                     pool_tx,
                     settings_rx,
                 ))

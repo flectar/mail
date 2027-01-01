@@ -892,6 +892,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 // from retaining memory.
                 let (pool_tx, pool_rx) = mpsc::channel(1);
                 let (hist_tx, hist_rx) = mpsc::channel(1);
+                let opened = FolderChecks::default();
                 let mut joins = vec![
                     crate::net::timeouts::spawn(run_send_dispatcher(
                         ctx.clone(),
@@ -904,7 +905,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                         config.clone(),
                         rx,
                         pool_tx.clone(),
-                        hist_tx,
+                        (hist_tx, opened.clone()),
                         settings_rx.clone(),
                         folder_checks.clone().unwrap_or_default(),
                     )),
@@ -922,7 +923,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                     crate::net::timeouts::spawn(run_history_backfill(
                         ctx.clone(),
                         config.clone(),
-                        hist_rx,
+                        (hist_rx, opened),
                         pool_tx,
                         settings_rx,
                     )),
@@ -1685,7 +1686,7 @@ async fn run_actor(
     config: AccountConfig,
     mut rx: mpsc::Receiver<SyncCmd>,
     pool_tx: mpsc::Sender<()>,
-    hist_tx: mpsc::Sender<()>,
+    (hist_tx, opened): (mpsc::Sender<()>, FolderChecks),
     mut settings_rx: watch::Receiver<AccountSettings>,
     folder_checks: FolderChecks,
 ) {
@@ -1888,6 +1889,13 @@ async fn run_actor(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .extend(checks);
+        } else if !checks.is_empty() {
+            // The older mail of an opened folder comes too.
+            opened
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(checks);
+            let _ = hist_tx.try_send(());
         }
         tracing::debug!(
             account_id,
@@ -4415,11 +4423,12 @@ async fn mailbox_highest_uid(
 /// can sit in IDLE - new mail keeps landing within seconds even while months
 /// of history are downloading. Woken by the actor's nudges, by a write to the
 /// store once nothing was left ([`Rest`]), or a backstop tick; exits when the
-/// account handle is dropped.
+/// account handle is dropped. `opened` names the folders checked because
+/// someone opened them, whose older mail comes though they're left out (#253).
 async fn run_history_backfill(
     ctx: SyncCtx,
     config: AccountConfig,
-    mut rx: mpsc::Receiver<()>,
+    (mut rx, opened): (mpsc::Receiver<()>, FolderChecks),
     pool_tx: mpsc::Sender<()>,
     mut settings_rx: watch::Receiver<crate::models::AccountSettings>,
 ) {
@@ -4427,6 +4436,7 @@ async fn run_history_backfill(
     let mut session: Option<Session> = None;
     let mut writes = ctx.db.writes();
     let mut rest = Rest::Minute;
+    let mut unfinished = HashSet::new();
     loop {
         if !rest.over(&mut rx, &mut settings_rx, &mut writes).await {
             return; // channel closed: account removed / shutdown
@@ -4474,6 +4484,11 @@ async fn run_history_backfill(
             // Read before the folders, which a change of the mail history
             // reopens.
             let settings = current_settings(&ctx, account_id, &mut settings_rx).await;
+            unfinished.extend(std::mem::take(
+                &mut *opened
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ));
             let folders = match ctx
                 .db
                 .read(move |conn| repo::folders::list(conn, Some(account_id)))
@@ -4483,11 +4498,21 @@ async fn run_history_backfill(
                 Err(_) => break,
             };
             // Folders this device leaves out of its sync stay as they are
-            // (#253).
+            // (#253), but for those opened, until their older mail is here.
+            unfinished.retain(|id| {
+                folders.iter().any(|folder| {
+                    folder.id == *id
+                        && !repo::folders::syncs(folder, &settings.unsynced_folders)
+                        && folder.backfill_cursor.is_some()
+                        && !folder.backfill_done
+                })
+            });
             let mut ordered: Vec<&Folder> = folders
                 .iter()
                 .filter(|folder| {
-                    folder.selectable && repo::folders::syncs(folder, &settings.unsynced_folders)
+                    folder.selectable
+                        && (repo::folders::syncs(folder, &settings.unsynced_folders)
+                            || unfinished.contains(&folder.id))
                 })
                 .collect();
             ordered.sort_by_key(|f| match f.role.as_deref() {

@@ -231,6 +231,61 @@ async fn all_the_new_mail_of_an_imap_folder_comes_after_one_check() {
     }
 }
 
+/// The user leaves a folder out before the app ever read it, and opens it
+/// later. The mail it had before comes too, as far as the account's history
+/// goes, and then nothing more until the user opens it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_left_out_from_the_start_shows_its_older_mail_once_opened() {
+    for protocol in [MailProtocol::Imap, MailProtocol::Jmap] {
+        let imap = protocol == MailProtocol::Imap;
+        let (inbox, server) = if imap {
+            ("INBOX", imap_server(&["INBOX", "Lists"]).await)
+        } else {
+            ("Inbox", jmap_server(&["Inbox", "Lists"]).await)
+        };
+        server.receive(inbox, "hello", 1);
+        for (subject, days_old) in [("list-0", 400), ("list-1", 90), ("list-2", 30)] {
+            server.receive("Lists", subject, days_old);
+        }
+        let profile = tempfile::tempdir().unwrap();
+        let app_server = server.clone();
+        let account_id = app(profile.path(), async move |core| {
+            // The first connection only tries the sign-in.
+            let held = app_server.hold(move |line| {
+                if imap {
+                    !line.starts_with("1 ") && line.contains(" SELECT \"INBOX\"")
+                } else {
+                    line.contains(" Email/get ") && line.contains("\"receivedAt\"")
+                }
+            });
+            let account_id = add_account(core, protocol, app_server.port).await;
+            held.reached().await;
+            let lists = folder_id(core, "Lists").await;
+            core.set_folder_synced(lists, false).await.unwrap();
+            account_id
+        })
+        .await;
+
+        app(profile.path(), async move |core| {
+            complete(core, account_id, &[inbox], &sorted(&["hello"])).await;
+            let lists = folder_id(core, "Lists").await;
+            core.check_folder(lists).await.unwrap();
+            let older = sorted(&["hello", "list-1", "list-2"]);
+            complete(core, account_id, &[inbox, "Lists"], &older).await;
+
+            server.receive("Lists", "list-3", 0);
+            for _ in 0..2 {
+                core.sync_accounts(Some(&[account_id])).await.unwrap();
+            }
+            assert_eq!(stored(core).await, older);
+            core.check_folder(lists).await.unwrap();
+            let newer = sorted(&["hello", "list-1", "list-2", "list-3"]);
+            complete(core, account_id, &[inbox], &newer).await;
+        })
+        .await;
+    }
+}
+
 /// The user selects all mail while the app downloads the last part of the
 /// shorter history, and quits before the download sees the new setting.
 #[tokio::test(flavor = "multi_thread")]
