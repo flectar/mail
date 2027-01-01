@@ -2697,12 +2697,10 @@ mod interaction_tests {
         click(toggle.0, toggle.1);
         assert!(calendar.borrow().sources[0].enabled);
 
-        // A Google account's "Other calendars" closes and opens again.
+        // An account's "Other calendars" closes and opens again.
         {
             let mut calendar = calendar.borrow_mut();
             calendar.sources.truncate(2);
-            calendar.sources[0].provider = "gmail";
-            calendar.sources[1].provider = "gmail";
             calendar.sources[1].others = true;
             calendar::apply_calendar(&app, &calendar, today);
         }

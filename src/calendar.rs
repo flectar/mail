@@ -195,8 +195,8 @@ pub(crate) struct LocalCalendarSource {
     pub(crate) plain_events_only: bool,
     /// A CalDAV server says it is someone else's.
     pub(crate) shared_in: bool,
-    /// Someone else's, whichever service says so: the sidebar lists a Google
-    /// account's under "Other calendars".
+    /// Someone else's, whichever service says so: the sidebar lists it under
+    /// "Other calendars", apart from the account's own.
     pub(crate) others: bool,
 }
 
@@ -402,21 +402,26 @@ pub(crate) fn calendar_sources(mut calendars: Vec<Calendar>) -> Vec<LocalCalenda
 }
 
 /// The calendars in the order of the sidebar's rows, each with the key of the
-/// collapsible list it is in. Accounts with Google calendars have two, the
-/// user's own calendars first, and the others none.
+/// collapsible list it is in. An account has two, the user's own calendars
+/// first, when it has both those and someone else's, and none otherwise.
+/// Calendars with an `owner` are in neither, under that person's heading.
 fn sidebar_sources(state: &LocalCalendarState) -> Vec<(&LocalCalendarSource, Option<String>)> {
     let mut rows = Vec::with_capacity(state.sources.len());
     for account in state
         .sources
         .chunk_by(|one, next| one.account_id == next.account_id)
     {
-        let lists = account.iter().any(|source| source.provider == "gmail");
+        let listed = |others| {
+            let mut unheaded = account.iter().filter(|source| source.owner.is_none());
+            unheaded.any(|source| source.others == others)
+        };
+        let lists = listed(false) && listed(true);
         let mut account: Vec<_> = account.iter().collect();
         if lists {
-            account.sort_by_key(|source| source.others);
+            account.sort_by_key(|source| (source.owner.is_some(), source.others));
         }
         rows.extend(account.into_iter().map(|source| {
-            let key = lists.then(|| {
+            let key = (lists && source.owner.is_none()).then(|| {
                 let list = if source.others { "other" } else { "mine" };
                 format!("calendars-{list}:{}", source.account_id)
             });
@@ -1762,7 +1767,7 @@ mod tests {
     }
 
     #[test]
-    fn a_google_accounts_calendars_are_listed_owned_first() {
+    fn an_accounts_own_calendars_are_listed_before_those_of_others() {
         use CalendarConnectionKind::{Generic, Google, Subscription};
         let calendar = |id, account_id, kind, is_default, shared_in| Calendar {
             id,
@@ -1819,8 +1824,8 @@ mod tests {
                 (3, "calendars-mine:1", false, false, false, false),
                 (1, "calendars-other:1", false, true, true, false),
                 (4, "calendars-other:1", false, false, true, false),
-                (5, "", true, false, false, false),
-                (6, "", false, false, false, false),
+                (6, "calendars-mine:2", true, true, false, false),
+                (5, "calendars-other:2", false, true, true, false),
                 (7, "", true, false, false, false),
             ]
         );
@@ -1832,11 +1837,7 @@ mod tests {
                 .map(|row| (row.id, row.heading_only, row.group_start, row.list_start))
                 .collect::<Vec<_>>()
         };
-        let ungrouped = [
-            (5, false, true, false),
-            (6, false, false, false),
-            (7, false, true, false),
-        ];
+        let subscription = [(7, false, true, false)];
         let open = [
             (2, true, true, false),
             (2, true, false, true),
@@ -1845,13 +1846,21 @@ mod tests {
             (1, true, false, true),
             (1, false, false, false),
             (4, false, false, false),
+            (6, true, true, false),
+            (6, true, false, true),
+            (6, false, false, false),
+            (5, true, false, true),
+            (5, false, false, false),
         ];
-        assert_eq!(drawn(&rows), [&open[..], &ungrouped].concat());
+        assert_eq!(drawn(&rows), [&open[..], &subscription].concat());
         let mut closed = rows.clone();
         for row in closed.iter_mut().filter(|row| row.list_others) {
             row.list_closed = true;
         }
-        assert_eq!(drawn(&closed), [&open[..5], &ungrouped].concat());
+        assert_eq!(
+            drawn(&closed),
+            [&open[..5], &open[7..11], &subscription].concat()
+        );
 
         // The agenda's filters point at the full rows.
         let filters = app.get_calendar_agenda_filters();
@@ -2563,6 +2572,76 @@ mod tests {
         assert_eq!(
             theirs.map(|row| row.id).collect::<Vec<_>>(),
             [12, 13, 14, 15, 20]
+        );
+    }
+
+    /// Two lists tell nothing apart where all of an account's calendars are
+    /// the user's own, or none is.
+    #[test]
+    fn only_an_account_with_calendars_of_both_kinds_lists_them_apart() {
+        let listed = |sources: &[(i64, &'static str, bool, Option<&str>)]| {
+            let mut state = LocalCalendarState::new(date(8));
+            state.sources = sources
+                .iter()
+                .map(|&(id, provider, others, owner)| LocalCalendarSource {
+                    provider,
+                    others,
+                    ..source(
+                        id,
+                        1,
+                        if owner.is_some() { 2 } else { 1 },
+                        owner.map(|owner| (owner, None)),
+                    )
+                })
+                .collect();
+            source_rows(&state, &HashMap::new(), &date_format::current())
+                .iter()
+                .map(|row| {
+                    let list = row.list_key.split(':').next().unwrap_or_default();
+                    (row.id, list.to_owned(), row.group_start, row.list_start)
+                })
+                .collect::<Vec<_>>()
+        };
+        let plain = |id, group_start| (id, String::new(), group_start, false);
+        let mine = |id, first| (id, "calendars-mine".to_owned(), first, first);
+        let other = |id, list_start| (id, "calendars-other".to_owned(), false, list_start);
+
+        // One Google calendar, and an account whose list of calendars hasn't
+        // been read since the app keeps whose they are.
+        assert_eq!(listed(&[(1, "gmail", false, None)]), [plain(1, true)]);
+        assert_eq!(
+            listed(&[(1, "gmail", false, None), (2, "gmail", false, None)]),
+            [plain(1, true), plain(2, false)]
+        );
+        for provider in ["gmail", "generic"] {
+            assert_eq!(
+                listed(&[
+                    (1, provider, true, None),
+                    (2, provider, false, None),
+                    (3, provider, true, None),
+                ]),
+                [mine(2, true), other(1, true), other(3, false)],
+                "{provider}"
+            );
+        }
+        // A shared mailbox's are all someone else's.
+        assert_eq!(
+            listed(&[(1, "jmap", true, None), (2, "jmap", true, None)]),
+            [plain(1, true), plain(2, false)]
+        );
+        // What a person shares stands under their name, and makes no lists.
+        let alice = Some("Alice Example");
+        assert_eq!(
+            listed(&[(1, "jmap", false, None), (2, "jmap", true, alice)]),
+            [plain(1, true), plain(2, true)]
+        );
+        assert_eq!(
+            listed(&[
+                (1, "generic", true, None),
+                (2, "jmap", false, None),
+                (3, "jmap", true, alice),
+            ]),
+            [mine(2, true), other(1, true), plain(3, true)]
         );
     }
 
