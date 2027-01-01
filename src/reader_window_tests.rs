@@ -1412,6 +1412,86 @@ fn smime_private_views_leave_with_their_account() {
 }
 
 #[test]
+fn smime_a_long_signer_leaves_the_message_reachable_in_a_short_reader() {
+    use i_slint_core::{
+        accessibility::AccessibleStringProperty,
+        item_tree::ItemRc,
+        items::{AccessibleRole, Flickable},
+    };
+    use slint::platform::{Key, WindowEvent};
+    use std::ops::ControlFlow;
+
+    let (inbox, _) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    show_in_window(&inbox, 1);
+    let detached = window(1);
+    detached
+        .window()
+        .set_size(slint::PhysicalSize::new(420, 460));
+    let view = detached.global::<MessageSource>();
+    let label = "w".repeat(60);
+    let address = format!("{label}@{label}.{label}.{label}.test");
+    view.set_encrypted(SmimeReader {
+        phase: "read".into(),
+        signed: true,
+        signer: SmimeReport {
+            from_address: "other@example.test".into(),
+            first_address: address.as_str().into(),
+            addresses: address.as_str().into(),
+            certificate_status: "unknown".into(),
+            ..Default::default()
+        },
+        from_differs: true,
+        text: "Content\n".repeat(80).into(),
+        ..Default::default()
+    });
+    view.set_shown(true);
+    slint::platform::update_timers_and_animations();
+    let tree = i_slint_core::window::WindowInner::from_pub(detached.window());
+    let panel = ItemRc::new_root(tree.component())
+        .visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Groupbox
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|text| text.contains(address.as_str()))
+            {
+                return ControlFlow::Break(item.clone());
+            }
+            ControlFlow::Continue(())
+        })
+        .expect("the full signer stays available to screen readers");
+    let viewport = panel
+        .visit_descendants(|item| {
+            if item.downcast::<Flickable>().is_some() {
+                return ControlFlow::Break(item.clone());
+            }
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    let height = viewport.geometry().size.height;
+    assert!(height > 0. && height >= panel.geometry().size.height / 4.);
+    let scroll = viewport.downcast::<Flickable>().unwrap();
+    for key in [Key::End, Key::Home] {
+        let text = slint::SharedString::from(key);
+        detached
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        detached
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+        let offset = scroll.content_y.get_internal().get();
+        if key == Key::End {
+            assert!((offset + scroll.content_height.get_internal().get() - height).abs() <= 1.);
+        } else {
+            assert_eq!(offset, 0.);
+        }
+    }
+    reader_window::close_all();
+}
+
+#[test]
 fn smime_commands_follow_the_open_message_in_both_readers() {
     let (inbox, _) = inbox_with_events();
     let row = mail_from_two_lists(&inbox);

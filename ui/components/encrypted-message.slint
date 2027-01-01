@@ -84,7 +84,8 @@ export component EncryptedMessage inherits FocusScope {
         width: parent.width - 2 * root.inset;
         height: self.preferred-height;
         spacing: 10px;
-        Image {
+        // Give the title the space of the decorative icon before wrapping.
+        if title.preferred-width + show-email.min-width + LayoutMetrics.icon-size + 2 * header.spacing <= header.width : Image {
             width: LayoutMetrics.icon-size;
             source: root.envelope ? Icons.lock : Icons.key;
             image-fit: contain;
@@ -100,19 +101,23 @@ export component EncryptedMessage inherits FocusScope {
             font-size: TypeScale.subtitle;
             horizontal-stretch: 1;
         }
-        Button {
+        show-email := Button {
             horizontal-stretch: 0;
             text: @tr("Show email");
             clicked => { root.close(); }
         }
     }
 
-    // Keep the sender warning outside the message's scrolling text.
+    // Keep the full warning in view when it fits. A long address or large
+    // text must leave room to scroll to the message, even in a short pane.
+    private property <length> status-space: max(0px, (root.height - warning.y - 12px) / 2);
+    private property <bool> long-status: root.phase == "read" && warning.preferred-height > root.status-space;
     warning := Text {
         x: root.inset;
         y: header.y + header.height + 8px;
         width: parent.width - 2 * root.inset;
-        height: root.phase == "read" ? self.preferred-height : 0px;
+        visible: root.phase == "read" && !root.long-status;
+        height: self.visible ? self.preferred-height : 0px;
         text: MessageSource.opened-status(root.mail)
             + (root.mail.from-differs ? "\n" + @tr("The From addresses inside and outside this message differ.") : "");
         color: AppTheme.heading;
@@ -121,8 +126,21 @@ export component EncryptedMessage inherits FocusScope {
         wrap: word-wrap;
     }
 
+    summary := Text {
+        x: warning.x;
+        y: warning.y;
+        width: warning.width;
+        visible: root.long-status && self.preferred-height <= root.status-space;
+        height: self.visible ? self.preferred-height : 0px;
+        text: MessageSource.short-status(root.mail);
+        color: AppTheme.heading;
+        font-size: TypeScale.body;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+
     scroll := ScrollView {
-        y: warning.y + warning.height + (root.phase == "read" ? 12px : 0px);
+        y: warning.y + warning.height + summary.height + (warning.visible || summary.visible ? 12px : 0px);
         height: max(0px, parent.height - self.y);
         width: parent.width;
         content-width: self.visible-width;
@@ -134,8 +152,11 @@ export component EncryptedMessage inherits FocusScope {
             height: self.preferred-height;
             spacing: 12px;
             padding-bottom: root.inset;
-            // A long list of outside authors must leave room for the message.
-            // Keep the warning fixed and the addresses above the message box.
+            if root.long-status : Line {
+                text: warning.text;
+                color: AppTheme.heading;
+                font-weight: 600;
+            }
             if root.mail.outer-from != "" : Line {
                 text: @tr("From outside the message: {}", root.mail.outer-from);
                 color: AppTheme.heading;

@@ -216,6 +216,16 @@ export global MessageSource {
             + certificate-record(report);
     }
 
+    // The full statement, including the signer, stays at the start of the
+    // scrollable text when there isn't room to keep it all above the message.
+    public pure function short-status(mail: SmimeReader) -> string {
+        if !mail.signed { return opened-status(mail); }
+        let status = mail.signer.certificate-status;
+        if status == "revoked" || status == "rejected" { return certificate-details(status); }
+        if !mail.confirmed { return @tr("The signature doesn't confirm who sent this message."); }
+        return @tr("The signed part matches its signature.") + " " + certificate-details(status);
+    }
+
     public pure function certificate-record(details: SmimeReport) -> string {
         let dates = details.expired ? "\n" + (details.signed-at != "" && !details.outside-dates
             ? @tr("The certificate has expired since.") : @tr("The certificate has expired."))
