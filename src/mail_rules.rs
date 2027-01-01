@@ -243,11 +243,9 @@ impl Controller {
                 let keeping = accounts
                     .iter()
                     .filter(|account| keeping.contains(&account.id))
-                    .map(|account| account.email.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                    .map(|account| account.email.as_str());
                 app.global::<MailRules>()
-                    .set_keeps_old_mail(keeping.into());
+                    .set_keeps_old_mail(crate::direction::addresses(keeping));
                 with_controller(|controller| {
                     let rows = rules
                         .iter()

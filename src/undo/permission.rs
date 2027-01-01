@@ -70,7 +70,7 @@ impl Undo {
             .find(|account| account.id == request.account_id)
             // The address is display text only. Let narrow notices break
             // between the local part and the domain.
-            .map(|account| account.email.replace('@', "@\u{200b}"))
+            .map(|account| display::address(&account.email).replace('@', "@\u{200b}"))
             .unwrap_or_default()
     }
 

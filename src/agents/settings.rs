@@ -537,7 +537,7 @@ fn activity_row(
         .account_id
         .and_then(|id| accounts.iter().find(|account| account.id == id))
     {
-        detail.push(account.name.clone());
+        detail.push(crate::direction::person_label(&account.name).into());
     }
     if let Some(folder) = entry
         .folder_id

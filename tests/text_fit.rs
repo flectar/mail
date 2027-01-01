@@ -21,17 +21,18 @@
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AgentAccess, AppIcon, AppTheme, AppWindow,
     CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay,
-    CalendarEditorForm, CalendarEditorTimes, CalendarEventRow, CalendarFiles, CalendarSourceRow,
-    CalendarSubscriptionRow, CalendarSubscriptions, CalendarTimedBlock, CalendarWeekDay,
-    ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow, ContactSidebarRow,
-    ContactSidebarRowKind, ContactSyncState, ContactValueRow, Diagnostics, EmailRow, FilesUi,
-    FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow,
-    ImportProfileRow, ListColumn, ListColumnsUi, LocalMailUi, LocalizedMessage, MailAttachment,
-    MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
-    MessageDetails, MessagePerson, MotionSettings, NewsProblem, OperationRow, ProductNews,
-    ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow, SidebarRowKind,
-    SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow, SyncDeviceRow, SyncUi,
-    TabsUi, ThreadMessageRow, UiDirection, UnsavedChanges, UnsavedForm, WhatsNew,
+    CalendarDescription, CalendarEditorForm, CalendarEditorTimes, CalendarEventRow, CalendarFiles,
+    CalendarSourceRow, CalendarSubscriptionRow, CalendarSubscriptions, CalendarTimedBlock,
+    CalendarWeekDay, ComposerUi, ComposerWindow, ContactAccountRow, ContactNameForm, ContactRow,
+    ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow, Diagnostics,
+    EmailRow, FilesUi, FindInText, ImportAccountRow, ImportFailureRow, ImportFindingRow,
+    ImportMailRow, ImportProfileRow, ListColumn, ListColumnsUi, LocalMailUi, LocalizedMessage,
+    MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole,
+    MailboxRow, MessageDetails, MessagePerson, MotionSettings, NewsProblem, OperationRow,
+    ProductNews, ProfileEditor, ProfileMemberRow, ProfileMenu, QuickReply, ReaderUi, SidebarRow,
+    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
+    SyncDeviceRow, SyncUi, TabsUi, ThreadMessageRow, UiDirection, UnsavedChanges, UnsavedForm,
+    WhatsNew,
 };
 use flectar_mail_core::translate::right_to_left;
 use i_slint_core::accessibility::{
@@ -933,8 +934,9 @@ fn reset(app: &AppWindow) {
     if app.get_active_view() == "contacts" {
         app.invoke_system_back_requested();
     }
-    if app.get_connected_accounts().row_count() == 0 {
-        app.set_connected_accounts(model(accounts()));
+    let accounts = accounts();
+    if app.get_connected_accounts().row_count() != accounts.len() {
+        app.set_connected_accounts(model(accounts));
     }
     app.set_startup_ready(true);
     app.set_workspace_layout("default".into());
@@ -973,6 +975,9 @@ fn reset(app: &AppWindow) {
     reply.set_to(Default::default());
     reply.set_from(Default::default());
     app.set_calendar_editor_open(false);
+    app.global::<CalendarDescription>().set_text("".into());
+    app.global::<CalendarDescription>()
+        .set_content_height(180.0);
     app.global::<CalendarFiles>().set_stage("".into());
     show_week(app, &calendar_events());
     app.global::<CalendarSubscriptions>().set_open(false);
@@ -1002,6 +1007,7 @@ fn reset(app: &AppWindow) {
     app.global::<MailAttachments>().set_rows(model(Vec::new()));
     app.global::<AccountImport>().set_open(false);
     app.global::<FilesUi>().set_transfers_open(false);
+    app.global::<FilesUi>().set_setup_open(false);
     WindowInner::from_pub(app.window()).close_all_popups();
 }
 
@@ -1322,6 +1328,8 @@ struct State {
     desktop_only: bool,
     /// Reaches controls only the phone layout has.
     phone_only: bool,
+    /// A text beside the scroll bar that the state is there for.
+    beside_bar: Option<&'static str>,
 }
 
 fn state(name: &str, setup: impl Fn(&AppWindow) + 'static) -> State {
@@ -1331,6 +1339,7 @@ fn state(name: &str, setup: impl Fn(&AppWindow) + 'static) -> State {
         dismiss: None,
         desktop_only: false,
         phone_only: false,
+        beside_bar: None,
     }
 }
 
@@ -1631,6 +1640,16 @@ fn states() -> Vec<State> {
             app.set_calendar_editor_open(true);
         }),
         State {
+            beside_bar: Some("Bring the numbers."),
+            ..state("calendar event editor with a long description", |app| {
+                let description = app.global::<CalendarDescription>();
+                description.set_text("Bring the numbers.".into());
+                description.set_content_height(600.0);
+                app.set_active_view("calendar".into());
+                app.set_calendar_editor_open(true);
+            })
+        },
+        State {
             dismiss: Some("Close"),
             ..state("calendar event details", |app| {
                 app.set_active_view("calendar".into());
@@ -1708,6 +1727,16 @@ fn states() -> Vec<State> {
             ));
             files.set_transfers_open(true);
         }),
+        State {
+            beside_bar: Some("Uses the selected account’s saved credentials."),
+            ..state("files connect storage", |app| {
+                // More accounts than any window has room for.
+                let accounts = iter::repeat_with(accounts).take(8).flatten();
+                app.set_connected_accounts(model(accounts.collect()));
+                app.set_active_view("files".into());
+                app.global::<FilesUi>().set_setup_open(true);
+            })
+        },
         state("compose", |app| {
             let composer = app.global::<ComposerUi>();
             composer.set_to("jamie.rivera@example.com".into());
@@ -2418,10 +2447,10 @@ fn beside_page(button: &ItemRc) -> f32 {
     0.0
 }
 
-/// How much of the text is under the bar of its scroll view, if that shows one.
-/// The bar comes right after the content, inside the clip that hides it. It is
-/// 14px wide and lies over the content, with its thumb in the middle.
-fn under_bar(item: &ItemRc, text: LogicalRect) -> f32 {
+/// Where the bar of the item's scroll view is, if that shows one. The bar
+/// comes right after the content, inside the clip that hides it. It is 14px
+/// wide and lies over the content.
+fn scroll_bar(item: &ItemRc) -> Option<LogicalRect> {
     let mut current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
     while let Some(ancestor) = current {
         if ancestor.downcast::<Flickable>().is_some() {
@@ -2430,15 +2459,33 @@ fn under_bar(item: &ItemRc, text: LogicalRect) -> f32 {
                 .filter(|clip| !hides(clip))
                 .and_then(|clip| clip.first_child())
                 .map(|bar| window_rect(&bar))
-                .filter(|bar| (bar.width() - 14.0).abs() <= TOLERANCE)
-                .map_or(0.0, |bar| {
-                    let thumb = bar.inflate(-4.0, 0.0);
-                    (text.max_x().min(thumb.max_x()) - text.min_x().max(thumb.min_x())).max(0.0)
-                });
+                .filter(|bar| (bar.width() - 14.0).abs() <= TOLERANCE);
         }
         current = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
     }
-    0.0
+    None
+}
+
+/// How much of the text is under the thumb of that bar, which is in its middle.
+fn under_bar(item: &ItemRc, text: LogicalRect) -> f32 {
+    scroll_bar(item).map_or(0.0, |bar| {
+        let thumb = bar.inflate(-4.0, 0.0);
+        (text.max_x().min(thumb.max_x()) - text.min_x().max(thumb.min_x())).max(0.0)
+    })
+}
+
+/// Whether the part with this text shows its scroll bar.
+fn has_bar(app: &AppWindow, text: &str) -> bool {
+    roots(app).into_iter().any(|root| {
+        root.visit_descendants(|item| {
+            if text_item(item).is_some_and(|item| item.text == text) && scroll_bar(item).is_some() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_some()
+    })
 }
 
 /// Whether the text is the hint of an empty field, which is under the
@@ -3093,6 +3140,13 @@ fn check_fit(translations: &[Run]) {
                         state.name.replace(' ', "-")
                     );
                     frame.save(snapshots.as_ref().unwrap().join(name)).unwrap();
+                }
+                if let Some(text) = state.beside_bar {
+                    assert!(
+                        has_bar(&app, &translate(text)),
+                        "{window_name}, {}: nothing scrolls beside {text:?}",
+                        state.name
+                    );
                 }
                 let (mut findings, placements, overlapping) = check(&app);
                 // English at the fallback size runs first.

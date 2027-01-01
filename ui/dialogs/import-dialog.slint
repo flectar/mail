@@ -768,13 +768,13 @@ export component ImportDialog inherits Rectangle {
                                             wrap: word-wrap;
                                         }
                                         if group.cc != "" : Text {
-                                            text: @tr("Cc: {}", UiDirection.address-label(group.cc));
+                                            text: @tr("Cc: {}", group.cc);
                                             color: AppTheme.body;
                                             font-size: TypeScale.body;
                                             wrap: word-wrap;
                                         }
                                         if group.bcc != "" : Text {
-                                            text: @tr("Bcc: {}", UiDirection.address-label(group.bcc));
+                                            text: @tr("Bcc: {}", group.bcc);
                                             color: AppTheme.body;
                                             font-size: TypeScale.body;
                                             wrap: word-wrap;

@@ -306,6 +306,10 @@ fn turn(ui: &FieldsHarness, right_to_left: bool) {
         let words = text.strip_prefix("Re: ").unwrap_or(&text);
         !text.is_empty() && is_hebrew(words) != right_to_left
     });
+    direction.on_with_word(|text, at, word| {
+        let (before, after) = text.split_at(at as usize);
+        slint::format!("{before}{word}{after}")
+    });
     direction.set_right_to_left(right_to_left);
     i_slint_core::mirroring::set_right_to_left(right_to_left);
 }
@@ -386,6 +390,29 @@ fn a_field_shows_the_start_of_a_text_in_either_direction() {
         ui.set_subject(text.into());
         slint::platform::update_timers_and_animations();
         assert_shows(&ui, &field, 0, true);
+    }
+    turn(&ui, false);
+}
+
+/// The first word after "Re:" can turn the line around while a phone's keyboard
+/// is still at it.
+#[test]
+fn a_word_being_composed_counts_where_it_stands() {
+    let (ui, _) = shown_harness();
+    let word = "סיכום הפגישה ".repeat(6);
+    for (right_to_left, after) in [(false, ""), (false, "abc"), (true, ""), (true, "abc")] {
+        turn(&ui, right_to_left);
+        ui.set_subject("".into());
+        let field = focused(&ui, "Subject");
+        type_keys(&ui, &format!("Re: {after}"));
+        for _ in after.chars() {
+            press(&ui, Key::LeftArrow);
+        }
+        compose(&ui, word.trim_end());
+        let end = "Re: ".len() + word.trim_end().len();
+        assert_shows(&ui, &field, end, true);
+        assert_shows(&ui, &field, 0, false);
+        compose(&ui, "");
     }
     turn(&ui, false);
 }

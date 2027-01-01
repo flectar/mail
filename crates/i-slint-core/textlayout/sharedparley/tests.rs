@@ -462,6 +462,10 @@ fn a_text_goes_the_way_that_the_application_knows() {
         let isolated = format!("{mark}{text}\u{2069}");
         assert_eq!(crate::translations::isolate(text), isolated);
     }
+    // An email's text goes the way of each paragraph's first letter.
+    let email = layout_text("Re: \u{5d0} (ab)\n\u{5d4}: ab (\u{5d0})");
+    let directions: Vec<bool> = email.paragraphs.iter().map(|p| p.layout.is_rtl()).collect();
+    assert_eq!(directions, [false, true]);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! whose sign-in opens it (`flectar_mail_core::shared_mailboxes`).
 
 use super::*;
-use flectar_mail_core::shared_mailboxes::SharedMailboxRefusal;
+use flectar_mail_core::{display, shared_mailboxes::SharedMailboxRefusal};
 use slint::SharedString;
 
 pub(super) fn install(
@@ -69,7 +69,7 @@ pub(super) fn install(
                         .send(UiTaskUpdate {
                             message: UiMessage::detail(
                                 "Connected {}. Initial sync is running in the background.",
-                                &account.email,
+                                display::address(&account.email),
                             ),
                             accounts: core.load_account_snapshot().await.ok(),
                             account_removal: None,
@@ -123,6 +123,7 @@ fn show(
 
 /// Why the shared mailbox at `address` wasn't added to the account `owner`.
 fn refusal_message(refusal: SharedMailboxRefusal, owner: &str, address: &str) -> UiMessage {
+    let (owner, address) = (display::address(owner), display::address(address));
     match refusal {
         SharedMailboxRefusal::NotAnAddress => {
             UiMessage::plain("Enter the shared mailbox's email address.")
@@ -159,7 +160,7 @@ fn refusal_message(refusal: SharedMailboxRefusal, owner: &str, address: &str) ->
         SharedMailboxRefusal::NotShared(shared) => UiMessage::arguments(
             "The server doesn't share a mailbox at {} with this account. It shares {}.",
             address,
-            shared.join(", "),
+            crate::direction::addresses(shared.iter().map(String::as_str)),
         ),
     }
 }

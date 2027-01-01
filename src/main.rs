@@ -295,6 +295,7 @@ use favicon::{
 use filed::Filed;
 use flectar_mail_core::attachment_cache::AttachmentHold;
 use flectar_mail_core::config::Paths;
+use flectar_mail_core::display;
 #[cfg(test)]
 use flectar_mail_core::models::{ContactRecord, ThreadCursor};
 use flectar_mail_core::models::{
@@ -8859,7 +8860,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         0,
                         UiMessage::detail(
                             "Looking for the Exchange server of {}…",
-                            exchange_setup::domain(&email),
+                            display::address(exchange_setup::domain(&email)),
                         ),
                     )
                 }
@@ -9006,7 +9007,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         UiTaskUpdate {
                             message: UiMessage::detail(
                                 "Connected {}. Initial sync is running in the background.",
-                                account.email,
+                                display::address(&account.email),
                             ),
                             accounts,
                             calendar_connections: None,
@@ -9122,11 +9123,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         // Picking an account that is here already signs it
                         // in again, and says so.
                         message: if added.already_added {
-                            UiMessage::detail("{} is added already.", added.account.email)
+                            UiMessage::detail(
+                                "{} is added already.",
+                                display::address(&added.account.email),
+                            )
                         } else {
                             UiMessage::detail(
                                 "Connected {}. Initial sync is running in the background.",
-                                added.account.email,
+                                display::address(&added.account.email),
                             )
                         },
                         accounts,
@@ -9221,7 +9225,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     UiTaskUpdate {
                         message: UiMessage::detail(
                             "Reconnected {}. Synchronization is resuming.",
-                            account.email,
+                            display::address(&account.email),
                         ),
                         accounts,
                         calendar_connections: core.load_calendar_connections().await.ok(),

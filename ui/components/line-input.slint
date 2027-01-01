@@ -16,7 +16,7 @@ export component LineInput inherits TextInput {
     // a line of dots, whatever its letters.
     private property <bool> starts-far: UiDirection.starts-far(
         root.input-type == InputType.password ? "•"
-        : root.cursor-position-byte-offset == 0 ? root.preedit-text + root.text : root.text);
+        : UiDirection.with-word(root.text, root.cursor-position-byte-offset, root.preedit-text));
     private property <length> caret-room: 2px;
     private property <bool> shows-start: true;
     private property <length> scrolled: 0px;

@@ -36,6 +36,7 @@ pub(crate) fn apply(ui: &UiDirection<'_>, right_to_left: bool) {
         track_direction();
         starts_far(&text)
     });
+    ui.on_with_word(|text, at, word| with_word(&text, at, &word));
     set_right_to_left(right_to_left);
     ui.set_right_to_left(right_to_left);
 }
@@ -75,6 +76,13 @@ fn starts_far(text: &str) -> bool {
     !text.is_empty() && right_to_left != i_slint_core::mirroring::is_right_to_left()
 }
 
+/// `text` with a `word` in it that an input method is still at, `at` bytes from
+/// its start.
+fn with_word(text: &str, at: i32, word: &str) -> SharedString {
+    let at = text.floor_char_boundary(usize::try_from(at).unwrap_or(0));
+    slint::format!("{}{word}{}", &text[..at], &text[at..])
+}
+
 /// The parts of a line, such as a file's sender and subject, with `separator`
 /// between them. It leaves out empty ones.
 pub(crate) fn join(parts: &[&str], separator: &str) -> SharedString {
@@ -102,6 +110,15 @@ pub(crate) fn people<'a>(people: impl Iterator<Item = &'a str> + Clone) -> Share
     let row =
         display::people(people.clone()).unwrap_or_else(|| people.collect::<Vec<_>>().join(", "));
     follow_interface(row.into())
+}
+
+/// Several addresses in a row.
+pub(crate) fn addresses<'a>(addresses: impl Iterator<Item = &'a str>) -> SharedString {
+    let labels = addresses.map(display::address).collect::<Vec<_>>();
+    join(
+        &labels.iter().map(|label| &**label).collect::<Vec<_>>(),
+        ", ",
+    )
 }
 
 /// Someone by a name, an address, or a name with an address after it, as in
@@ -135,6 +152,10 @@ mod tests {
             assert_eq!(path(folder), folder);
         }
         assert_eq!(people(["Ada", "Bo"].into_iter()), "Ada, Bo");
+        assert_eq!(
+            addresses(["ada@example.com", "bo@example.com"].into_iter()),
+            "ada@example.com, bo@example.com"
+        );
         for person in [
             "Ada",
             "ada@example.com",
@@ -163,6 +184,10 @@ mod tests {
             person_label("ליאור (Ada)\u{202e} <ada@example.com>"),
             "\u{2068}ליאור (Ada)\u{2069} <ada@example.com>"
         );
+        assert_eq!(
+            addresses(["ada@example.com", "ada@גד"].into_iter()),
+            "ada@example.com, \u{2068}\u{2066}ada@\u{2066}גד\u{2069}\u{2069}\u{2069}"
+        );
         // One alone goes its own way.
         assert_eq!(join(&["ליאור", ""], " · "), "ליאור");
         assert_eq!(person_label("ליאור"), "ליאור");
@@ -178,6 +203,10 @@ mod tests {
         assert!(starts_far("ליאור Q3"));
         assert!(starts_far("Re: ליאור Q3"));
         assert!(!FROM_THE_LEFT.into_iter().any(starts_far));
+        // A word counts where an input method is at it.
+        assert!(starts_far(&with_word("Re: Plans", 4, "ליאור ")));
+        assert!(!starts_far(&with_word("Re: Plans", 9, " ליאור")));
+        assert_eq!(with_word("Zoë", 3, "-"), "Zo-ë");
         assert!(!starts_far(""));
         i_slint_core::mirroring::with_direction(true, || {
             assert!(!starts_far("ליאור Q3"));

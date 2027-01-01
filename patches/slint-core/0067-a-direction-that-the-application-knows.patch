@@ -1,12 +1,31 @@
+diff --git a/crates/i-slint-core/textlayout/sharedparley/layout.rs b/crates/i-slint-core/textlayout/sharedparley/layout.rs
+index 874764fa..007634dc 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/layout.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/layout.rs
+@@ -158,7 +158,7 @@ pub(super) fn layout(
+ 
+     // Returned None if failed to get the ellipsis glyph for some rare reason.
+     let get_ellipsis_glyph = |font_context: &mut FontContext| {
+-        let mut layout = layout_builder.build(font_context, "…", None, None);
++        let mut layout = layout_builder.build(font_context, "…", None, None, None);
+         layout.break_all_lines(None);
+         let line = layout.lines().next()?;
+         let item = line.items().next()?;
 diff --git a/crates/i-slint-core/textlayout/sharedparley/shaping.rs b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
-index 5c8cb1de..e36f19df 100644
+index 5c8cb1de..a606c85e 100644
 --- a/crates/i-slint-core/textlayout/sharedparley/shaping.rs
 +++ b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
-@@ -195,6 +195,13 @@ impl LayoutWithoutLineBreaksBuilder {
+@@ -190,11 +190,19 @@ impl LayoutWithoutLineBreaksBuilder {
+         text: &str,
+         formatting: impl IntoIterator<Item = i_slint_common::styled_text::FormattedSpan>,
+         link_color: Option<Color>,
++        right_to_left: Option<bool>,
+     ) -> parley::Layout<Brush> {
+         use i_slint_common::styled_text::Style;
  
          LAYOUT_CONTEXT.with_borrow_mut(|layout_ctx| {
              let mut builder = self.ranged_builder(layout_ctx, font_context, text);
-+            if let Some(right_to_left) = crate::translations::text_direction(text) {
++            if let Some(right_to_left) = right_to_left {
 +                builder.set_base_direction(if right_to_left {
 +                    parley::BaseDirection::Rtl
 +                } else {
@@ -16,11 +35,39 @@ index 5c8cb1de..e36f19df 100644
  
              // filter empty ranges otherwise parley will panic on assert
              for span in formatting.into_iter().filter(|s| !s.range.is_empty()) {
+@@ -349,6 +357,10 @@ pub(super) fn create_text_paragraphs(
+     text: PlainOrStyledText,
+     link_color: Color,
+ ) -> Vec<TextParagraph> {
++    let is_one_paragraph = match &text {
++        PlainOrStyledText::Plain(text) => !text.contains('\n'),
++        PlainOrStyledText::Styled(rich_text) => rich_text.paragraphs.len() == 1,
++    };
+     let paragraph_from_text =
+         |font_context: &mut FontContext,
+          text: &str,
+@@ -368,7 +380,15 @@ pub(super) fn create_text_paragraphs(
+ 
+             let has_letters = text.contains(char::is_alphabetic);
+ 
+-            let layout = layout_builder.build(font_context, text, formatting, Some(link_color));
++            let right_to_left =
++                is_one_paragraph.then(|| crate::translations::text_direction(text)).flatten();
++            let layout = layout_builder.build(
++                font_context,
++                text,
++                formatting,
++                Some(link_color),
++                right_to_left,
++            );
+ 
+             TextParagraph {
+                 range,
 diff --git a/crates/i-slint-core/textlayout/sharedparley/tests.rs b/crates/i-slint-core/textlayout/sharedparley/tests.rs
-index 655cfb85..7d0b66a8 100644
+index 655cfb85..37f8681a 100644
 --- a/crates/i-slint-core/textlayout/sharedparley/tests.rs
 +++ b/crates/i-slint-core/textlayout/sharedparley/tests.rs
-@@ -445,6 +445,25 @@ fn a_paragraph_is_on_the_side_its_letters_start_from() {
+@@ -445,6 +445,29 @@ fn a_paragraph_is_on_the_side_its_letters_start_from() {
      }
  }
  
@@ -41,13 +88,17 @@ index 655cfb85..7d0b66a8 100644
 +        let isolated = format!("{mark}{text}\u{2069}");
 +        assert_eq!(crate::translations::isolate(text), isolated);
 +    }
++    // An email's text goes the way of each paragraph's first letter.
++    let email = layout_text("Re: \u{5d0} (ab)\n\u{5d4}: ab (\u{5d0})");
++    let directions: Vec<bool> = email.paragraphs.iter().map(|p| p.layout.is_rtl()).collect();
++    assert_eq!(directions, [false, true]);
 +}
 +
  #[test]
  fn the_cursor_of_an_empty_text_is_at_its_side() {
      for (horizontal_align, x) in [
 diff --git a/crates/i-slint-core/translations.rs b/crates/i-slint-core/translations.rs
-index 1a187d9a..57da4229 100644
+index 1a187d9a..94359acc 100644
 --- a/crates/i-slint-core/translations.rs
 +++ b/crates/i-slint-core/translations.rs
 @@ -6,7 +6,9 @@ use crate::SharedString;
@@ -85,7 +136,7 @@ index 1a187d9a..57da4229 100644
                  POP_ISOLATE => Self::EndsIsolate,
                  // The blocks that Unicode sets aside for scripts written from right to left
                  '\u{590}'..='\u{8FF}'
-@@ -237,6 +246,23 @@ mod direction {
+@@ -237,6 +246,24 @@ mod direction {
          }
      }
  
@@ -94,14 +145,15 @@ index 1a187d9a..57da4229 100644
 +
 +    /// A text reads the way of its first letter, unless the application knows better, as for a
 +    /// reply to an email. Its subject starts with a Latin "Re:" in every language. The function
-+    /// gets each paragraph and each value of a translated text, on any thread, and returns true
-+    /// for right to left, false for left to right and None for the way of the first letter. Set
-+    /// it once, before the first text shows (<https://www.unicode.org/reports/tr9/#HL1>).
++    /// gets each text of one paragraph and each value of a translated text, on any thread, and
++    /// returns true for right to left, false for left to right and None for the way of the first
++    /// letter. In a longer text every paragraph goes the way of its own. Set it once, before the
++    /// first text shows (<https://www.unicode.org/reports/tr9/#HL1>).
 +    pub fn set_text_direction(right_to_left: fn(&str) -> Option<bool>) {
 +        let _ = TEXT_DIRECTION.set(right_to_left);
 +    }
 +
-+    /// What the application says about the direction of a paragraph.
++    /// What the application says about the direction of a text.
 +    pub(crate) fn text_direction(text: &str) -> Option<bool> {
 +        TEXT_DIRECTION.get()?(text)
 +    }
@@ -109,7 +161,7 @@ index 1a187d9a..57da4229 100644
      /// The value with marks around it if it needs them where the interface puts it into a text.
      pub fn isolate(value: &str) -> Cow<'_, str> {
          let mut scan = Scan::new();
-@@ -245,7 +271,11 @@ mod direction {
+@@ -245,7 +272,11 @@ mod direction {
              return Cow::Borrowed(value);
          }
          let mut isolated = String::with_capacity(value.len() + 6);

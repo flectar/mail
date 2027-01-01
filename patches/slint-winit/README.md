@@ -493,7 +493,7 @@ tree it got.
 to a window that the event loop made while the application kept it hidden, as at a
 start into the tray, too. It came up taller by a title bar.
 
-`0060-accessibility-from-right-to-left.patch` tells screen readers the new places
+`0069-accessibility-from-right-to-left.patch` tells screen readers the new places
 once the interface turns around while it runs. It goes together with the core's
 `0060-an-interface-from-right-to-left.patch`.
 
@@ -587,5 +587,5 @@ patched module directly. Patch 0032 goes with the first Slint release that has
 backend passes them, and the kind of glide goes with the core's 0032.
 Patch 0034 stays until a Slint release turns these reports off, and patch 0037
 until one hands on the command to close. Patch 0038 goes with patch 0007, and
-patch 0060 with the core's too.
+patch 0069 with the core's 0060.
 Remove the vendored crate when none is left.

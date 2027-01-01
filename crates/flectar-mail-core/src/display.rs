@@ -12,8 +12,15 @@ use unicode_bidi::{BidiClass, Direction, bidi_class, get_base_direction};
 const LEFT_TO_RIGHT_ISOLATE: char = '\u{2066}';
 const FIRST_STRONG_ISOLATE: char = '\u{2068}';
 const POP_ISOLATE: char = '\u{2069}';
-/// Counts as a letter from right to left.
+/// Count as letters, which nobody sees.
+const LEFT_TO_RIGHT_MARK: char = '\u{200E}';
 const RIGHT_TO_LEFT_MARK: char = '\u{200F}';
+
+/// What mail programs in Arabic and Hebrew write in front of a subject when
+/// someone answers or forwards it
+/// (https://en.wikipedia.org/wiki/List_of_email_subject_abbreviations).
+/// `mime::base_subject`, which forms conversations, doesn't know them.
+const ANSWER_WORDS: [&str; 6] = ["رد", "إعادة توجيه", "השב", "תשובה", "הועבר", "העברה"];
 
 fn breaks_line(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
@@ -36,14 +43,20 @@ pub fn label(text: &str) -> Cow<'_, str> {
 
 /// Whether a subject with a reply prefix or a tag in front of it reads from
 /// right to left. A text goes the way of its first letter, and that is the
-/// "R" of "Re:" when someone answers an Arabic message, so only what
-/// `subject_without_markers` keeps counts. None for any other text.
+/// "R" of "Re:" when someone answers an Arabic message, so only what comes
+/// after them counts. None for any other text.
 pub fn subject_right_to_left(text: &str) -> Option<bool> {
     // Latin letters alone all go one way.
     if text.is_ascii() {
         return None;
     }
-    let subject = subject_itself(text);
+    let mut subject = subject_itself(text);
+    while let Some(rest) = ANSWER_WORDS
+        .iter()
+        .find_map(|word| subject.strip_prefix(word)?.trim_start().strip_prefix(':'))
+    {
+        subject = subject_itself(rest);
+    }
     if subject.len() == text.len() {
         return None;
     }
@@ -55,14 +68,15 @@ pub fn subject_right_to_left(text: &str) -> Option<bool> {
 }
 
 /// A subject for a notification. The system takes a text's direction from its
-/// first letter, so a mark comes before an Arabic subject with a prefix.
+/// first letter, so a mark comes before a prefix that goes the other way.
 pub fn subject(text: &str) -> Cow<'_, str> {
     let text = label(text);
-    if subject_right_to_left(&text) == Some(true) && get_base_direction(&*text) != Direction::Rtl {
-        format!("{RIGHT_TO_LEFT_MARK}{text}").into()
-    } else {
-        text
-    }
+    let mark = match (subject_right_to_left(&text), get_base_direction(&*text)) {
+        (Some(true), Direction::Ltr) => RIGHT_TO_LEFT_MARK,
+        (Some(false), Direction::Rtl) => LEFT_TO_RIGHT_MARK,
+        _ => return text,
+    };
+    format!("{mark}{text}").into()
 }
 
 /// A web address, a host or an email address. Its parts stay in order, even
@@ -171,6 +185,11 @@ mod tests {
             ("[team] דוח", Some(true)),
             ("回复：דוח", Some(true)),
             ("Re: Q3 דוח", Some(false)),
+            ("[עבודה] Re: Plans (2)", Some(false)),
+            ("رد: Plans (2)", Some(false)),
+            ("Re: إعادة توجيه : Plans (2)", Some(false)),
+            ("השב: Re: דוח (2)", Some(true)),
+            ("ردود: Plans", None),
             ("Re: 2026 – 2027", None),
             ("Re: \u{2068}דוח\u{2069}", None),
             ("דוח Q3", None),
@@ -182,7 +201,9 @@ mod tests {
             assert_eq!(subject_right_to_left(text), right_to_left, "{text}");
         }
         assert_eq!(subject("Re: דוח\u{202e} Q3"), "\u{200f}Re: דוח Q3");
-        for unchanged in ["דוח Q3", " דוח", "Re: Q3 דוח", "Re: Plans", ""] {
+        assert_eq!(subject("رد: Plans (2)"), "\u{200e}رد: Plans (2)");
+        for unchanged in ["דוח Q3", " דוח", "השב: דוח", "Re: Q3 דוח", "Re: Plans", ""]
+        {
             assert_eq!(subject(unchanged), unchanged);
         }
     }

@@ -251,14 +251,15 @@ mod direction {
 
     /// A text reads the way of its first letter, unless the application knows better, as for a
     /// reply to an email. Its subject starts with a Latin "Re:" in every language. The function
-    /// gets each paragraph and each value of a translated text, on any thread, and returns true
-    /// for right to left, false for left to right and None for the way of the first letter. Set
-    /// it once, before the first text shows (<https://www.unicode.org/reports/tr9/#HL1>).
+    /// gets each text of one paragraph and each value of a translated text, on any thread, and
+    /// returns true for right to left, false for left to right and None for the way of the first
+    /// letter. In a longer text every paragraph goes the way of its own. Set it once, before the
+    /// first text shows (<https://www.unicode.org/reports/tr9/#HL1>).
     pub fn set_text_direction(right_to_left: fn(&str) -> Option<bool>) {
         let _ = TEXT_DIRECTION.set(right_to_left);
     }
 
-    /// What the application says about the direction of a paragraph.
+    /// What the application says about the direction of a text.
     pub(crate) fn text_direction(text: &str) -> Option<bool> {
         TEXT_DIRECTION.get()?(text)
     }

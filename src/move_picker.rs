@@ -336,7 +336,7 @@ fn slint_rows(
                         "account"
                     }
                     .into(),
-                    label: target.account.clone().into(),
+                    label: crate::direction::person_label(&target.account),
                     ..Default::default()
                 })
             }
@@ -346,9 +346,9 @@ fn slint_rows(
                     slint::SharedString::default()
                 } else if named && target.account_id >= 0 {
                     let account = if Some(target.account_id) == local {
-                        String::new()
+                        slint::SharedString::default()
                     } else {
-                        target.account.clone()
+                        crate::direction::person_label(&target.account)
                     };
                     let path = crate::direction::path(&target.path);
                     crate::direction::join(&[&path, &account], " · ")

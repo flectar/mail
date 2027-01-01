@@ -471,7 +471,7 @@ its input has the cursor past that edge, where it would be cut off, so the curso
 is drawn inside of the input. That is all that changes from left to right. The
 cursor also shows there at the end of a line that is full, and at the edge where a
 text goes on beyond its input. The winit backend's
-`0060-accessibility-from-right-to-left.patch` goes together with it.
+`0069-accessibility-from-right-to-left.patch` goes together with it.
 
 `0061-values-of-translated-texts.patch` puts the marks of
 [Unicode's bidirectional algorithm](https://www.unicode.org/reports/tr9/) around
@@ -544,8 +544,9 @@ input method tell a password that is shown. Other fields still get the space.
 which way a text reads, as Unicode's algorithm
 [allows](https://www.unicode.org/reports/tr9/#HL1). The first letter tells it
 otherwise, and in an answer to an Arabic message that is the "R" of "Re:".
-`set_text_direction()` takes a function that is asked about each paragraph and
-each value of `@tr`.
+`set_text_direction()` takes a function that is asked about each text of one
+paragraph and each value of `@tr`. In a longer text every paragraph goes the way
+of its own first letter.
 
 `0072-change-handlers-as-a-window-resizes.patch` runs the change handlers once
 as soon as a window has its new size. The next frame creates the elements for

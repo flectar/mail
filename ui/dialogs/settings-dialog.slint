@@ -3923,7 +3923,7 @@ export component SettingsDialog inherits Rectangle {
                             }
                             if MailRules.keeps-old-mail != "" && (MailRules.trash-days > 0 || MailRules.junk-days > 0) : Text {
                                 height: self.preferred-height;
-                                text: @tr("Old mail stays in Trash and Junk of {}: the mail server can't delete single messages.", UiDirection.address-label(MailRules.keeps-old-mail));
+                                text: @tr("Old mail stays in Trash and Junk of {}: the mail server can't delete single messages.", MailRules.keeps-old-mail);
                                 color: root.body-text;
                                 font-size: TypeScale.secondary;
                                 wrap: word-wrap;
@@ -7368,7 +7368,7 @@ export component SettingsDialog inherits Rectangle {
             subject: root.sync-remove-name != "" ? root.sync-remove-name : @tr("Unnamed device");
             description: @tr("Removing a device stops it from reading anything new.");
             detail: SyncUi.synced-accounts == "" ? ""
-                : @tr("It may still be signed in to {}. If it's lost or not yours, change those passwords, and remove Flectar Mail's access in each account's security settings.", UiDirection.address-label(SyncUi.synced-accounts));
+                : @tr("It may still be signed in to {}. If it's lost or not yours, change those passwords, and remove Flectar Mail's access in each account's security settings.", SyncUi.synced-accounts);
             confirm-label: @tr("Remove");
             icon: Icons.trash;
             dialog-border-color: root.border-subtle;

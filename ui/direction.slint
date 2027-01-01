@@ -18,6 +18,9 @@ export global UiDirection {
     // Whether a line of text starts on the side where the interface ends, as an
     // Arabic one does in an English interface.
     pure callback starts-far(string) -> bool;
+    // A text with a word in it that an input method is still at, so many bytes
+    // from its start.
+    pure callback with-word(text: string, at: int, word: string) -> string;
 
     // As they are in a preview, which has no Rust code.
     address-label(address) => { return address; }
@@ -27,4 +30,5 @@ export global UiDirection {
     }
     unmarked(text) => { return text; }
     starts-far(text) => { return false; }
+    with-word(text, at, word) => { return at == 0 ? word + text : text + word; }
 }

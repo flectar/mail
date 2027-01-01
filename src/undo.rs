@@ -450,7 +450,7 @@ pub(super) fn no_archive(address: &str) -> UiMessage {
     let [name, ..] = flectar_mail_core::models::roles::ARCHIVE_NAMES;
     UiMessage::arguments(
         "{} has no archive folder. To archive mail, create a folder named “{}” there.",
-        address,
+        display::address(address),
         name,
     )
 }

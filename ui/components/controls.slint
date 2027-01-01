@@ -71,7 +71,7 @@ export component TextEdit inherits Rectangle {
         }
 
         // Longer text scrolls inside the field, and the caret stays in view. The
-        // view reaches into the margin, where its bar stands clear of the text.
+        // view reaches into the margin, where its bar goes.
         editor-scroll := ScrollView {
             private property <length> bar-room: root.flat ? 14px : face.text-inset;
             x: root.flat ? 0px : face.text-inset;

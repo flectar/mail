@@ -163,10 +163,10 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
         border-radius: LayoutMetrics.corner-radius;
         background: AppTheme.input-bg;
         clip: true;
-        // It reaches to the border, where its bar stands clear of the text.
+        // It reaches to the border, and the text leaves room for its bar there.
         scroll := ScrollView {
             x: 8px; y: 8px; width: parent.width - 8px; height: parent.height - 16px;
-            content-width: self.visible-width - 8px;
+            content-width: self.visible-width - 14px;
             content-height: max(self.visible-height, CalendarDescription.content-height * 1px + 8px);
             horizontal-scrollbar-policy: always-off;
             private property <float> logical-width: self.content-width / 1px;

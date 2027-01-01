@@ -190,12 +190,13 @@ impl LayoutWithoutLineBreaksBuilder {
         text: &str,
         formatting: impl IntoIterator<Item = i_slint_common::styled_text::FormattedSpan>,
         link_color: Option<Color>,
+        right_to_left: Option<bool>,
     ) -> parley::Layout<Brush> {
         use i_slint_common::styled_text::Style;
 
         LAYOUT_CONTEXT.with_borrow_mut(|layout_ctx| {
             let mut builder = self.ranged_builder(layout_ctx, font_context, text);
-            if let Some(right_to_left) = crate::translations::text_direction(text) {
+            if let Some(right_to_left) = right_to_left {
                 builder.set_base_direction(if right_to_left {
                     parley::BaseDirection::Rtl
                 } else {
@@ -356,6 +357,10 @@ pub(super) fn create_text_paragraphs(
     text: PlainOrStyledText,
     link_color: Color,
 ) -> Vec<TextParagraph> {
+    let is_one_paragraph = match &text {
+        PlainOrStyledText::Plain(text) => !text.contains('\n'),
+        PlainOrStyledText::Styled(rich_text) => rich_text.paragraphs.len() == 1,
+    };
     let paragraph_from_text =
         |font_context: &mut FontContext,
          text: &str,
@@ -375,7 +380,15 @@ pub(super) fn create_text_paragraphs(
 
             let has_letters = text.contains(char::is_alphabetic);
 
-            let layout = layout_builder.build(font_context, text, formatting, Some(link_color));
+            let right_to_left =
+                is_one_paragraph.then(|| crate::translations::text_direction(text)).flatten();
+            let layout = layout_builder.build(
+                font_context,
+                text,
+                formatting,
+                Some(link_color),
+                right_to_left,
+            );
 
             TextParagraph {
                 range,

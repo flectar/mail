@@ -5,6 +5,7 @@
 //! holds a Kerberos sign-in for.
 
 use super::*;
+use flectar_mail_core::display;
 use flectar_mail_core::error::CoreError;
 use flectar_mail_core::exchange::Credentials;
 use flectar_mail_core::exchange::{autodiscover, device};
@@ -88,7 +89,10 @@ pub(super) fn install(
             },
         };
         app.set_sync_status(if args.ews_url.is_empty() {
-            UiMessage::detail("Looking for the Exchange server of {}…", domain(&email))
+            UiMessage::detail(
+                "Looking for the Exchange server of {}…",
+                display::address(domain(&email)),
+            )
         } else {
             UiMessage::plain("Finding your organization's sign-in page…")
         });
@@ -130,7 +134,7 @@ pub(super) fn install(
                 Ok(account) => UiTaskUpdate {
                     message: UiMessage::detail(
                         "Connected {}. Initial sync is running in the background.",
-                        account.email,
+                        display::address(&account.email),
                     ),
                     accounts: core.load_account_snapshot().await.ok(),
                     calendar_connections: None,
@@ -225,9 +229,12 @@ fn install_device_sign_in(
             principal: principal.clone(),
         };
         app.set_sync_status(if args.ews_url.is_empty() {
-            UiMessage::detail("Looking for the Exchange server of {}…", domain(&email))
+            UiMessage::detail(
+                "Looking for the Exchange server of {}…",
+                display::address(domain(&email)),
+            )
         } else {
-            UiMessage::detail("Signing in as {}…", &principal)
+            UiMessage::detail("Signing in as {}…", display::address(&principal))
         });
         app.set_account_setup_in_progress(true);
         certificate_trust::dismiss(&app);
@@ -239,7 +246,7 @@ fn install_device_sign_in(
                 &args.email,
                 &args.connection.trusted_certificate_pem,
                 &mut args.ews_url,
-                UiMessage::detail("Signing in as {}…", &principal),
+                UiMessage::detail("Signing in as {}…", display::address(&principal)),
             )
             .await;
             let added = match found {
@@ -258,7 +265,7 @@ fn install_device_sign_in(
                     UiTaskUpdate {
                         message: UiMessage::detail(
                             "Connected {}. Initial sync is running in the background.",
-                            account.email,
+                            display::address(&account.email),
                         ),
                         accounts: core.load_account_snapshot().await.ok(),
                         calendar_connections: None,
@@ -316,7 +323,10 @@ pub(super) fn reconnect_device(
         return;
     };
     app.set_account_setup_in_progress(true);
-    app.set_sync_status(UiMessage::detail("Signing in as {}…", principal));
+    app.set_sync_status(UiMessage::detail(
+        "Signing in as {}…",
+        display::address(&principal),
+    ));
     let updates = ui_tasks.clone();
     runtime.spawn(async move {
         let result = core
@@ -329,7 +339,7 @@ pub(super) fn reconnect_device(
             Ok(account) => UiTaskUpdate {
                 message: UiMessage::detail(
                     "Reconnected {}. Synchronization is resuming.",
-                    account.email,
+                    display::address(&account.email),
                 ),
                 accounts: core.load_account_snapshot().await.ok(),
                 calendar_connections: None,
@@ -495,7 +505,7 @@ pub(super) async fn find_web_services(
             tracing::warn!("no Exchange server was found for a new account");
             Err(UiMessage::detail(
                 "No Exchange server was found for {}. Enter its server address.",
-                domain(email),
+                display::address(domain(email)),
             ))
         }
         Err(error) => Err(setup_failed(error)),
@@ -550,7 +560,7 @@ async fn find_web_services_unsigned(
             tracing::warn!("no Exchange server was found for a new account");
             Err(UiMessage::detail(
                 "No Exchange server was found for {}. Enter its server address.",
-                domain(email),
+                display::address(domain(email)),
             ))
         }
         Err(error) => Err(setup_failed(error)),

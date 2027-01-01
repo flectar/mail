@@ -9,7 +9,7 @@ use crate::ui_message::{AppWindowMessages, UiMessage, translated};
 use crate::{AccountMailPreferences, AppWindow, AutoReplies, InboxState, oauth_browser};
 use chrono::{Local, NaiveDate, TimeZone};
 use flectar_mail_core::{
-    Core,
+    Core, display,
     events::CoreEvent,
     models::{
         AccountConfig, AutoReply, AutoReplyQuestion, AutoReplySaved, MailProtocol, Provider, now_ms,
@@ -161,6 +161,7 @@ fn strip_detail(email: &str, reply: &AutoReply, now: i64) -> Option<UiMessage> {
     let day = |at: i64| {
         local_day(at).map(|day| date_format::current().date(DateStyle::WeekdayDayMonth, day))
     };
+    let email = display::address(email);
     match (
         reply
             .starts_at

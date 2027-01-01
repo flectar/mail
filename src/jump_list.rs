@@ -59,7 +59,7 @@ thread_local! {
 pub(crate) fn offer_new_email(title: slint::SharedString) {
     WRITING.with(|writing| {
         writing.start(slint::TimerMode::SingleShot, WAIT, move || {
-            let title = title.to_string();
+            let title = flectar_mail_core::mime::without_bidi_controls(&title).into_owned();
             // Off the UI thread, since the list is a file and Explorer
             // answers in its own time.
             let started = std::thread::Builder::new()

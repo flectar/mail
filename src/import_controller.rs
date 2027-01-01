@@ -472,13 +472,8 @@ fn copy_rows(backup: &AccountBackup, existing: &HashSet<String>) -> Vec<ImportCo
 
     // Always show the actual mailboxes. A display name from the file
     // could itself look like a different address.
-    let emails = |list: &[Address]| {
-        list.iter()
-            .map(|a| a.email.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-            .into()
-    };
+    let emails =
+        |list: &[Address]| crate::direction::addresses(list.iter().map(|a| a.email.as_str()));
     let group = |sender: &str, copies: &AutomaticCopies| ImportCopyRecipients {
         sender: sender.into(),
         cc: emails(&copies.cc),
