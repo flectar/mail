@@ -1390,7 +1390,7 @@ fn smime_commands_follow_the_open_message_in_both_readers() {
     in_both_readers(&inbox, &row, &[1, 3, 4], |reader, id| {
         let view = reader.global::<MessageSource>();
         assert_eq!(view.get_may_be_encrypted(), id == 1);
-        assert_eq!(view.get_may_be_signed(), id == 3);
+        assert_eq!(view.get_may_be_signed(), matches!(id, 1 | 3));
     });
 }
 

@@ -467,7 +467,14 @@ pub fn is_end_to_end_encrypted(message: &MessageDetail) -> bool {
     let armored = |body: &Option<String>| body.as_deref().is_some_and(|body| body.contains(ARMOR));
     armored(&message.text_body)
         || armored(&message.html_body)
-        || crate::mime::smime_parts(&message.attachments).encrypted
+        || crate::mime::smime_parts(
+            &message.attachments,
+            [&message.text_body, &message.html_body]
+                .into_iter()
+                .flatten()
+                .any(|body| !body.trim().is_empty()),
+        )
+        .encrypted
         || message.attachments.iter().any(|attachment| {
             let name = attachment.filename.as_deref().unwrap_or_default();
             name.eq_ignore_ascii_case("encrypted.asc")
@@ -1259,7 +1266,15 @@ mod tests {
                 true,
                 false,
             ),
-            ("smime.p7m", "application/pkcs7-mime", false, true),
+            ("smime.p7m", "application/pkcs7-mime", true, true),
+            ("", "application/x-pkcs7-mime", true, true),
+            (
+                "",
+                "application/pkcs7-mime; smime-type=enveloped-data",
+                false,
+                true,
+            ),
+            ("contract.pdf.p7m", "application/pkcs7-mime", false, false),
             (
                 "",
                 "application/pkcs7-mime; smime-type=authEnveloped-data",
@@ -1271,11 +1286,11 @@ mod tests {
         ] {
             let mut file = attachment(name, kind);
             assert_eq!(
-                smime_parts(std::slice::from_ref(&file)),
+                smime_parts(std::slice::from_ref(&file), true),
                 SmimeParts { signed, encrypted }
             );
             file.inside_message = true;
-            assert_eq!(smime_parts(&[file]), SmimeParts::default());
+            assert_eq!(smime_parts(&[file], true), SmimeParts::default());
         }
     }
 
@@ -1301,6 +1316,16 @@ mod tests {
             message.attachments = vec![attachment(filename, mime_type)];
             assert!(is_end_to_end_encrypted(&message), "{filename} {mime_type}");
         }
+        message.attachments = vec![attachment(
+            "smime.p7m",
+            "application/pkcs7-mime; smime-type=signed-data",
+        )];
+        assert!(!is_end_to_end_encrypted(&message));
+        message.attachments = vec![attachment("contract.pdf.p7m", "application/pkcs7-mime")];
+        assert!(!is_end_to_end_encrypted(&message));
+        message.text_body = None;
+        message.html_body = None;
+        assert!(is_end_to_end_encrypted(&message));
         message.attachments = vec![attachment("signature.asc", "application/pgp-signature")];
         assert!(!is_end_to_end_encrypted(&message));
     }

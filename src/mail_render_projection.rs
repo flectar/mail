@@ -356,7 +356,14 @@ pub(super) fn apply_email(
         crate::message_source::leave_private(host);
     }
     ui.set_selected_address(address.into());
-    let hints = flectar_mail_core::mime::smime_parts(&email.attachments);
+    let hints = flectar_mail_core::mime::smime_parts(
+        &email.attachments,
+        email.html_part
+            || email
+                .text
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty()),
+    );
     let source = host.global::<MessageSource>();
     source.set_may_be_signed(hints.signed);
     source.set_may_be_encrypted(hints.encrypted);

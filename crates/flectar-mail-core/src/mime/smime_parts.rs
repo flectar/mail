@@ -14,11 +14,19 @@ fn opaque(kind: &str) -> bool {
         || kind.eq_ignore_ascii_case("application/x-pkcs7-mime")
 }
 
-// Preserve this one distinction when reducing the Content-Type to a
-// media type. Never copy arbitrary parameter text into a stored type.
+// Only these fixed hints can go into a stored media type.
+fn known(hint: &str) -> Option<&'static str> {
+    ["signed-data", "enveloped-data", "authEnveloped-data"]
+        .into_iter()
+        .find(|ty| hint.eq_ignore_ascii_case(ty))
+}
+
 pub(super) fn marked(mut kind: String, hint: Option<&str>) -> String {
-    if opaque(&kind) && hint.is_some_and(|s| s.eq_ignore_ascii_case("signed-data")) {
-        kind.push_str("; smime-type=signed-data");
+    if opaque(&kind)
+        && let Some(hint) = hint.and_then(known)
+    {
+        kind.push_str("; smime-type=");
+        kind.push_str(hint);
     }
     kind
 }
@@ -32,7 +40,7 @@ pub(crate) fn from_header(kind: String, field: Option<&str>) -> String {
     kind
 }
 
-pub fn smime_parts(parts: &[AttachmentMeta]) -> SmimeParts {
+pub fn smime_parts(parts: &[AttachmentMeta], has_text: bool) -> SmimeParts {
     let mut hints = SmimeParts::default();
     for part in parts.iter().filter(|part| !part.inside_message) {
         let field = part.mime_type.as_deref().unwrap_or_default();
@@ -42,13 +50,22 @@ pub fn smime_parts(parts: &[AttachmentMeta]) -> SmimeParts {
         {
             hints.signed = true;
         } else if opaque(kind) {
-            if written_params(field).is_some_and(|p| {
-                param(&p, "smime-type").is_some_and(|v| v.eq_ignore_ascii_case("signed-data"))
-            }) {
-                hints.signed = true;
-            } else {
-                hints.encrypted = true;
+            // A named file such as contract.pdf.p7m beside the message's
+            // own text is a separate document.
+            if has_text
+                && part
+                    .filename
+                    .as_deref()
+                    .is_some_and(|name| !name.is_empty() && !name.eq_ignore_ascii_case("smime.p7m"))
+            {
+                continue;
             }
+            // RFC 8551 §3.2.2 makes smime-type optional. Older rows and
+            // some providers also omit it. Offer both actions in that case
+            // and keep the conservative encrypted flag for automated access.
+            let hint = written_params(field).and_then(|p| param(&p, "smime-type").and_then(known));
+            hints.signed |= matches!(hint, None | Some("signed-data"));
+            hints.encrypted |= hint != Some("signed-data");
         } else if part
             .filename
             .as_deref()
@@ -67,17 +84,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn smime_parts_keep_the_signed_data_hint_when_storing_an_original() {
-        let raw = b"Content-Type: application/pkcs7-mime; name=smime.p7m; smime-type=\"Signed-Data\"\r\n\r\nBody";
-        let parsed = super::super::parse_message(raw).unwrap();
-        let kind = "application/pkcs7-mime; smime-type=signed-data";
-        assert_eq!(parsed.attachments[0].mime_type.as_deref(), Some(kind));
-        assert_eq!(
-            from_header(
-                "application/pkcs7-mime".into(),
-                Some("application/pkcs7-mime; smime-type=Signed-Data")
-            ),
-            kind
-        );
+    fn smime_parts_preserve_only_known_hints() {
+        let mime = "application/pkcs7-mime";
+        for hint in ["signed-data", "enveloped-data", "authEnveloped-data"] {
+            let field = format!(
+                "{mime}; name=smime.p7m; smime-type=\"{}\"",
+                hint.to_ascii_uppercase()
+            );
+            let raw = format!("Content-Type: {field}\r\n\r\nBody");
+            let parsed = super::super::parse_message(raw.as_bytes()).unwrap();
+            let kind = format!("{mime}; smime-type={hint}");
+            assert_eq!(
+                parsed.attachments[0].mime_type.as_deref(),
+                Some(kind.as_str())
+            );
+            assert_eq!(from_header(mime.into(), Some(&field)), kind);
+        }
+        assert_eq!(marked(mime.into(), Some("other")), mime);
     }
 }

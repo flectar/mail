@@ -892,12 +892,17 @@ async fn search_messages(
 
 /// Whether a listed message is end-to-end encrypted, from what the list
 /// knows, so its preview of ciphertext is left out.
-fn summary_is_encrypted(message: &MessageSummary) -> bool {
-    message.snippet.contains("BEGIN PGP MESSAGE")
-        || message.first_attachment.as_ref().is_some_and(|attachment| {
-            attachment.filename.as_deref().is_some_and(|name| {
-                name.eq_ignore_ascii_case("encrypted.asc") || name.eq_ignore_ascii_case("smime.p7m")
-            })
+fn summary_is_encrypted(snippet: &str, first: Option<&AttachmentMeta>) -> bool {
+    snippet.contains("BEGIN PGP MESSAGE")
+        || first.is_some_and(|file| {
+            file.filename
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("encrypted.asc"))
+                || flectar_mail_core::mime::smime_parts(
+                    std::slice::from_ref(file),
+                    !snippet.trim().is_empty(),
+                )
+                .encrypted
         })
 }
 
@@ -914,7 +919,7 @@ fn message_list(
     let mut lines = Vec::new();
     let mut listed = Vec::new();
     for message in messages {
-        let encrypted = summary_is_encrypted(message);
+        let encrypted = summary_is_encrypted(&message.snippet, message.first_attachment.as_ref());
         let preview = if encrypted {
             String::new()
         } else {
@@ -2930,6 +2935,39 @@ mod tests {
         );
         assert_eq!(one_line(" \u{200B}Hello\tthere\u{7} "), "Hello there");
         assert_eq!(one_line("\n"), "");
+    }
+
+    #[test]
+    fn smime_parts_agree_in_lists_and_open_messages() {
+        let mut mail = message("See the attached contract.");
+        for (name, kind, encrypted) in [
+            ("smime.p7m", "application/pkcs7-mime", true),
+            (
+                "smime.p7m",
+                "application/pkcs7-mime; smime-type=signed-data",
+                false,
+            ),
+            ("contract.pdf.p7m", "application/pkcs7-mime", false),
+        ] {
+            mail.attachments = vec![AttachmentMeta {
+                id: 1,
+                filename: Some(name.into()),
+                mime_type: Some(kind.into()),
+                size: Some(100),
+                is_inline: false,
+                in_body: false,
+                holds_files: false,
+                inside_message: false,
+            }];
+            assert_eq!(
+                summary_is_encrypted("See the attached contract.", mail.attachments.first()),
+                encrypted
+            );
+            assert_eq!(
+                render_message(&mail, &[], 100).structured["encrypted"],
+                encrypted
+            );
+        }
     }
 
     #[test]
