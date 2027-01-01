@@ -33,6 +33,9 @@ export component SelectableText {
         ? min(input.preferred-height, root.max-lines * root.line-height)
         : input.preferred-height;
     min-height: self.preferred-height;
+    // A word too long for a line breaks where the room ends instead of
+    // widening what the text is in.
+    min-width: 0px;
 
     public function copy() {
         if input.has-selection {

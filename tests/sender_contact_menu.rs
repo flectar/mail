@@ -4,7 +4,9 @@
 //! on the line under the name still shows the message's details, where
 //! anyone the message is from or to has the same menu.
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::Clip;
+use i_slint_core::lengths::LogicalLength;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Clipboard, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -461,6 +463,65 @@ fn on_a_phone_everyone_in_the_details_takes_a_fingers_height() {
     click_at(window, &grace, 4.0);
     let entry = find(window, "Add to contacts").expect("her menu");
     assert!(entry.geometry().height() >= 44.0);
+}
+
+/// A word too long for the card breaks, so that nothing runs out of it on the right.
+#[test]
+fn long_addresses_stay_in_the_details() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = SenderContactHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let long = "newsletter.updates.for.every.customer@accounting.example.com";
+    let person = |text: &str| MessagePerson {
+        address: long.into(),
+        text: text.into(),
+        ..Default::default()
+    };
+    let (named, answers) = (format!("Ada <{long}>"), format!("Answers <{long}>"));
+    let reader = ui.global::<ReaderUi>();
+    reader.set_selected_sender("Ada Lovelace".into());
+    reader.set_selected_address("ada@lovelace.example".into());
+    reader.set_selected_to("me@home.example".into());
+    reader.set_selected_details(MessageDetails {
+        from: person(&named),
+        to: ModelRc::new(VecModel::from(vec![person(long)])),
+        reply_to: ModelRc::new(VecModel::from(vec![answers.as_str().into()])),
+        date: "Donnerstag,18.Dezember2026,09:30:00,MitteleuropäischeZeit".into(),
+        ..details()
+    });
+    ui.show().unwrap();
+    let window = ui.window();
+    let context = WindowInner::from_pub(window).context().clone();
+    for (width, compact) in [(320, true), (390, true), (360, false)] {
+        for size in [12.0, 16.0, 24.0] {
+            context.set_platform_default_font_size(Some(LogicalLength::new(size)));
+            ui.set_compact(compact);
+            // High enough for every line, as what is scrolled away counts as hidden.
+            window.set_size(slint::PhysicalSize::new(width, 6000));
+            slint::platform::update_timers_and_animations();
+            open_details(window);
+            for label in [
+                format!("Actions for {named}"),
+                format!("Actions for {long}"),
+                answers.clone(),
+                reader.get_selected_details().date.into(),
+            ] {
+                let item = find(window, &label).expect(&label);
+                let right = |item: &ItemRc| {
+                    let place = item.geometry();
+                    item.map_to_native_window(place.origin).x + place.width()
+                };
+                let mut card = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+                while let Some(part) = card {
+                    assert!(
+                        part.downcast::<Clip>().is_none() || right(&item) <= right(&part) + 0.5,
+                        "{label} is cut at {width} px and a text size of {size}"
+                    );
+                    card = part.parent_item(ParentItemTraversalMode::StopAtPopups);
+                }
+            }
+        }
+    }
 }
 
 fn press(window: &slint::Window, key: slint::platform::Key) {

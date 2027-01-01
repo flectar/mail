@@ -346,6 +346,8 @@ component MessageDetailPerson inherits FocusVisibleScope {
     // A finger's height on a phone.
     preferred-height: root.compact ? max(label.preferred-height, LayoutMetrics.touch-target) : label.preferred-height;
     min-height: self.preferred-height;
+    // A long address breaks where the room ends instead of widening its row.
+    min-width: 0px;
     focus-on-tab-navigation: true;
     accessible-role: button;
     accessible-label: @tr("Actions for {}", root.person.text);

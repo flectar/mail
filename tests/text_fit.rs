@@ -2484,6 +2484,8 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
             if !text.input && text.overflow == TextOverflow::Clip {
                 let needed = match text.wrap {
                     TextWrap::NoWrap => width.preferred,
+                    // An address can be of any length, so it breaks anywhere.
+                    _ if text.text.contains('@') => 0.0,
                     _ => width.min,
                 };
                 if geometry.width() + TOLERANCE < needed {
