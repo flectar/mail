@@ -7164,7 +7164,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
-    register_window_preference_callbacks(&app, &state, &runtime);
+    register_window_preference_callbacks(
+        &app,
+        &state,
+        &runtime,
+        #[cfg(desktop)]
+        &platform.paths.cache_dir,
+    );
     tabs::register(
         &app,
         tabs::TabContext {
