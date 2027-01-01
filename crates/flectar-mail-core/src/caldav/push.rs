@@ -498,6 +498,10 @@ pub(crate) async fn occurrence_gone(
     if !server.ok() {
         return Err(super::err(format!("GET: HTTP {}", server.status)));
     }
+    // As from a network that answers with a page of its own.
+    if !(crate::calendar::parse_ics(&server.body).iter()).any(|event| event.uid == row.ical_uid) {
+        return Err(super::err("GET: the answer doesn't have the event"));
+    }
     if !crate::calendar::lacks_occurrence(&server.body, original) {
         return Err(super::err("the server has a newer copy of the event"));
     }

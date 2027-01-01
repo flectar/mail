@@ -13536,11 +13536,14 @@ async fn jmap_answers_to_dates_taken_out_of_their_series_do_not_put_them_back() 
     };
     let sets = || mock.calls("CalendarEvent/set").len();
     let left = || calendars.lock().unwrap().events[0]["recurrenceOverrides"].clone();
+    // Someone changes another event, which says nothing about this one.
+    (calendars.lock().unwrap()).put_event(calendar_event("e2", &["work"], "Lunch"));
     // The second week's, which is gone, and the third week's.
     const SECOND: i64 = 1_798_444_800_000;
     assert!(!answer(SECOND, false).await.unwrap());
     assert_eq!(sets(), 0);
-    assert_eq!(calendars.lock().unwrap().events, before);
+    assert_eq!(calendars.lock().unwrap().events[..1], before);
+    calendar_sync(&ctx, &mock, connection).await;
     assert!(answer(1_799_049_600_000, false).await.unwrap());
     assert_eq!(sets(), 1);
     assert_eq!(left()["2026-12-28T09:00:00"], json!({"excluded": true}));

@@ -1311,14 +1311,20 @@ pub(crate) async fn answer(
         // An occurrence that is excluded takes no answer, also when it was
         // missing here already as the user answered. Answers go up before the
         // calendar is read, so the server may have it again by now.
-        let get = json!({"accountId": remote, "ids": []});
-        let now = c
+        let get = json!({"accountId": remote, "ids": [remote_id]});
+        let there = c
             .calls(&USING, vec![(EVENTS.get, get)])
             .await
             .map_err(client::map_error)?
             .remove(0);
-        let now = text(&done(now, EVENTS.get)?, "state", EVENTS.get)?;
-        return if now == state {
+        let there = objects(there, EVENTS.get)?
+            .into_iter()
+            .find_map(|object| prepare(object, &HashMap::new()));
+        let Some(there) = there else {
+            return Ok(true);
+        };
+        let there = there.ical.ok_or_else(unreadable)?;
+        return if crate::calendar::lacks_occurrence(&there, occurrence) {
             Ok(false)
         } else {
             Err(CoreError::Offline)

@@ -2274,16 +2274,20 @@ pub(crate) fn with_occurrence_partstat(
 
 /// Whether the repeating event in `calendar` has no occurrence that
 /// `original` names (its RECURRENCE-ID), as once its organizer took that one
-/// out. Not where its dates can't be told here (see
-/// [`edit::may_repeat_at`]).
+/// out, or has it only as cancelled (RFC 5546 section 3.2.5). Not where its
+/// dates can't be told here (see [`edit::may_repeat_at`]).
 pub(crate) fn lacks_occurrence(calendar: &str, original: i64) -> bool {
     let events = parse_ics(calendar);
-    let own = events.iter().any(|event| {
+    let own = events.iter().find(|event| {
         event
             .recurrence_id_ms
             .is_some_and(|id| (id - original).abs() < 60_000)
     });
-    !own && !events
+    if let Some(own) = own {
+        let status = own.status.as_deref();
+        return status.is_some_and(|status| status.eq_ignore_ascii_case("CANCELLED"));
+    }
+    !events
         .iter()
         .find(|event| event.recurrence_id_ms.is_none())
         .is_some_and(|series| edit::may_repeat_at(calendar, series, original))
@@ -3841,6 +3845,8 @@ mod tests {
         let own = with_occurrence_partstat(WEEKLY, second, "me@test.dev", "DECLINED", 0);
         let own = own.unwrap().replace(rule, "RRULE:FREQ=WEEKLY;COUNT=1");
         assert!(!lacks_occurrence(&own, second));
+        let cancelled = own.replacen("RECURRENCE-ID", "STATUS:CANCELLED\r\nRECURRENCE-ID", 1);
+        assert!(lacks_occurrence(&cancelled, second));
         // Which dates these have can't be told here, by a rule that isn't
         // read or a list.
         for dates in [
