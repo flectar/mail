@@ -66,6 +66,8 @@ pub mod documents;
 mod email_document;
 mod emoji_font;
 mod event_from_message;
+#[cfg(test)]
+mod event_from_message_tests;
 mod event_reminder_choice;
 mod exchange_setup;
 pub mod favicon;
