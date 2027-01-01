@@ -1,5 +1,5 @@
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
-import { SidebarAccountHeading, SidebarColorToggle, SidebarGroupLabel } from "sidebar-controls.slint";
+import { SidebarAccountHeading, SidebarColorToggle, SidebarGroupLabel, SidebarSectionHeader } from "sidebar-controls.slint";
 import { CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay } from "../models.slint";
 import { Button } from "button.slint";
 import { MenuButton } from "menu-button.slint";
@@ -180,6 +180,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
     callback new-event;
     callback source-clicked(CalendarSourceRow);
     callback source-toggled(int, bool);
+    callback toggle-section(string, bool);
 
     divider-color: root.subtle-border-color;
 
@@ -320,7 +321,7 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             y: 300px;
             width: parent.width - 2 * LayoutMetrics.sidebar-inset;
             first: true;
-            label: SidebarMetrics.group-labels-in-capitals ? @tr("MY CALENDARS") : @tr("Calendars");
+            label: SidebarMetrics.group-labels-in-capitals ? @tr("CALENDARS") : @tr("Calendars");
             label-color: root.muted-color;
         }
 
@@ -353,9 +354,11 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                 private property <length> heading-height: calendar.provider == "subscription" ? SidebarStyle.group-gap + SidebarStyle.group-label-height
                     : self.address == "" ? SidebarStyle.row-height
                     : 7px + max(20px, account-name-probe.preferred-height) + max(15px, account-detail-probe.preferred-height);
-                private property <length> row-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
+                private property <length> list-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
+                private property <length> row-y: self.list-y
+                    + (calendar.list-start ? SidebarStyle.row-height + SidebarStyle.row-gap : 0px);
                 // The last row keeps clear of the system's bar at the screen's end.
-                height: self.row-y + SidebarStyle.row-height + SidebarStyle.row-gap
+                height: self.row-y + (calendar.heading-only ? 0px : SidebarStyle.row-height + SidebarStyle.row-gap)
                     + (index < root.sources.length - 1 ? 0px : WindowChrome.end-inset);
 
                 if calendar.group-start && calendar.provider == "subscription": SidebarGroupLabel {
@@ -379,7 +382,25 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                     muted-color: root.muted-color;
                 }
 
-                row-background := SidebarRowSurface {
+                if calendar.list-start: SidebarSectionHeader {
+                    x: 0px;
+                    y: parent.list-y;
+                    width: parent.width;
+                    label: calendar.list-others
+                        // The heading above those that others share, and holidays and the like.
+                        ? @tr("Other calendars")
+                        // The heading above an account's calendars that are the user's own.
+                        : @tr("My calendars");
+                    icon: calendar.list-others ? Icons.people-filled : Icons.calendar-filled;
+                    sidebar-background: root.surface-color;
+                    body-color: root.body-color;
+                    muted-color: root.muted-color;
+                    icon-color: root.secondary-color;
+                    open: !calendar.list-closed;
+                    toggled(open) => { root.toggle-section(calendar.list-key, open); }
+                }
+
+                if !calendar.heading-only: SidebarRowSurface {
                     x: 0px;
                     y: parent.row-y;
                     width: parent.width;
@@ -521,6 +542,7 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <int> agenda-scroll-request: 0;
     in property <string> timezone;
     in property <[CalendarSourceRow]> sources: [];
+    in property <[CalendarSourceRow]> sidebar-sources: root.sources;
     in property <string> month-title;
     in property <string> period-title;
     // Dates as the Day view's title writes them, one a line: every weekday in
@@ -553,6 +575,7 @@ export component FunctionalCalendarView inherits Rectangle {
     callback new-event;
     callback open-link(string);
     callback set-source-enabled(int, bool);
+    callback toggle-section(string, bool);
     callback toggle-agenda-filter(int, bool);
     callback clear-agenda-filters;
     // Edit or delete the event with this id, or for one occurrence of a
@@ -890,7 +913,7 @@ export component FunctionalCalendarView inherits Rectangle {
         height: parent.height;
         collapsed <=> root.sidebar-collapsed;
         days: root.month-days;
-        sources: root.sources;
+        sources: root.sidebar-sources;
         month-title: root.month-title;
         surface-color: root.sidebar-color;
         title-color: root.title-color;
@@ -907,6 +930,7 @@ export component FunctionalCalendarView inherits Rectangle {
         new-event => { root.new-event(); }
         source-clicked(source) => { root.show-source(source); }
         source-toggled(calendar-id, enabled) => { root.set-source-enabled(calendar-id, enabled); }
+        toggle-section(key, open) => { root.toggle-section(key, open); }
     }
     Rectangle {
         visible: !root.compact;

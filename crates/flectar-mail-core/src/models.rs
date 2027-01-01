@@ -6013,9 +6013,9 @@ pub struct Calendar {
     /// server says (see [`crate::caldav::discovery::Rights`]).
     pub keeps_events: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
-    /// (see [`crate::caldav::discovery::Rights`]), or on a JMAP server one
-    /// of a shared mailbox or of an `owner`. The user's own meetings there
-    /// are their guests' copies.
+    /// (see [`crate::caldav::discovery::Rights`]) or as the user's role at
+    /// Google does, or on a JMAP server one of a shared mailbox or of an
+    /// `owner`. The user's own meetings there are their guests' copies.
     pub shared_in: bool,
     /// Whose it is, on a JMAP server where someone shares it with the user
     /// whose mailbox isn't open here.

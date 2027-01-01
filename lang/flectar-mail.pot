@@ -7238,7 +7238,7 @@ msgid "Select {}"
 msgstr ""
 
 #: ui/components/calendar.slint
-msgid "MY CALENDARS"
+msgid "CALENDARS"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -7247,6 +7247,16 @@ msgstr ""
 
 #: ui/components/calendar.slint
 msgid "Subscriptions"
+msgstr ""
+
+#. The heading above those that others share, and holidays and the like.
+#: ui/components/calendar.slint
+msgid "Other calendars"
+msgstr ""
+
+#. The heading above an account's calendars that are the user's own.
+#: ui/components/calendar.slint
+msgid "My calendars"
 msgstr ""
 
 #: ui/components/calendar.slint
