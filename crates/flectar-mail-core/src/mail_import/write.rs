@@ -335,6 +335,7 @@ impl crate::Core {
                 ..MailImportReport::default()
             },
         };
+        let bulk_writes = self.db.bulk_writes();
         let result: Result<()> = async {
             while let Some(first) = receiver.recv().await {
                 let started = Instant::now();
@@ -350,6 +351,7 @@ impl crate::Core {
                         Ok(None) | Err(_) => break,
                     }
                 }
+                self.db.bulk_turn().await;
                 writer.store(batch).await?;
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -358,6 +360,7 @@ impl crate::Core {
             Ok(())
         }
         .await;
+        drop(bulk_writes);
         // The reader stops once nothing receives its messages.
         drop(receiver);
         let read = reader.await;

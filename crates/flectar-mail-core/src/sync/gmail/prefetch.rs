@@ -140,6 +140,8 @@ async fn run_at(
         let fits = room(&pace, queue.len()).await;
         let next_group = Instant::now() + SPACING * fits as u32;
         let mut walk = Walk::default();
+        // Held until the group is stored. The store rests until the next one.
+        let bulk_writes = (queue.len() == GROUP).then(|| ctx.db.bulk_writes());
         let mut rest = queue.into_iter().take(fits).peekable();
         let mut downloads = FuturesUnordered::new();
         let mut alone = false;
@@ -203,6 +205,7 @@ async fn run_at(
         }
         drop(downloads);
         walk.store(&ctx, &config, came).await;
+        drop(bulk_writes);
         if let Some(error) = walk.not_stored.take() {
             tracing::warn!(account_id, %error, "Gmail prefetch: could not store bodies");
             walk.pause(failures.after(&error).duration);
@@ -250,6 +253,7 @@ impl Walk {
             return;
         }
         let count = bodies.len();
+        ctx.db.bulk_turn().await;
         match large_step(store_hydrated_bodies(ctx, config, bodies)).await {
             Ok((thread_ids, _)) => {
                 self.stored += count;

@@ -252,6 +252,37 @@ async fn on_a_slow_line_texts_come_one_by_one() {
     assert_eq!(server.asked(), 6);
 }
 
+/// Many texts count as a download in bulk until they give way or fail, and a
+/// few don't.
+#[tokio::test]
+async fn many_texts_are_a_download_in_bulk_while_they_come() {
+    for (count, fails) in [(6, false), (25, false), (25, true)] {
+        let (server, f) = Server::with_texts(count).await;
+        let (wake, woken) = oneshot::channel::<()>();
+        let mut ahead = Ahead::default();
+        let test = async {
+            server.holds(&["old-0", "old-1", "old-2"]).await;
+            assert_eq!(f.ctx.db.bulk_downloads(), usize::from(count > 6));
+            if fails {
+                server.answer("old-1", 429, RETRY, "{}").await;
+                server.holds(&["old-0", "old-2"]).await;
+                server.send(&["old-0", "old-2"]).await;
+            } else {
+                wake.send(()).unwrap();
+                server.send(&["old-0", "old-1", "old-2"]).await;
+            }
+        };
+        let wake = async {
+            if woken.await.is_err() {
+                std::future::pending().await
+            }
+        };
+        let ((_, done), ()) = tokio::join!(f.ahead(&mut ahead, wake), test);
+        assert_eq!(done.is_err(), fails);
+        assert_eq!(f.ctx.db.bulk_downloads(), 0);
+    }
+}
+
 #[tokio::test]
 async fn texts_that_wait_for_the_server_give_way_too() {
     let (server, f) = Server::with_texts(3).await;

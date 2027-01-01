@@ -6275,7 +6275,9 @@ fn with_bodies(mut email: Value, plain: &str, html: Option<&str>) -> Value {
 /// One body download request with the full byte budget.
 async fn download_once(ctx: &SyncCtx, config: &AccountConfig, c: &ConnectedClient) -> bool {
     let mut budget = BODY_DOWNLOAD_BYTES;
-    download_bodies(ctx, config, c, &mut budget).await.unwrap()
+    download_bodies(ctx, config, c, &mut budget, &mut None)
+        .await
+        .unwrap()
 }
 
 /// What each message holds of its body: its remote id, body state, text,
@@ -6515,6 +6517,39 @@ async fn messages_with_more_than_their_text_download_whole() {
         assert!(raw.is_some(), "{remote_id}");
     }
     mock.task.abort();
+}
+
+/// Texts count as a download in bulk from the first batch that isn't all of
+/// them, and the listing before them until it is stored.
+#[tokio::test]
+async fn texts_of_more_than_a_batch_are_a_download_in_bulk() {
+    for (count, in_bulk) in [(3, 0), (5, 1)] {
+        let (_dir, ctx, mut config) = fixture().await;
+        config.settings.mail_history = MailHistory::All;
+        let text = |n| {
+            let (id, thread) = (format!("email-{n}"), format!("thread-{n}"));
+            with_bodies(email(&id, &thread), "See below", None)
+        };
+        let mock = MockJmap {
+            emails: (0..count).map(text).collect(),
+            max_objects_in_get: 4,
+            ..MockJmap::default()
+        }
+        .start()
+        .await;
+        run_sync(&ctx, &config, &mock.connected).await.unwrap();
+        assert_eq!(ctx.db.bulk_downloads(), 0);
+        let (mut budget, mut held) = (BODY_DOWNLOAD_BYTES, None);
+        while download_bodies(&ctx, &config, &mock.connected, &mut budget, &mut held)
+            .await
+            .unwrap()
+        {
+            assert_eq!(ctx.db.bulk_downloads(), in_bulk);
+        }
+        drop(held);
+        assert_eq!(ctx.db.bulk_downloads(), 0);
+        mock.task.abort();
+    }
 }
 
 /// A message the server no longer sends as it is here waits as a body that

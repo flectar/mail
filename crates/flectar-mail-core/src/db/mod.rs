@@ -1543,6 +1543,12 @@ impl Db {
         BulkWrites(self.bulk.clone())
     }
 
+    /// How many downloads write to the store in bulk right now.
+    #[cfg(test)]
+    pub(crate) fn bulk_downloads(&self) -> usize {
+        self.bulk.downloads.load(Ordering::Relaxed)
+    }
+
     /// A download waits here before each of its writes in bulk, for as long
     /// as the end of a long log takes to copy.
     pub(crate) async fn bulk_turn(&self) {

@@ -1008,6 +1008,19 @@ async fn between_passes_of_older_mail_texts_and_changes_have_their_turn() {
     assert_eq!(pages(), 3 * PAGES_PER_PASS);
 }
 
+/// A folder's listing counts as a download in bulk from one pass to the next,
+/// until its last page.
+#[tokio::test]
+async fn a_long_listing_is_a_download_in_bulk() {
+    let (_server, mut f) = Server::start(20 * PAGE).await;
+    assert!(f.pass().await.more);
+    assert_eq!(f.ctx.db.bulk_downloads(), 1);
+    f.until_the_end().await;
+    assert_eq!(f.ctx.db.bulk_downloads(), 0);
+    f.pass().await;
+    assert_eq!(f.ctx.db.bulk_downloads(), 0);
+}
+
 /// A message that moves into the Inbox stands above mail that came in before.
 #[tokio::test]
 async fn a_message_moved_in_hides_no_new_mail() {

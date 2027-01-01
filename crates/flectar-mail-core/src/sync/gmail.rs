@@ -4423,6 +4423,9 @@ async fn sync_once(
         // Mail that arrives while a full sync runs is new; what it finds
         // from before is history, even when the sync resumes after a restart.
         let cutoff = state.full_started_at.unwrap_or(live_since).max(live_since);
+        // The next page comes after a while, and the store rests until then.
+        let bulk_writes = ctx.db.bulk_writes();
+        ctx.db.bulk_turn().await;
         let outcome = store_resources(
             ctx,
             config,
@@ -4460,6 +4463,7 @@ async fn sync_once(
                 .collect(),
         )
         .await;
+        drop(bulk_writes);
         ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
             account_id,
             folder: "Gmail".into(),

@@ -902,6 +902,8 @@ async fn download(
 ) -> std::result::Result<Downloaded, Failure> {
     let deadline = Instant::now() + SESSION_BUDGET;
     let mut left = SESSION_MESSAGES;
+    // Held for more than a group.
+    let bulk_writes = (candidates.len() > GROUP_MESSAGES).then(|| ctx.db.bulk_writes());
     for batch in candidates.chunks(GROUP_MESSAGES) {
         if Instant::now() >= deadline || left == 0 {
             return Ok(Downloaded::Partly);
@@ -920,6 +922,7 @@ async fn download(
             released: Vec::new(),
             bytes: 0,
             since: Instant::now(),
+            in_bulk: bulk_writes.is_some(),
         };
         let fetched = fetch(config, session, &wanted, deadline, &mut left, &mut group).await;
         // What arrived before a failure is kept as well.
@@ -1097,6 +1100,8 @@ struct Group<'a> {
     bytes: u64,
     /// When the first of them arrived.
     since: Instant,
+    /// Many more come with them.
+    in_bulk: bool,
 }
 
 impl Group<'_> {
@@ -1148,6 +1153,9 @@ impl Group<'_> {
         let messages = std::mem::take(&mut self.messages);
         if messages.is_empty() {
             return Ok(());
+        }
+        if self.in_bulk {
+            self.ctx.db.bulk_turn().await;
         }
         store(self.ctx, account_id, messages, session, self.originals)
             .await

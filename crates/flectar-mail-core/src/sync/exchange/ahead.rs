@@ -60,6 +60,10 @@ impl Ahead {
     }
 
     async fn store(&mut self, ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
+        if self.fetched.is_empty() {
+            return Ok(());
+        }
+        ctx.db.bulk_turn().await;
         self.bytes = 0;
         self.since = None;
         let thread_ids = store_fetched(ctx, config, std::mem::take(&mut self.fetched)).await?;
@@ -179,6 +183,9 @@ pub(super) async fn download_ahead<W>(
     let mut failed = None;
     let mut downloads = FuturesUnordered::new();
     let mut running = Running::default();
+    // Held once there is more than is stored together, but not while the
+    // server gets no requests.
+    let mut bulk_writes = None;
     loop {
         let mut pause = None;
         while woken.is_none() && failed.is_none() {
@@ -188,6 +195,9 @@ pub(super) async fn download_ahead<W>(
                     running.count += 1;
                     running.alone = !together;
                     running.crowded |= running.count > 1;
+                    if ahead.waiting.len() >= Ahead::MOST {
+                        bulk_writes.get_or_insert_with(|| ctx.db.bulk_writes());
+                    }
                 }
                 Ok(Next::Nothing) => break,
                 Ok(Next::Pause(until)) => {
@@ -205,6 +215,7 @@ pub(super) async fn download_ahead<W>(
                 failed = Some(error);
                 break;
             }
+            bulk_writes = None;
         }
         let free = async {
             match pause {
@@ -271,6 +282,7 @@ pub(super) async fn download_ahead<W>(
     // The next time begins with what is newest then.
     ahead.waiting.clear();
     let stored = ahead.store(ctx, config).await;
+    drop(bulk_writes);
     (woken, failed.map_or(stored, Err))
 }
 

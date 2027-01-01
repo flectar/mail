@@ -32,6 +32,7 @@ mod values;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::caldav::task::MailSession;
+use crate::db::BulkWrites;
 use crate::db::repo::{
     self,
     ews::{KeptMessage, PlacedFolder, Removed, SyncedFolder, TreeFolder},
@@ -351,7 +352,7 @@ enum Turn {
 
 /// A round of a folder's changes, from one state of it to the next. The first
 /// one lists the folder.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Round {
     /// A pass ended within it.
     open: bool,
@@ -371,6 +372,9 @@ struct Round {
     asked: i64,
     /// A large page of the listing didn't come, so all are small from then on.
     small: bool,
+    /// Held from a listing's first page to its last, while its passes follow
+    /// each other.
+    bulk_writes: Option<BulkWrites>,
 }
 
 impl Round {
@@ -610,7 +614,12 @@ async fn actor(
         let only_older = config.mail_protocol == MailProtocol::Graph
             && matches!(&outcome, Ok((_, pass)) if pass.inbox_current && !pass.misplaced);
         let (mut connected, delay) = match outcome {
-            Ok((session, pass)) => {
+            Ok((mut session, pass)) => {
+                if !pass.more {
+                    for round in session.rounds.values_mut() {
+                        round.bulk_writes = None;
+                    }
+                }
                 retry.reset();
                 ctx.pace.account(config.id).reached();
                 signal
@@ -2034,6 +2043,11 @@ async fn sync_items(
                 });
             }
         }
+        if folder.listing && !page.page.last {
+            round
+                .bulk_writes
+                .get_or_insert_with(|| ctx.db.bulk_writes());
+        }
         let applied = apply_page(
             ctx,
             config,
@@ -2055,6 +2069,9 @@ async fn sync_items(
             (round.settled, round.asked) = (false, 0);
         }
         let page = page.page;
+        if page.last {
+            round.bulk_writes = None;
+        }
         read.changed |= !page.changes.is_empty();
         if folder.listing {
             let received = page.changes.iter().filter_map(|change| match change {
@@ -2686,6 +2703,9 @@ async fn apply_page(
     let proves = places
         .get(&folder.ews_id)
         .is_some_and(|(_, role)| matches!(role.as_deref(), Some(roles::SENT | roles::INBOX)));
+    if folder.listing && feed == Feed::Changes {
+        ctx.db.bulk_turn().await;
+    }
     let applied = ctx
         .db
         .write(move |conn| {

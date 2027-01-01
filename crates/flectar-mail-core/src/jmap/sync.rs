@@ -2,6 +2,7 @@
 
 use crate::archive_by_date;
 use crate::caldav::task::MailSession;
+use crate::db::BulkWrites;
 use crate::db::repo;
 use crate::db::repo::folders::FolderPermissions;
 use crate::db::repo::messages::NewMessage;
@@ -388,6 +389,9 @@ async fn actor(
         }
         let mut downloading = connected.is_some() && !kept.all_downloaded;
         let mut listing = downloading;
+        // Held from the first full batch of texts until none is left or
+        // something else wants the worker.
+        let mut bulk_writes = None;
         // The network came back, so the connection may be dead.
         let mut fresh = false;
         loop {
@@ -424,8 +428,13 @@ async fn actor(
                                         .await;
                                 contacts.answer();
                             } else if downloading {
-                                let download =
-                                    download_bodies(&ctx, &config, connected, &mut body_bytes);
+                                let download = download_bodies(
+                                    &ctx,
+                                    &config,
+                                    connected,
+                                    &mut body_bytes,
+                                    &mut bulk_writes,
+                                );
                                 downloading = match large_step(download).await {
                                     Ok(downloaded) => downloaded,
                                     Err(error) => {
@@ -433,6 +442,9 @@ async fn actor(
                                         false
                                     }
                                 };
+                                if !downloading {
+                                    bulk_writes = None;
+                                }
                             } else {
                                 let list =
                                     list_attachments(&ctx, &config, connected, &mut listing_bytes);
@@ -2202,6 +2214,8 @@ async fn sync_emails(
         size: max_objects_in_get(c),
         rule_headers: &rule_headers,
     };
+    // Held until the last page is stored. A check brings one page at most.
+    let bulk_writes = (full || ids.len() > pages.size).then(|| ctx.db.bulk_writes());
     let mut asked = ctx.jmap_sends.so_far();
     let mut fetched = pages.next(c).await?;
     while let Some((emails, not_found)) = fetched.take() {
@@ -2216,8 +2230,11 @@ async fn sync_emails(
             asked: Some(asked),
         };
         asked = ctx.jmap_sends.so_far();
-        let (next, persisted) = tokio::join!(
-            pages.next(c),
+        let rule_headers = Some(rule_headers.clone());
+        let persist = async {
+            if bulk_writes.is_some() {
+                ctx.db.bulk_turn().await;
+            }
             persist_emails(
                 ctx,
                 config,
@@ -2225,12 +2242,15 @@ async fn sync_emails(
                 full,
                 insert_after,
                 live_since,
-                Some(rule_headers.clone()),
+                rule_headers,
             )
-        );
+            .await
+        };
+        let (next, persisted) = tokio::join!(pages.next(c), persist);
         waiting.extend(persisted?);
         fetched = next?;
     }
+    drop(bulk_writes);
     fetch_waiting_bodies(ctx, config, c, waiting).await;
     destroyed.sort();
     destroyed.dedup();
@@ -3772,6 +3792,7 @@ async fn download_bodies(
     config: &AccountConfig,
     c: &ConnectedClient,
     budget: &mut i64,
+    bulk_writes: &mut Option<BulkWrites>,
 ) -> Result<bool> {
     if config.settings.download == DownloadPolicy::Headers || ctx.metered.downloads_wait() {
         return Ok(false);
@@ -3787,6 +3808,10 @@ async fn download_bodies(
             repo::messages::jmap_body_download_queue(conn, account_id, since, limit as i64, &skip)
         })
         .await?;
+    // More follow.
+    if queue.len() == limit {
+        bulk_writes.get_or_insert_with(|| ctx.db.bulk_writes());
+    }
     let mut count = queue.len();
     loop {
         let (batch, bytes) = budgeted(&queue, count, *budget);
@@ -3795,6 +3820,9 @@ async fn download_bodies(
         }
         match request_bodies(c, &batch).await {
             Ok(emails) => {
+                if bulk_writes.is_some() {
+                    ctx.db.bulk_turn().await;
+                }
                 store_bodies(ctx, config, c, batch, emails).await?;
                 return Ok(true);
             }
