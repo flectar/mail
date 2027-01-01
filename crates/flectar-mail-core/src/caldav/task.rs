@@ -4602,83 +4602,220 @@ mod tests {
         }
     }
 
+    /// How deleting the second date of a series went in Outlook, which had
+    /// nothing at its place before and after a sync and answered the rest in
+    /// turn. Also what was asked after the two looks at its place, and the
+    /// error that the connection shows.
+    async fn deleted_graph_date(
+        place: crate::graph::test_server::Response,
+        rest: Vec<crate::graph::test_server::Response>,
+    ) -> (
+        Result<bool>,
+        Vec<crate::graph::test_server::Request>,
+        Option<String>,
+    ) {
+        use crate::graph::test_server::{MockGraph, Response};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let (cfg, mut action, master, _) = queued_graph_occurrence_fixture(&db, false, 0).await;
+        let calendar_id = master.event.calendar_id.unwrap();
+        let connection_id = cfg.id;
+        action.payload["change"] = serde_json::Value::Null;
+        let (id, payload) = (action.id, action.payload.to_string());
+        db.write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions SET payload = ?2 WHERE id = ?1",
+                rusqlite::params![id, payload],
+            )?;
+            // A sync from before the deletion says nothing of it.
+            repo::caldav::set_sync_state(conn, calendar_id, None, None, 1)
+        })
+        .await
+        .unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let cycle = Cycle {
+            db: &db,
+            mail_db: &db,
+            bus: &bus,
+            tokens: &tokens,
+            credentials: &credentials,
+            account_id: 1,
+            metered: false,
+            in_front: true,
+        };
+        let before = Response {
+            status: place.status,
+            body: place.body.clone(),
+        };
+        let mut mock = MockGraph::start([before, place].into_iter().chain(rest).collect()).await;
+        let token = mock.token.clone();
+        let work = vec![(cfg, Session::Graph { token }, Vec::new())];
+        let result = cycle.change_occurrence(&work, &action).await;
+        assert!(
+            matches!(result, Err(CoreError::Offline)),
+            "before a sync: {result:?}"
+        );
+        db.write(move |conn| {
+            let now = crate::models::now_ms();
+            repo::caldav::set_sync_state(conn, calendar_id, None, None, now)
+        })
+        .await
+        .unwrap();
+        let result = cycle.change_occurrence(&work, &action).await;
+        let told = db
+            .read(move |conn| repo::caldav::get_connection(conn, connection_id))
+            .await
+            .unwrap()
+            .unwrap()
+            .last_error;
+        let asked = mock.finish().await.split_off(2);
+        (result, asked, told)
+    }
+
     /// A date deleted here that Outlook doesn't have either is done once a
-    /// sync has finished, and waits until then (#2184).
+    /// sync has finished, and waits until then (#2184). The series says
+    /// whether it has the date.
     #[tokio::test]
     async fn graph_dates_deleted_on_both_sides_are_done_after_a_complete_pull() {
+        use crate::graph::test_server::Response;
+        use serde_json::json;
+        let nothing = || Response::json(json!({ "value": [] }));
+        let missing = || Response {
+            status: 404,
+            body: json!({"error": {"code": "ErrorItemNotFound", "message": "not found"}}),
+        };
+        let other = json!([{
+            "id": "third", "type": "exception", "originalStart": "2026-12-21T09:00:00Z",
+        }]);
+        let cancelled = json!({
+            "recurrence": { "range": { "recurrenceTimeZone": "UTC" } },
+            "cancelledOccurrences": ["OID.created-master.2026-12-14"],
+        });
+        for (case, place, series) in [
+            ("the series is gone", missing(), missing()),
+            (
+                "no date was changed",
+                nothing(),
+                Response::json(json!({ "exceptionOccurrences": [] })),
+            ),
+            (
+                "another date was changed",
+                nothing(),
+                Response::json(json!({ "exceptionOccurrences": other })),
+            ),
+            (
+                "it is named as cancelled",
+                nothing(),
+                Response::json(cancelled),
+            ),
+        ] {
+            let (result, asked, told) = deleted_graph_date(place, vec![series]).await;
+            assert!(matches!(result, Ok(false)), "{case}: {result:?}");
+            assert_eq!(told, None, "{case}");
+            assert_eq!(asked.len(), 1, "{case}");
+            assert_eq!(asked[0].method, "GET", "{case}");
+            let path = &asked[0].path;
+            assert!(
+                path.starts_with("/v1.0/me/events/created-master?")
+                    && path.contains("expand=exceptionOccurrences"),
+                "{case}: {path}"
+            );
+        }
+    }
+
+    /// A date that was moved far away in Outlook isn't at its place, but the
+    /// series still has it, so the deletion reaches it there.
+    #[tokio::test]
+    async fn a_graph_date_moved_far_away_is_deleted_where_it_is() {
+        use crate::graph::test_server::Response;
+        use serde_json::json;
+        let series = json!({ "exceptionOccurrences": [
+            { "id": "third", "type": "exception", "originalStart": "2026-12-21T09:00:00Z" },
+            {
+                "id": "moved", "type": "exception", "originalStart": "2026-12-14T09:00:00Z",
+                "start": { "dateTime": "2027-03-02T09:00:00.0000000", "timeZone": "UTC" },
+            },
+        ]});
+        let gone = Response {
+            status: 204,
+            body: serde_json::Value::Null,
+        };
+        let rest = vec![Response::json(series), gone];
+        let place = Response::json(json!({ "value": [] }));
+        let (result, asked, _) = deleted_graph_date(place, rest).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(asked[1].method, "DELETE");
+        assert_eq!(asked[1].path, "/v1.0/me/events/moved");
+    }
+
+    /// An answer that leaves open whether Outlook has the date doesn't end
+    /// its deletion.
+    #[tokio::test]
+    async fn a_graph_date_nobody_could_tell_of_is_tried_again() {
+        use crate::graph::test_server::Response;
+        use serde_json::json;
+        let failed = || Response {
+            status: 503,
+            body: json!({"error": {"code": "ServiceUnavailable", "message": "later"}}),
+        };
+        let more = "https://graph.microsoft.com/v1.0/pages/more";
+        let nothing = || json!({ "value": [] });
+        for (case, place, rest) in [
+            ("the series can't be read", nothing(), failed()),
+            (
+                "no word of the changed dates",
+                nothing(),
+                Response::json(json!({ "id": "created-master" })),
+            ),
+            (
+                "more changed dates than were given",
+                nothing(),
+                Response::json(json!({
+                    "exceptionOccurrences": [], "exceptionOccurrences@odata.nextLink": more,
+                })),
+            ),
+            (
+                "a changed date without its original start",
+                nothing(),
+                Response::json(json!({ "exceptionOccurrences": [{ "id": "one" }] })),
+            ),
+        ] {
+            let (result, _, _) = deleted_graph_date(Response::json(place), vec![rest]).await;
+            assert!(
+                result.is_err() && !matches!(result, Err(CoreError::Offline)),
+                "{case}: {result:?}"
+            );
+            assert!(matches!(Outcome::of(&result), Outcome::Failed(_)), "{case}");
+        }
+    }
+
+    /// Nor does a list of dates whose second page couldn't be read.
+    #[tokio::test]
+    async fn a_graph_date_on_a_page_that_failed_is_tried_again() {
         use crate::graph::test_server::{MockGraph, Response};
         use serde_json::json;
-        for status in [200, 404] {
-            let dir = tempfile::tempdir().unwrap();
-            let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
-            let (cfg, mut action, master, _) = queued_graph_occurrence_fixture(&db, false, 0).await;
-            let calendar_id = master.event.calendar_id.unwrap();
-            let connection_id = cfg.id;
-            action.payload["change"] = serde_json::Value::Null;
-            let (id, payload) = (action.id, action.payload.to_string());
-            db.write(move |conn| {
-                conn.execute(
-                    "UPDATE pending_actions SET payload = ?2 WHERE id = ?1",
-                    rusqlite::params![id, payload],
-                )?;
-                // A sync from before the deletion says nothing of it.
-                repo::caldav::set_sync_state(conn, calendar_id, None, None, 1)
-            })
-            .await
-            .unwrap();
-            let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
-            let tokens = TokenProvider::new(
-                credentials.clone(),
-                std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-            );
-            let bus = EventBus::new();
-            let cycle = Cycle {
-                db: &db,
-                mail_db: &db,
-                bus: &bus,
-                tokens: &tokens,
-                credentials: &credentials,
-                account_id: 1,
-                metered: false,
-                in_front: true,
-            };
-            let body = if status == 404 {
-                json!({"error": {"code": "ErrorItemNotFound", "message": "not found"}})
-            } else {
-                json!({"value": []})
-            };
-            let answer = || Response {
-                status,
-                body: body.clone(),
-            };
-            let mut mock = MockGraph::start(vec![answer(), answer()]).await;
-            let token = mock.token.clone();
-            let work = vec![(cfg, Session::Graph { token }, Vec::new())];
-            let result = cycle.change_occurrence(&work, &action).await;
-            assert!(
-                matches!(result, Err(CoreError::Offline)),
-                "HTTP {status} before a sync: {result:?}"
-            );
-            db.write(move |conn| {
-                let now = crate::models::now_ms();
-                repo::caldav::set_sync_state(conn, calendar_id, None, None, now)
-            })
-            .await
-            .unwrap();
-            let result = cycle.change_occurrence(&work, &action).await;
-            assert!(
-                matches!(result, Ok(false)),
-                "HTTP {status} after a sync: {result:?}"
-            );
-            let told = db
-                .read(move |conn| Ok(repo::caldav::get_connection(conn, connection_id)?))
-                .await
-                .unwrap()
-                .unwrap()
-                .last_error;
-            assert_eq!(told, None, "HTTP {status}");
-            mock.finish().await;
-        }
+        let mut mock = MockGraph::start(vec![
+            Response::json(json!({
+                "value": [],
+                "@odata.nextLink": "https://graph.microsoft.com/v1.0/pages/more",
+            })),
+            Response {
+                status: 503,
+                body: json!({"error": {"code": "ServiceUnavailable", "message": "later"}}),
+            },
+        ])
+        .await;
+        let at = crate::calendar::parse_dt("20261214T090000Z").unwrap().0;
+        let owner = crate::net::proxy::Owner::Account(1);
+        let found =
+            crate::graph::occurrence_id(owner, &mock.token, "created-master", at, at, false).await;
+        assert!(found.is_err(), "{found:?}");
+        mock.finish().await;
     }
 
     #[tokio::test]

@@ -1028,7 +1028,9 @@ fn keep_graph_exception(
 /// Apply one queued occurrence action to the real Graph instance, including
 /// changes queued before create. A missing master/instance waits, and never
 /// counts as a successful no-op before a sync since then has finished. After
-/// one, the deletion of an occurrence Outlook doesn't have is done.
+/// one, the deletion of an occurrence is done when the series says that
+/// Outlook doesn't have it, as one may have been moved far from where it was
+/// known to be.
 pub(crate) async fn change_occurrence(
     db: &Db,
     token: &str,
@@ -1103,12 +1105,25 @@ pub(crate) async fn change_occurrence(
                                 .is_some_and(|synced| synced > at))
                         })
                         .await?;
-                    return match (&queued.change, pulled) {
-                        (_, false) => Err(CoreError::Offline),
+                    if !pulled {
+                        return Err(CoreError::Offline);
+                    }
+                    if queued.change.is_some() {
+                        return Err(CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into()));
+                    }
+                    let moved = graph::changed_occurrence_id(
+                        owner,
+                        token,
+                        series,
+                        original,
+                        master.event.all_day,
+                    )
+                    .await?;
+                    match moved {
+                        Some(id) => id,
                         // Deleted there as well, it has nothing left to do.
-                        (None, true) => Ok(false),
-                        (Some(_), true) => Err(CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into())),
-                    };
+                        None => return Ok(false),
+                    }
                 }
             }
         }

@@ -831,6 +831,94 @@ pub async fn occurrence_id(
     ))
 }
 
+/// The id of the occurrence `original` of the series `series_id` when it was
+/// changed on its own, wherever it takes place now, or none when Outlook no
+/// longer has it. [`occurrence_id`] looks only around where it was last known
+/// to be. An error when the answer leaves that open.
+pub async fn changed_occurrence_id(
+    owner: Owner,
+    access_token: &str,
+    series_id: &str,
+    original: i64,
+    all_day: bool,
+) -> Result<Option<String>> {
+    let mut url = graph_resource_url(&["me", "events", series_id])?;
+    // What is selected is what the occurrences come with, too.
+    url.query_pairs_mut()
+        .append_pair(
+            "$select",
+            "id,type,originalStart,originalStartTimeZone,start,recurrence,\
+             exceptionOccurrences,cancelledOccurrences",
+        )
+        .append_pair("$expand", "exceptionOccurrences");
+    let (status, text) = request_raw(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url.as_str(),
+        None,
+        None,
+    )
+    .await?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(CoreError::Network(format!(
+            "graph series request failed ({status}): {}",
+            response_excerpt(&text)
+        )));
+    }
+    let series: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| CoreError::Other(format!("graph response parse: {error}")))?;
+    let changed = serde_json::json!({ "value": series["exceptionOccurrences"] });
+    if let Some(id) = occurrence_in(&changed, original, all_day) {
+        return Ok(Some(id));
+    }
+    // An occurrence that isn't at its place and that no changed one can be is
+    // gone.
+    let all_told = series.get("exceptionOccurrences@odata.nextLink").is_none()
+        && changed["value"].as_array().is_some_and(|changed| {
+            (changed.iter()).all(|event| original_start(event, all_day).is_some())
+        });
+    if all_told || names_cancelled(&series, original, all_day) {
+        return Ok(None);
+    }
+    Err(CoreError::Other(
+        "Graph didn't say which dates of the series were changed".into(),
+    ))
+}
+
+/// Whether the `cancelledOccurrences` of a series name the occurrence
+/// `original`. Each is an `occurrenceId`, which ends in the date that the
+/// occurrence has in the zone of the series' recurrence.
+fn names_cancelled(series: &serde_json::Value, original: i64, all_day: bool) -> bool {
+    let zone = series
+        .pointer("/recurrence/range/recurrenceTimeZone")
+        .and_then(serde_json::Value::as_str)
+        .and_then(crate::exchange::time_zone::named);
+    let wall = match zone {
+        _ if all_day => Some(original),
+        Some((_, zone)) => jiff::Timestamp::from_millisecond(original)
+            .ok()
+            .map(|at| original + i64::from(zone.to_offset(at).seconds()) * 1_000),
+        None => None,
+    };
+    let Some(wall) = wall else {
+        return false;
+    };
+    let day = utc_time(wall);
+    series["cancelledOccurrences"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .any(|id| {
+            id.rsplit_once('.')
+                .is_some_and(|(_, date)| day.get(..10) == Some(date))
+        })
+}
+
 /// A time as Graph takes it in a range: RFC 3339, in UTC.
 fn utc_time(ms: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
@@ -1530,6 +1618,24 @@ mod tests {
                 assert_eq!(id.as_deref(), found, "{zone}, day {nth}");
             }
         }
+    }
+
+    /// The dates that a series names as cancelled are days in its own zone.
+    #[test]
+    fn a_cancelled_date_is_known_by_its_day_in_the_series_zone() {
+        let series = |zone: &str| {
+            serde_json::json!({
+                "recurrence": { "range": { "recurrenceTimeZone": zone } },
+                "cancelledOccurrences": ["OID.AAMk.AD=.2026-11-17"],
+            })
+        };
+        let sydney = series("AUS Eastern Standard Time");
+        // Eight in the morning there, on the day before in UTC.
+        assert!(names_cancelled(&sydney, ms("2026-11-16T21:00:00Z"), false));
+        assert!(!names_cancelled(&sydney, ms("2026-11-17T21:00:00Z"), false));
+        assert!(names_cancelled(&sydney, ms("2026-11-17T00:00:00Z"), true));
+        let custom = series("tzone://Microsoft/Custom");
+        assert!(!names_cancelled(&custom, ms("2026-11-17T09:00:00Z"), false));
     }
 
     /// A changed date in a zone that only Outlook knows is told by when its
