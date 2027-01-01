@@ -43,6 +43,7 @@
 /crates/cosmic-text/Cargo.lock
 /crates/fontique/Cargo.lock
 /crates/vello/Cargo.lock
+/crates/skrifa/Cargo.lock
 /crates/winit/Cargo.lock
 /crates/jmap-client/Cargo.lock
 
