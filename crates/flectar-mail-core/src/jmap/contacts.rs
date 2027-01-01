@@ -6,12 +6,12 @@
 //! server made of them. A shared mailbox has the contacts of its own
 //! account on the server, a team's or another person's.
 
-use super::calendars::{Opened, same_site};
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
-    self, Changes, Kind, SetAnswer, done, list, objects, page_size, read_changes, set_answer,
-    set_limits, state_after, strings, text, took,
+    self, Changes, Kind, SetAnswer, done, list, objects, page_size, read_changes, reason,
+    set_answer, set_limits, state_after, strings, text, took,
 };
+use super::others::{Opened, same_site};
 use crate::carddav::vcard::Card;
 use crate::db::repo::{
     self,
@@ -1506,21 +1506,6 @@ fn refusal(sending: &Sending, error: &Value) -> Outcome {
         (SendKind::Destroy, Some("notFound")) => Outcome::Destroyed(sending.upload.id),
         _ => Outcome::Refused(sending.upload.id, reason),
     }
-}
-
-/// What a refusal of a change shows: the server's description of its
-/// SetError, or else its type.
-fn reason(error: &Value) -> String {
-    error["description"]
-        .as_str()
-        .filter(|description| !description.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            error["type"]
-                .as_str()
-                .map(|kind| format!("the server refused the change: {kind}"))
-        })
-        .unwrap_or_else(|| "the server didn't answer for the change".into())
 }
 
 fn book(value: &Value) -> Option<Book> {

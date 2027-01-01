@@ -2134,6 +2134,17 @@ pub struct JmapCalendars {
     pub others: Vec<SharedCalendars>,
 }
 
+/// Whoever shares something of theirs with an account, such as a calendar.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareOwner {
+    /// What their server calls them, a person or a team.
+    pub name: String,
+    /// The address their server sends and answers invitations from, if it
+    /// does for them. Whoever shares contacts may go by another of theirs.
+    pub address: Option<String>,
+}
+
 /// The calendars that someone shares with the user of a JMAP account.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -2141,7 +2152,7 @@ pub struct SharedCalendars {
     /// The account on the server that holds them. A calendar's id is one of
     /// that account's, and those of two accounts may be the same.
     pub remote_account_id: String,
-    pub owner: CalendarOwner,
+    pub owner: ShareOwner,
     /// As [`JmapCalendars::calendars`].
     pub calendars: Vec<JmapCalendar>,
 }
@@ -5868,17 +5879,6 @@ impl CalendarConnectionKind {
     }
 }
 
-/// Who a calendar belongs to that someone else shares with an account.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarOwner {
-    /// What their server calls them, a person or a team.
-    pub name: String,
-    /// The address their server sends and answers invitations from, if it
-    /// does for them.
-    pub address: Option<String>,
-}
-
 /// A calendar collection synced through one connection.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -5902,7 +5902,7 @@ pub struct Calendar {
     pub shared_in: bool,
     /// Whose it is, on a JMAP server where someone shares it with the user
     /// whose mailbox isn't open here.
-    pub owner: Option<CalendarOwner>,
+    pub owner: Option<ShareOwner>,
     /// The user may write only events without guests there: in another's
     /// calendar on a JMAP server that lets them write their own events alone
     /// (`mayWriteOwn` without `mayWriteAll`, draft-ietf-jmap-calendars

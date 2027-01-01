@@ -20,7 +20,7 @@ use chrono::{
 };
 use flectar_mail_core::models::{
     Account, Address, Calendar, CalendarConnection, CalendarConnectionKind, CalendarEvent,
-    CalendarOwner, EventAttendee,
+    EventAttendee, ShareOwner,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
@@ -190,7 +190,7 @@ pub(crate) struct LocalCalendarSource {
     pub(crate) connection_id: i64,
     /// Whose it is, where someone shares it with the user whose mailbox
     /// isn't open here.
-    pub(crate) owner: Option<CalendarOwner>,
+    pub(crate) owner: Option<ShareOwner>,
     /// Someone else's, where the user may add only events without guests.
     pub(crate) plain_events_only: bool,
     /// A CalDAV server says it is someone else's.
@@ -2123,7 +2123,7 @@ mod tests {
             is_default: false,
             last_synced_at: None,
             connection_id,
-            owner: owner.map(|(name, address)| CalendarOwner {
+            owner: owner.map(|(name, address)| ShareOwner {
                 name: name.into(),
                 address: address.map(str::to_owned),
             }),

@@ -5,7 +5,7 @@
 
 use crate::caldav::lies_in;
 use crate::error::Result;
-use crate::models::{Calendar, CalendarConnection, CalendarConnectionKind, CalendarOwner, now_ms};
+use crate::models::{Calendar, CalendarConnection, CalendarConnectionKind, ShareOwner, now_ms};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};
 
@@ -67,10 +67,10 @@ fn connection_row(row: &Row) -> rusqlite::Result<ConnectionConfig> {
 }
 
 /// Whose calendars a connection syncs, when they are someone else's.
-pub(super) fn owner_of(row: &Row) -> rusqlite::Result<Option<CalendarOwner>> {
+pub(super) fn owner_of(row: &Row) -> rusqlite::Result<Option<ShareOwner>> {
     let name: Option<String> = row.get("owner_name")?;
     let address = row.get("owner_address")?;
-    Ok(name.map(|name| CalendarOwner { name, address }))
+    Ok(name.map(|name| ShareOwner { name, address }))
 }
 
 fn calendar_row(row: &Row) -> rusqlite::Result<Calendar> {

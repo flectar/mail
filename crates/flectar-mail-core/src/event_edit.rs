@@ -7,7 +7,7 @@ use crate::calendar::{ScheduleAgent, invitees, parse_ics};
 use crate::db::repo::calendar::SyncRow;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::{CoreError, Result};
-use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent, CalendarOwner};
+use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent, ShareOwner};
 use chrono::{Local, TimeZone};
 
 /// Whether the user may edit `event` here: one made here, or one in a
@@ -262,7 +262,7 @@ pub(crate) fn organizer_in<'a>(
 /// Why a change to a meeting in the calendar of `owner`, whose mailbox isn't
 /// open here, is refused when its server doesn't tell the people of it: by
 /// mail from here they would hear of it from the user, and not from `owner`.
-pub(crate) fn no_one_told(owner: &CalendarOwner) -> CoreError {
+pub(crate) fn no_one_told(owner: &ShareOwner) -> CoreError {
     CoreError::Other(format!(
         "the server doesn't send invitations or answers for {}, so no one would hear of this",
         owner.name

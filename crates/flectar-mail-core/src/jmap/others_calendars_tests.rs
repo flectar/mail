@@ -6,7 +6,7 @@ use super::shared_mailbox_tests::{mailbox_fixture, opened, two_accounts};
 use super::*;
 use crate::caldav::discovery::Rights;
 use crate::jmap::calendars::{self, Asked, Place};
-use crate::models::{CalendarChange, CalendarConnectionKind, CalendarOwner, JmapCalendars};
+use crate::models::{CalendarChange, CalendarConnectionKind, JmapCalendars, ShareOwner};
 use repo::jmap_calendars::JmapConnection;
 
 const ALICE: &str = "alice@example.test";
@@ -155,7 +155,7 @@ async fn sync_others(ctx: &SyncCtx, mock: &Mock) {
 }
 
 /// The calls of `method` for `account`.
-fn asked_for(mock: &Mock, method: &str, account: &str) -> usize {
+pub(super) fn asked_for(mock: &Mock, method: &str, account: &str) -> usize {
     mock.calls(method)
         .iter()
         .filter(|call| call["accountId"] == account)
@@ -643,7 +643,7 @@ async fn people_go_by_the_names_their_server_has() {
         let mock = server.start().await;
         calendars_offered(&ctx, &mock).await;
         follow(&ctx, &mock, &mut None).await;
-        let owner = CalendarOwner {
+        let owner = ShareOwner {
             name: name.into(),
             address: address.map(str::to_owned),
         };
@@ -748,7 +748,7 @@ async fn what_is_turned_on_meanwhile_stays() {
 }
 
 /// Has the account 1 open `account` on the server, or none.
-async fn open_mailbox(ctx: &SyncCtx, account: Option<&'static str>) {
+pub(super) async fn open_mailbox(ctx: &SyncCtx, account: Option<&'static str>) {
     ctx.db
         .write(move |conn| {
             let open = "UPDATE accounts SET jmap_account_id = ?1 WHERE id = 1";

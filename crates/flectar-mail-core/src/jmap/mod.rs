@@ -12,6 +12,7 @@ pub(crate) mod contacts;
 pub(crate) mod css_colors;
 pub(crate) mod held;
 pub(crate) mod methods;
+pub(crate) mod others;
 pub(crate) mod push;
 pub(crate) mod refused;
 pub(crate) mod shares;

@@ -6416,7 +6416,7 @@ impl Core {
             }
         };
         for offer in offers {
-            let on_site = |server: &String| jmap::calendars::same_site(&offer.base_url, server);
+            let on_site = |server: &String| jmap::others::same_site(&offer.base_url, server);
             if servers.iter().any(on_site) {
                 self.nudge(Some(offer.account_id), || SyncCmd::RunActions)
                     .await;
@@ -21019,7 +21019,7 @@ impl Answering {
     /// mailbox isn't open here, as the guest its server schedules for, as
     /// `scheduling` says. No one can when it names no such guest.
     fn for_owner(
-        owner: &CalendarOwner,
+        owner: &ShareOwner,
         attendees: &[EventAttendee],
         scheduling: Option<&caldav::discovery::Scheduling>,
     ) -> Result<Self> {
