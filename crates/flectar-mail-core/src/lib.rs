@@ -25420,6 +25420,16 @@ fn revert_action_in(
                             repo::gmail::read_again(tx, mid)?;
                         }
                     }
+                    // That folder can be gone since, here or only on the
+                    // server. The message stays where it is shown until the
+                    // next sync tells where the server has it.
+                    if action.state != "done" && !repo::folders::is_listed(tx, src)? {
+                        repo::messages::await_relink_of(tx, mid)?;
+                        if let Some(folder) = cur_folder {
+                            repo::ews::list_again(tx, folder)?;
+                        }
+                        return Ok(());
+                    }
                     // Back in Trash, it would go with an Empty Trash that
                     // waited for the move. A JMAP one leaves it alone.
                     if action.state != "done"

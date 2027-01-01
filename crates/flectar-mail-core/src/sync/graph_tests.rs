@@ -1019,6 +1019,63 @@ async fn undo_during_a_try_without_a_sign_in_goes_out_last() {
     is_back(&mut f, 0).await;
 }
 
+/// Graph moved a message to Archive, and its answer got lost. The folder that
+/// the message is to go to from there is deleted on another device. So it is
+/// looked for, and found in Archive, as its id stays the same.
+#[tokio::test]
+async fn mail_on_its_way_to_a_folder_gone_from_graph_is_found_where_it_is() {
+    const TRIPS: &str =
+        "https://graph.microsoft.com/v1.0/me/mailFolders/trips/messages/delta?$deltatoken=trips";
+    let folders = vec![
+        folder("inbox", "Inbox"),
+        folder("archive", "Archive"),
+        folder("trips", "Trips"),
+    ];
+    let mut f = graph_fixture(vec![
+        delta(FOLDERS, folders),
+        delta(INBOX, vec![message("inbox")]),
+        delta(ARCHIVE, vec![]),
+        delta(TRIPS, vec![]),
+        count(1),
+        count(0),
+        count(0),
+        Response {
+            status: 502,
+            body: json!({}),
+        },
+        delta(
+            FOLDERS,
+            vec![json!({"id":"trips","@removed":{"reason":"deleted"}})],
+        ),
+        // Both are listed again.
+        delta(INBOX, vec![]),
+        delta(ARCHIVE, vec![message("archive")]),
+        count(1),
+    ])
+    .await;
+    f.pass().await;
+    let id = f.message_id("stable").await.unwrap();
+    let trips = f.folder_id("Trips").await;
+    f.act(id, ActionKind::Archive, None).await;
+    f.act(id, ActionKind::Move, Some(trips)).await;
+    f.actions().await;
+    assert_eq!(f.messages().await, [kept("Trips", "Plan", false, true)]);
+    f.pass().await;
+    assert_eq!(f.messages().await, [kept("Archive", "Plan", false, true)]);
+    assert_eq!(f.message_id("stable").await, Some(id));
+    assert!(f.waiting().await.is_empty());
+    let requests = f._server.finish().await;
+    let moved = requests.iter().filter(|it| it.path.ends_with("/move"));
+    assert_eq!(moved.count(), 1);
+    // Each listing begins anew and doesn't go on from the last one.
+    let listed = requests
+        .iter()
+        .filter(|it| it.path.contains("/messages/delta"))
+        .map(|it| it.path.contains("deltatoken"))
+        .collect::<Vec<_>>();
+    assert_eq!(listed, [false; 5]);
+}
+
 /// A draft in Trash with version "one" that moves to Drafts here, and what
 /// Graph answers from the move on: `before` is the version it has just before.
 async fn graph_draft_moves(before: &str, then: Vec<Response>) -> (Fixture<MockGraph>, i64) {

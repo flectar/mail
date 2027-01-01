@@ -4040,10 +4040,7 @@ async fn execute_claimed(
                 ..
             },
         ) if beside => {
-            note_each(ctx, &[action_id], |conn, id| {
-                repo::actions::set_state(conn, id, "pending", None)
-            })
-            .await?;
+            note_each(ctx, &[action_id], repo::actions::wait_again).await?;
             return Err(error);
         }
         Err(error) => return failed(ctx, config.id, c, &[action], error).await,

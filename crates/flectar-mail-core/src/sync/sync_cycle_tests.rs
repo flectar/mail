@@ -7877,6 +7877,45 @@ async fn mail_of_refused_moves_is_found_in_the_renamed_folder() {
     }
 }
 
+/// Another device renames the folder that a move is to take mail out of, and
+/// the user takes the move back while it waits. The mail isn't put into the old
+/// folder, which is hidden. It waits to be found in the renamed one.
+#[tokio::test]
+async fn undo_of_a_move_out_of_a_renamed_folder_looks_for_the_mail() {
+    for tried in [false, true] {
+        let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+        let account_id = config.id;
+        let (folders, message_id, moves) = moved_twice(&ctx, account_id).await;
+        let shown = folders[1].id;
+        let undone = ctx.db.write(move |conn| {
+            conn.execute("DELETE FROM pending_actions WHERE id = ?1", [moves[1]])?;
+            conn.execute("UPDATE messages SET folder_id = ?1", [shown])?;
+            if tried {
+                repo::actions::note_may_have_run(conn, moves[0])?;
+            }
+            let id = repo::folders::upsert(conn, account_id, "Journeys", Some("/"), None)?;
+            let listed = ["INBOX", "Projects", "Later", "Journeys"].map(str::to_owned);
+            repo::folders::mark_missing_on_server(conn, account_id, &listed.into())?;
+            assert!(crate::revert_actions(conn, &moves[..1])?.any);
+            assert!(repo::actions::waiting_on(conn, message_id)?.is_empty());
+            let waits = "SELECT relink_pending FROM messages WHERE id = ?1";
+            let waits: bool = conn.query_row(waits, [message_id], |row| row.get(0))?;
+            assert!(waits, "tried: {tried}");
+            Ok(repo::folders::get(conn, id)?.unwrap())
+        });
+        let renamed = undone.await.unwrap();
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, shown, None));
+        found_in(&ctx, &config, &renamed).await;
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, renamed.id, Some(5)));
+    }
+}
+
 /// The folder that mail is on its way to is gone from an IMAP server. The mail
 /// is shown where the server has it, with the marks that wait. A move the
 /// server may have made leaves that to the next sync, and one out of the folder
@@ -7947,4 +7986,38 @@ async fn mail_on_its_way_to_a_missing_folder_is_back_where_it_was() {
             "{case:?}"
         );
     }
+}
+
+/// The server may have made the move into the missing folder, and then the mail
+/// went with it. The move behind that one finds nothing, and the mail waits to
+/// be looked for, so it doesn't stay for good without anything on the server.
+#[tokio::test]
+async fn mail_moved_on_from_a_missing_folder_is_looked_for() {
+    let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+    let account_id = config.id;
+    let ([trips, ..], message_id, moves) = moved_twice(&ctx, account_id).await;
+    let gone = ctx.db.write(move |conn| {
+        repo::actions::note_may_have_run(conn, moves[0])?;
+        let listed = ["INBOX", "Trips", "Later"].map(str::to_owned);
+        repo::folders::mark_missing_on_server(conn, account_id, &listed.into())?;
+        Ok(())
+    });
+    gone.await.unwrap();
+    let waiting = || {
+        ctx.db
+            .read(move |conn| repo::messages::oldest_relink_pending(conn, account_id))
+    };
+    // Its move goes first.
+    assert_eq!(waiting().await.unwrap(), None);
+    refused(&ctx, moves[1]).await;
+    assert_eq!(
+        messages_here(&ctx).await,
+        [(message_id, trips.id, None, true, true)]
+    );
+    assert!(waiting().await.unwrap().is_some());
+    let dropped = ctx
+        .db
+        .write(move |conn| repo::messages::drop_unrelinked_imap_mail(conn, account_id));
+    dropped.await.unwrap();
+    assert!(messages_here(&ctx).await.is_empty());
 }
