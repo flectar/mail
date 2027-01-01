@@ -1,6 +1,6 @@
 //! The folders of the mail sidebar from the keyboard (#1902).
 use i_slint_core::accessibility::AccessibleStringProperty;
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -9,6 +9,7 @@ use slint::platform::{
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
 use std::{
     cell::{Cell, RefCell},
+    ops::ControlFlow,
     rc::Rc,
     time::Duration,
 };
@@ -813,4 +814,203 @@ fn tab_stops_once_at_the_rows_and_a_phone_shows_no_keyboard() {
     app.ui.set_folders_open(false);
     app.draw();
     assert_eq!(app.ui.get_keys_place(), "list");
+}
+
+/// A double click on a folder or label with others in it opens or closes it
+/// once, whatever its single click does.
+#[test]
+fn a_double_click_opens_or_closes_a_row_once() {
+    let app = App::new();
+    // A folder that only holds others can't be opened itself.
+    let mut holder = folder(3, 0, Some(false));
+    holder.mailbox.is_selectable = false;
+    let label = SidebarRow {
+        label: MailLabelRow {
+            id: 9,
+            display_name: "Travel".into(),
+            has_children: true,
+            ..Default::default()
+        },
+        ..row(Kind::AccountLabel, "account-label:9")
+    };
+    app.rows.set_vec(vec![
+        row(Kind::Account, "account:1"),
+        folder(1, 0, None),
+        folder(2, 0, Some(false)),
+        holder,
+        label,
+    ]);
+    // The app folds the row at once.
+    let (rows, log) = (Rc::clone(&app.rows), Rc::clone(&app.done));
+    app.ui.on_command(move |what| {
+        for index in 0..rows.row_count() {
+            let mut row = rows.row_data(index).unwrap();
+            let name = match row.kind {
+                Kind::Folder => format!("folder {}", row.mailbox.folder_id),
+                _ => row.key.to_string(),
+            };
+            if let Some(state) = what.strip_prefix(&format!("{name} ")) {
+                row.mailbox.expanded = state == "open";
+                row.label.expanded = state == "open";
+                rows.set_row_data(index, row);
+            }
+        }
+        log.borrow_mut().push(what.to_string());
+    });
+    app.draw();
+    let open = |index: usize| {
+        let row = app.rows.row_data(index).unwrap();
+        row.mailbox.expanded || row.label.expanded
+    };
+    let window = app.ui.window();
+    let click = |index: usize, times: usize| {
+        let (top, bottom) = app.shown(index).unwrap();
+        let position = LogicalPosition::new(120.0, (top + bottom) / 2.0);
+        let button = PointerEventButton::Left;
+        // Longer than a double click has.
+        app.now.set(app.now.get() + Duration::from_secs(2));
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        for _ in 0..times {
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+            app.draw();
+        }
+        app.done()
+    };
+
+    // The single click is as it was.
+    assert_eq!(click(2, 1), ["open Folder:2"]);
+    assert!(!open(2));
+    assert_eq!(click(3, 1), ["folder 3 open"]);
+    assert_eq!(click(3, 1), ["folder 3 closed"]);
+    assert_eq!(click(4, 1), ["open AccountLabel:9"]);
+
+    assert_eq!(
+        click(2, 2),
+        ["open Folder:2", "open Folder:2", "folder 2 open"]
+    );
+    assert_eq!(click(2, 2).last().unwrap(), "folder 2 closed");
+    assert_eq!(click(4, 2).last().unwrap(), "account-label:9 open");
+    assert_eq!(click(4, 2).last().unwrap(), "account-label:9 closed");
+    for opens in [true, false] {
+        click(3, 2);
+        assert_eq!(open(3), opens, "a double click counts once");
+    }
+    // One without others in it has nothing to open.
+    assert_eq!(click(1, 2), ["open Folder:1", "open Folder:1"]);
+
+    // What was searched for shows open whatever is folded.
+    app.ui.set_query("folder".into());
+    app.draw();
+    assert_eq!(click(2, 2), ["open Folder:2", "open Folder:2"]);
+}
+
+/// The rows can move between the two clicks of a double click, as when an empty
+/// mailbox leaves once another one opens. The second click then meets another
+/// row, which stays as it is.
+#[test]
+fn a_double_click_folds_no_row_that_came_under_the_pointer() {
+    let app = App::new();
+    let window = app.ui.window();
+    let still = Cell::new(false);
+    let click_at = |x: f32, index: usize| {
+        let (top, bottom) = app.shown(index).unwrap();
+        let position = LogicalPosition::new(x, (top + bottom) / 2.0);
+        let button = PointerEventButton::Left;
+        if !still.get() {
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+        }
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        app.draw();
+    };
+    let click = |index| click_at(120.0, index);
+    let later = || app.now.set(app.now.get() + Duration::from_secs(2));
+    // The one below was clicked before, but not just before.
+    for (earlier, stays) in [
+        (None, false),
+        (Some(3), false),
+        (None, true),
+        (Some(3), true),
+    ] {
+        still.set(false);
+        app.rows.set_vec(vec![
+            row(Kind::Account, "account:1"),
+            folder(1, 0, None),
+            folder(2, 0, Some(false)),
+            folder(3, 0, Some(false)),
+        ]);
+        app.draw();
+        if let Some(index) = earlier {
+            click(index);
+        }
+        later();
+        app.done();
+        click(2);
+        app.rows.remove(1);
+        app.draw();
+        // The mouse may rest while the rows move.
+        still.set(stays);
+        click(2);
+        assert_eq!(app.done(), ["open Folder:2", "open Folder:3"]);
+        // Where it is now, a double click folds it.
+        later();
+        click(2);
+        click(2);
+        assert_eq!(app.done().last().unwrap(), "folder 3 open");
+        later();
+    }
+
+    still.set(false);
+    // The first click was on the arrow, and the second beside it.
+    let (edge, end) = app
+        .row(2, |row| {
+            let mut around = row.parent_item(ParentItemTraversalMode::StopAtPopups);
+            while let Some(item) = around {
+                let arrow = item.visit_descendants(|item| {
+                    let label = item.accessible_string_property(AccessibleStringProperty::Label);
+                    if label.as_deref() == Some("Expand folder") {
+                        let start = item.map_to_window(item.geometry().origin).x;
+                        ControlFlow::Break((start, start + item.geometry().width()))
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                });
+                if let Some(arrow) = arrow {
+                    return arrow;
+                }
+                around = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+            }
+            panic!("the row has an arrow");
+        })
+        .unwrap();
+    assert!(edge < end);
+    click_at(end - 2.0, 2);
+    click_at(end + 2.0, 2);
+    assert_eq!(app.done(), ["folder 3 open", "open Folder:3"]);
+}
+
+/// On a phone the first tap closes the drawer, and a second one that still
+/// meets the row while the drawer slides away folds nothing.
+#[test]
+fn a_double_tap_folds_nothing_in_the_drawer() {
+    let app = App::new();
+    app.rows.set_vec(vec![folder(2, 0, Some(false))]);
+    app.ui.global::<MotionSettings>().set_enabled(true);
+    app.ui.set_compact(true);
+    app.ui.window().set_size(slint::PhysicalSize::new(390, 700));
+    app.ui.set_folders_open(true);
+    for _ in 0..60 {
+        app.draw();
+    }
+    let (top, bottom) = app.shown(0).unwrap();
+    let position = LogicalPosition::new(120.0, (top + bottom) / 2.0);
+    let button = PointerEventButton::Left;
+    let window = app.ui.window();
+    for _ in 0..2 {
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+    assert_eq!(app.done(), ["open Folder:2", "open Folder:2"]);
+    assert!(!app.ui.get_folders_open());
 }

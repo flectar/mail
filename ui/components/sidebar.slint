@@ -191,6 +191,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     clip: true;
     // A phone's drawer is flat in every look.
     flat: root.touch-mode;
+    // The first tap on a folder closes a phone's drawer. What was searched for
+    // shows open whatever is folded.
+    private property <bool> double-click-toggles: !root.touch-mode && root.filter-query == "";
     // In a phone's drawer, rows a finger can hit.
     private property <length> touch-row: root.touch-mode ? LayoutMetrics.touch-target : SidebarStyle.row-height;
     // The list clips each row. Leave room around both buttons for focus rings.
@@ -917,6 +920,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         folder-id: entry.mailbox.folder_id;
                         has-children: entry.mailbox.has_children;
                         expanded: entry.mailbox.expanded;
+                        double-click-toggles: root.double-click-toggles;
                         folder-menu-enabled: entry.mailbox.folder_id >= 0
                             && entry.mailbox.role != MailboxRole.trash
                             && (entry.mailbox.can_create_children
@@ -975,6 +979,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             if (entry.mailbox.is_selectable || entry.mailbox.role != MailboxRole.none) {
                                 root.select-scope(scope);
                             } else if (entry.mailbox.has_children) {
+                                // Each click does, and outside the drawer the
+                                // end of a double click once more, so it
+                                // counts as one.
                                 root.toggle-folder(entry.mailbox.folder_id, !entry.mailbox.expanded);
                             }
                         }
@@ -1034,6 +1041,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         label-id: entry.label.id;
                         has-children: entry.label.has_children;
                         expanded: entry.label.expanded;
+                        double-click-toggles: root.double-click-toggles;
                         label-tree-node: true;
                         editable-color: entry.label.color;
                         scope: "AccountLabel:" + entry.label.id;
