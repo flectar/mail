@@ -423,6 +423,8 @@ pub(crate) struct CalendarForm {
     opened_categories: String,
     opened_text: String,
     opened_html: Option<String>,
+    /// The description opened with its formatting.
+    opened_formatted: bool,
     opened_repeat: Option<RepeatForm>,
     opened_all_day: bool,
     opened_times: (Option<NaiveDateTime>, Option<NaiveDateTime>),
@@ -431,6 +433,9 @@ pub(crate) struct CalendarForm {
     opened_calendar: i32,
     floating: bool,
     opened_reminders: Vec<i64>,
+    /// What the event has if none are saved with it: its own, or a new one's
+    /// usual ones.
+    usual_reminders: Vec<i64>,
     reminders: Vec<i64>,
     // The reminder rows and their choices, changed in place, so a row being
     // changed keeps its controls and their keyboard focus.
@@ -459,6 +464,7 @@ impl CalendarForm {
         self.document.mark_saved();
         self.opened_text = self.document.text().to_owned();
         self.opened_html = self.document.body_html();
+        self.opened_formatted = rich_loaded;
         app.global::<CalendarDescription>().set_preedit("".into());
         app.global::<CalendarDescription>().set_scroll_y(0.0);
         app.global::<CalendarDescription>()
@@ -469,6 +475,7 @@ impl CalendarForm {
         reminders.sort_unstable();
         reminders.dedup();
         self.opened_reminders = reminders.clone();
+        self.usual_reminders = reminders.clone();
         self.reminders = reminders;
         self.choices = LEADS.to_vec();
         let ui = app.global::<CalendarEditorForm>();
@@ -531,15 +538,27 @@ impl CalendarForm {
         self.apply(app);
     }
 
-    /// A new event from a message (#260): the people it invites, as the
-    /// attendees field shows them, and the message's `mid:` address, which
-    /// the event keeps. The editor opened with them.
-    pub(crate) fn invite(&mut self, app: &AppWindow, attendees: &str, link: Option<String>) {
+    /// A new event with what it opens with: also the people it invites, as
+    /// the attendees field shows them, and the message it is made from (#260).
+    pub(crate) fn create(&mut self, app: &AppWindow, prefill: crate::calendar::EventPrefill) {
+        let usual = Self::defaults(app);
+        let most = app.global::<CalendarEditorForm>().get_most_reminders();
+        let reminders = prefill.reminders.map_or_else(
+            || usual.clone(),
+            |mut reminders| {
+                reminders.sort_unstable();
+                reminders.dedup();
+                reminders.truncate(most.max(0) as usize);
+                reminders
+            },
+        );
+        self.open(app, prefill.details, &prefill.notes, reminders, false, true);
+        self.usual_reminders = usual;
         let ui = app.global::<CalendarEditorForm>();
-        ui.set_attendees(attendees.into());
-        ui.set_inviting(!attendees.trim().is_empty());
-        self.opened_attendees = attendees.to_owned();
-        self.link = link;
+        ui.set_attendees(prefill.attendees.as_str().into());
+        ui.set_inviting(!prefill.attendees.trim().is_empty());
+        self.opened_attendees = prefill.attendees;
+        self.link = prefill.link;
     }
 
     /// The message a new event was made from, as its `mid:` address.
@@ -607,16 +626,21 @@ impl CalendarForm {
             ui.set_categories_error(error.clone());
             return Err(error.to_string());
         }
-        if self.reminders_changed()
-            && self.reminders.len() > ui.get_most_reminders().max(0) as usize
-        {
+        let reminders = self.sorted_reminders();
+        let reminders_chosen = reminders != self.usual_reminders;
+        if reminders_chosen && reminders.len() > ui.get_most_reminders().max(0) as usize {
             let error = ui.invoke_validation_error("reminder-limit".into());
             ui.set_reminder_error(error.clone());
             return Err(error.to_string());
         }
-        let html = self
-            .description_changed()
-            .then(|| self.document.body_html().unwrap_or_default());
+        // A new event saves what it opened with too.
+        let html = if self.description_changed() {
+            Some(self.document.body_html().unwrap_or_default())
+        } else {
+            self.opened_html
+                .clone()
+                .filter(|_| self.creating && self.opened_formatted)
+        };
         if html.as_ref().is_some_and(|html| html.len() > 256 * 1024) {
             let error = ui.invoke_validation_error("description".into());
             ui.set_description_error(error.clone());
@@ -693,10 +717,12 @@ impl CalendarForm {
             return Err(error.to_string());
         }
         Ok(EventEditorPatch {
-            categories: (categories != self.opened_categories).then_some(parsed_categories),
+            categories: (categories != self.opened_categories
+                || (self.creating && !parsed_categories.is_empty()))
+            .then_some(parsed_categories),
             html,
             rrule,
-            reminders: self.reminders_changed().then(|| self.sorted_reminders()),
+            reminders: reminders_chosen.then_some(reminders),
         })
     }
 
@@ -900,11 +926,15 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
                 && state.creating
-                && !state.reminders_changed()
             {
-                state.reminders = CalendarForm::defaults(&app);
-                state.opened_reminders = state.reminders.clone();
-                state.apply_reminders(&app);
+                let usual = CalendarForm::defaults(&app);
+                // Reminders chosen here stay, and so do a copied event's.
+                if !state.reminders_changed() && state.opened_reminders == state.usual_reminders {
+                    state.reminders = usual.clone();
+                    state.opened_reminders = usual.clone();
+                    state.apply_reminders(&app);
+                }
+                state.usual_reminders = usual;
             }
         });
     let weak = app.as_weak();
@@ -2134,6 +2164,68 @@ mod tests {
         );
         ui.invoke_change_reminder(1, choice(60));
         assert_eq!(shown(), [choice(60)], "the same reminder twice is one");
+    }
+
+    /// A new event that opens with something saves it without a change there,
+    /// and closes without a question. Its reminders are its own, also where
+    /// the usual ones change.
+    #[test]
+    fn a_new_event_saves_what_it_opened_with() {
+        let (_window, app, form) = closed_form();
+        app.global::<CalendarEditorForm>().set_most_reminders(5);
+        app.global::<EventReminders>()
+            .set_defaults(ModelRc::new(VecModel::from(vec![3])));
+        let html = "<p><b>Agenda</b></p>";
+        let copied = |reminders| crate::calendar::EventPrefill {
+            notes: "Agenda".into(),
+            attendees: "guest@calendar.example".into(),
+            details: EventEditorDetails {
+                categories: vec!["Work".into(), "Team".into()],
+                html: Some(html.into()),
+                ..Default::default()
+            },
+            reminders,
+            ..Default::default()
+        };
+        form.borrow_mut().create(&app, copied(Some(vec![60, 5])));
+        let ui = app.global::<CalendarEditorForm>();
+        assert!(form.borrow().unchanged(&app));
+        assert!(ui.get_inviting());
+        ui.invoke_refresh_reminder_defaults();
+        let patch = form.borrow().patch(&app).unwrap();
+        assert_eq!(patch.reminders, Some(vec![5, 60]));
+        assert_eq!(patch.categories, Some(vec!["Work".into(), "Team".into()]));
+        assert!(patch.html.unwrap().contains("Agenda"));
+        assert_eq!(patch.rrule, None);
+        assert_eq!(
+            form.borrow().changed_description().as_deref(),
+            Some("Agenda")
+        );
+
+        // A plain description stays plain.
+        let mut plain = copied(None);
+        plain.details.html = None;
+        form.borrow_mut().create(&app, plain);
+        assert_eq!(form.borrow().patch(&app).unwrap().html, None);
+
+        // None is a choice too, and the usual ones are left to the settings.
+        form.borrow_mut().create(&app, copied(Some(vec![])));
+        assert_eq!(form.borrow().patch(&app).unwrap().reminders, Some(vec![]));
+        form.borrow_mut().create(&app, copied(Some(vec![15])));
+        assert_eq!(form.borrow().patch(&app).unwrap().reminders, None);
+        form.borrow_mut().create(&app, copied(None));
+        assert_eq!(form.borrow().reminders, vec![15]);
+
+        // A calendar that keeps one reminder gets the first.
+        ui.set_most_reminders(1);
+        form.borrow_mut().create(&app, copied(Some(vec![60, 5])));
+        assert_eq!(form.borrow().patch(&app).unwrap().reminders, Some(vec![5]));
+
+        // The next event has none of it.
+        form.borrow_mut().create(&app, Default::default());
+        let patch = form.borrow().patch(&app).unwrap();
+        assert!(patch.is_empty());
+        assert!(!ui.get_inviting());
     }
 
     #[test]

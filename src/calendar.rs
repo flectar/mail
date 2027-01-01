@@ -221,17 +221,33 @@ pub(crate) struct LocalCalendarState {
     pub(crate) prefill: Option<EventPrefill>,
 }
 
-/// A new event made from a message, as the editor opens with it.
+/// What the editor opens a new event with, such as one made from a message.
+#[derive(Default)]
 pub(crate) struct EventPrefill {
-    /// The message's account, whose calendar the editor picks first.
-    pub(crate) account_id: i64,
+    /// The calendar to pick, rather than the one a new event usually goes to.
+    pub(crate) place: Option<EventPlace>,
     pub(crate) title: String,
-    pub(crate) times: crate::calendar_editor::EditorFields,
+    pub(crate) location: String,
+    /// The usual hour on the day selected without any.
+    pub(crate) times: Option<crate::calendar_editor::EditorFields>,
     /// The people to invite, as the attendees field shows them.
     pub(crate) attendees: String,
     pub(crate) notes: String,
+    /// Its categories and its formatted description.
+    pub(crate) details: flectar_mail_core::calendar::editor::EventEditorDetails,
+    /// The reminders in minutes, or the usual ones without any.
+    pub(crate) reminders: Option<Vec<i64>>,
     /// The message's `mid:` address, which the event keeps.
     pub(crate) link: Option<String>,
+}
+
+/// Where a new event is to go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EventPlace {
+    /// The account's default calendar, or else its first.
+    Account(i64),
+    Calendar(i64),
+    ThisDevice,
 }
 
 impl LocalCalendarState {
@@ -680,24 +696,32 @@ fn paused_connections(
         .collect()
 }
 
-/// Pick the first calendar of `account_id` in the editor, which a new event
-/// from that account's message goes to first. Default calendars come first,
-/// so it is the account's default one when it has one, and never one someone
-/// shares with it.
-pub(crate) fn choose_editor_account(app: &AppWindow, account_id: i64) {
+/// The editor's destination for `place`. Default calendars come first, so an
+/// account's is its default one when it has one, and never one someone shares
+/// with it. None for a calendar that takes no new events.
+fn target_at(targets: &[CalendarEditorTarget], place: EventPlace) -> Option<usize> {
+    targets.iter().position(|target| match place {
+        EventPlace::Account(id) => {
+            !target.local && !target.shared && target.account_id.as_str() == id.to_string()
+        }
+        EventPlace::Calendar(id) => !target.local && target.calendar_id.as_str() == id.to_string(),
+        EventPlace::ThisDevice => target.local,
+    })
+}
+
+/// Pick the calendar a new event is to go to in the editor, if it is there.
+pub(crate) fn choose_editor_place(app: &AppWindow, place: EventPlace) {
     use slint::Model;
     let editor = app.global::<CalendarEditorCalendars>();
-    let account = account_id.to_string();
-    let Some((index, target)) = editor.get_targets().iter().enumerate().find(|(_, target)| {
-        !target.local && !target.shared && target.account_id.as_str() == account
-    }) else {
+    let targets = editor.get_targets().iter().collect::<Vec<_>>();
+    let Some(at) = target_at(&targets, place) else {
         return;
     };
-    let Ok(index) = i32::try_from(index) else {
+    let Ok(index) = i32::try_from(at) else {
         return;
     };
     editor.set_current_index(index);
-    let microsoft = target.provider == "microsoft";
+    let microsoft = targets[at].provider == "microsoft";
     let form = app.global::<CalendarEditorForm>();
     form.set_microsoft(microsoft);
     form.set_most_reminders(if microsoft { 1 } else { 5 });
@@ -2253,6 +2277,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A new event goes to the calendar asked for, and to none when that one
+    /// takes no events.
+    #[test]
+    fn a_new_event_finds_its_place() {
+        let mut state = LocalCalendarState::new(date(8));
+        let mut read_only = source(12, 1, 1, None);
+        read_only.read_only = true;
+        state.sources = vec![
+            LocalCalendarSource {
+                is_default: true,
+                ..source(10, 1, 1, None)
+            },
+            source(11, 1, 1, None),
+            read_only,
+            source(13, 2, 2, Some(("Alice Example", None))),
+        ];
+        let targets = editor_targets(&state, None, &HashSet::new(), "Calendar", "Local");
+        let found = |place| target_at(&targets, place).map(|at| targets[at].label.to_string());
+        assert_eq!(
+            found(EventPlace::Calendar(11)).as_deref(),
+            Some("Calendar 11")
+        );
+        assert_eq!(found(EventPlace::Calendar(12)), None);
+        assert_eq!(
+            found(EventPlace::Account(1)).as_deref(),
+            Some("Calendar 10")
+        );
+        // Never one that someone else shares.
+        assert_eq!(found(EventPlace::Account(2)), None);
+        assert!(found(EventPlace::Calendar(13)).is_some());
+        assert_eq!(found(EventPlace::ThisDevice).as_deref(), Some("Local"));
     }
 
     #[test]

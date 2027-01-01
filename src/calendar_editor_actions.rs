@@ -33,8 +33,12 @@ pub(crate) fn install(
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        // A new event from a message, as "Create event…" in its menu asks.
-        let prefill = calendar_for_editor.borrow_mut().prefill.take();
+        // What it opens with, as "Create event…" in a message's menu asks.
+        let prefill = calendar_for_editor
+            .borrow_mut()
+            .prefill
+            .take()
+            .unwrap_or_default();
         let calendar = calendar_for_editor.borrow();
         calendar::apply_editor_targets(
             &app,
@@ -42,8 +46,8 @@ pub(crate) fn install(
             None,
             &inbox_for_editor.borrow().calendar_connections,
         );
-        if let Some(prefill) = &prefill {
-            calendar::choose_editor_account(&app, prefill.account_id);
+        if let Some(place) = prefill.place {
+            calendar::choose_editor_place(&app, place);
         }
         editing_event_for_new.set(None);
         editing_occurrence_for_new.set(None);
@@ -51,45 +55,25 @@ pub(crate) fn install(
         app.set_calendar_event_editing(false);
         app.set_calendar_event_repeats(false);
         app.set_calendar_event_untitled(false);
-        app.set_calendar_event_title(
-            prefill
-                .as_ref()
-                .map_or("", |prefill| prefill.title.as_str())
-                .into(),
-        );
-        app.set_calendar_event_location("".into());
+        app.set_calendar_event_title(prefill.title.as_str().into());
+        app.set_calendar_event_location(prefill.location.as_str().into());
         // A new event lasts an hour from nine on the day selected.
-        let date = calendar.selected_date.format("%Y-%m-%d").to_string();
-        let times = prefill.as_ref().map_or_else(
-            || calendar_editor::EditorFields {
+        let times = prefill.times.clone().unwrap_or_else(|| {
+            let date = calendar.selected_date.format("%Y-%m-%d").to_string();
+            calendar_editor::EditorFields {
                 start_date: date.clone(),
                 start_minutes: 9 * 60,
-                end_date: date.clone(),
+                end_date: date,
                 end_minutes: 10 * 60,
                 all_day: false,
-            },
-            |prefill| prefill.times.clone(),
-        );
+            }
+        });
         let timing = calendar_editor::EditorTiming::of_fields(&times);
         let fields = app.global::<CalendarEditorTimes>();
         calendar_editor_times::show(&fields, &times);
         calendar_editor_times::check(&fields, &timing, &times);
         timing_for_new.replace(timing);
-        let mut form = form_for_new.borrow_mut();
-        form.open(
-            &app,
-            Default::default(),
-            prefill
-                .as_ref()
-                .map_or("", |prefill| prefill.notes.as_str()),
-            calendar_form::CalendarForm::defaults(&app),
-            false,
-            true,
-        );
-        if let Some(prefill) = prefill {
-            form.invite(&app, &prefill.attendees, prefill.link);
-        }
-        drop(form);
+        form_for_new.borrow_mut().create(&app, prefill);
         app.global::<CalendarEditorForm>()
             .invoke_request_category_suggestions();
         app.set_calendar_editor_open(true);

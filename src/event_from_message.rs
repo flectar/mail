@@ -7,7 +7,7 @@
 //! details open the message from it.
 
 use super::*;
-use crate::calendar::EventPrefill;
+use crate::calendar::{EventPlace, EventPrefill};
 use crate::calendar_editor::EditorFields;
 use crate::date_format::finder::{self, FoundTime};
 use chrono::NaiveDateTime;
@@ -162,12 +162,13 @@ impl Controller {
         {
             let mut calendar = self.calendar.borrow_mut();
             calendar.prefill = Some(EventPrefill {
-                account_id: found.account_id,
+                place: Some(EventPlace::Account(found.account_id)),
                 title: found.title,
-                times,
+                times: Some(times),
                 attendees: crate::calendar_form::attendees_text(&found.people),
                 notes: found.notes,
                 link: found.link,
+                ..EventPrefill::default()
             });
             calendar.selected_date = day;
             calendar.visible_month = first_of_month(day);
