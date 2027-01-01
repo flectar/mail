@@ -2802,6 +2802,8 @@ impl TextInput {
     }
 
     fn add_undo_item(self: Pin<&Self>, item: UndoItem) {
+        // What was undone belongs to the text before this edit
+        self.redo_items.set(Default::default());
         let mut items = self.undo_items.take();
         // try to merge with the last item
         if let Some(last) = items.make_mut_slice().last_mut() {

@@ -438,6 +438,10 @@ password field that counts its dots up to there failed. The places are those of
 2026 and not in 1.19.1, whose new shortcuts aren't here. Drop it with the Slint
 release that has them.
 
+`0079-a-new-edit-ends-redo.patch` forgets what could be redone once the text is
+edited. The place of an undone edit could be gone by then, and Redo failed there.
+Slint's main branch doesn't have this on 1 January 2027.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -470,7 +474,8 @@ and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
 selection beside its own letter, pastes a line without its line break and a
-password without any, keeps the cursor in the text as an edit is undone, asks the
+password without any, keeps the cursor in the text as an edit is undone, ends
+Redo with a new edit, asks the
 font for emoji first for an emoji and glides after a touchpad as other apps do
 (the times of patch 0032 can go before that, once a release has slint#15678 and
 its winit backend passes the time, which master doesn't yet, and GTK's measure

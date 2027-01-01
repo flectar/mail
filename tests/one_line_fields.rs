@@ -585,3 +585,32 @@ fn a_password_shown_or_hidden_in_between_comes_back() {
     redo(&ui);
     password_is(&ui, &field, "sret", 1, 1);
 }
+
+/// What was undone can't be redone in a text that was edited since. Its place
+/// may be gone.
+#[test]
+fn a_new_edit_ends_what_can_be_redone() {
+    let (ui, _) = shown_harness();
+    for (label, text) in [
+        ("Name", FieldsHarness::get_name as fn(&_) -> _),
+        ("Password", FieldsHarness::get_password),
+    ] {
+        focused(&ui, label);
+        type_keys(&ui, "ab");
+        press(&ui, Key::LeftArrow);
+        type_keys(&ui, "X");
+        undo(&ui);
+        assert_eq!(text(&ui), "ab");
+        press_with(&ui, &[Key::Control], "a");
+        press(&ui, Key::Backspace);
+        redo(&ui);
+        assert_eq!(text(&ui), "");
+        undo(&ui);
+        assert_eq!(text(&ui), "ab");
+        redo(&ui);
+        assert_eq!(text(&ui), "");
+        type_keys(&ui, "c");
+        redo(&ui);
+        assert_eq!(text(&ui), "c");
+    }
+}
