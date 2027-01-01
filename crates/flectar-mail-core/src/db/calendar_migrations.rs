@@ -1883,18 +1883,47 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn stored_events_take_the_time_of_the_windows_zone_they_name() {
-        let before = LATEST_VERSION - 1;
-        let mut conn = staged(before);
+    /// The version that `reread_windows_times` makes.
+    const WINDOWS_TIMES: i64 = 29;
+
+    /// A store before that step, with a calendar of each kind.
+    fn before_windows_times() -> Connection {
+        let conn = staged(WINDOWS_TIMES - 1);
         conn.execute_batch(
-            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
-             VALUES (1, 1, 'generic', 'https://dav.test/'), (2, 1, 'microsoft', 'https://graph.test/');
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url, remote_account_id)
+             VALUES (1, 1, 'generic', 'https://dav.test/', NULL),
+                    (2, 1, 'microsoft', 'https://graph.test/', NULL),
+                    (3, 1, 'google', 'https://google.test/', NULL),
+                    (4, 1, 'jmap', 'https://jmap.test/', 'mine'),
+                    (5, 1, 'exchange', 'https://ews.test/', NULL);
              INSERT INTO calendars (id, account_id, connection_id, url)
-             VALUES (1, 1, 1, 'dav'), (2, 1, 2, 'graph');",
+             SELECT id, 1, id, 'calendar-' || id FROM calendar_connections;",
         )
         .unwrap();
-        let at = |value: &str| crate::calendar::parse_dt(value).unwrap().0;
+        conn
+    }
+
+    fn at(value: &str) -> i64 {
+        crate::calendar::parse_dt(value).unwrap().0
+    }
+
+    /// Stores the event `uid` with the copy `raw` and these columns, those of
+    /// one on the server of the first calendar unless they say otherwise.
+    fn store(conn: &Connection, uid: &str, raw: &str, columns: &str) {
+        conn.execute(
+            "INSERT INTO calendar_events (account_id, calendar_id, caldav_href, ical_uid,
+                starts_at, ical_raw)
+             VALUES (1, 1, ?1, ?1, 0, ?2)",
+            [uid, raw],
+        )
+        .unwrap();
+        let sql = format!("UPDATE calendar_events SET {columns} WHERE ical_uid = ?1");
+        assert_eq!(conn.execute(&sql, [uid]).unwrap(), 1);
+    }
+
+    #[test]
+    fn stored_events_take_the_time_of_the_windows_zone_they_name() {
+        let mut conn = before_windows_times();
         let pacific = "DTSTART;TZID=Pacific Standard Time:20270105T100000";
         let right = at("20270105T180000Z");
         // As a clock an hour ahead of UTC and this device's read it.
@@ -2053,23 +2082,39 @@ mod tests {
                 .collect::<rusqlite::Result<_>>()
                 .unwrap()
         };
-        let (stored, own) = (starts(&conn), copies(&conn));
+        let own = copies(&conn);
 
-        // Stopped halfway, nothing of it stays.
-        conn.execute_batch(
-            "CREATE TRIGGER stops BEFORE UPDATE ON calendar_events WHEN NEW.ical_uid = 'mail'
-             BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
-        )
-        .unwrap();
-        assert!(run(&mut conn).is_err());
-        assert_eq!(starts(&conn), stored);
-        conn.execute_batch("DROP TRIGGER stops").unwrap();
-
-        run(&mut conn).unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
         let now: Vec<_> = rows.iter().map(|row| (row.0.to_owned(), row.7)).collect();
         assert_eq!(starts(&conn), now);
         assert_eq!(copies(&conn), own);
         crate::db::repo::calendar::reread_windows_times(&conn).unwrap();
         assert_eq!(starts(&conn), now);
+    }
+
+    #[test]
+    fn stored_times_stay_as_they_were_when_the_step_stops_halfway() {
+        let mut conn = before_windows_times();
+        let raw = calendar_with(&[("a", "DTSTART;TZID=Pacific Standard Time:20270105T100000")]);
+        let here = at("20270105T100000") + 60_000;
+        for uid in ["first", "second"] {
+            let raw = raw.replace("UID:a", &format!("UID:{uid}"));
+            store(&conn, uid, &raw, &format!("starts_at = {here}"));
+        }
+        let stored = starts(&conn);
+        conn.execute_batch(
+            "CREATE TRIGGER stops BEFORE UPDATE ON calendar_events WHEN NEW.ical_uid = 'second'
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+        )
+        .unwrap();
+        assert!(upgrade_to(&mut conn, WINDOWS_TIMES).is_err());
+        assert_eq!(starts(&conn), stored);
+        conn.execute_batch("DROP TRIGGER stops").unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let right = at("20270105T180000Z");
+        assert_eq!(
+            starts(&conn),
+            [("first".to_owned(), right), ("second".to_owned(), right)]
+        );
     }
 }
