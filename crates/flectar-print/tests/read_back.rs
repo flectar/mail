@@ -485,6 +485,15 @@ fn a_box_without_height_leaves_no_text() {
 
 #[test]
 #[ignore = "needs PDFium"]
+fn text_too_small_to_see_is_left_out() {
+    // A line of its own height isn't left out with its paragraph.
+    let tiny = "<p style='opacity:0.5;font-size:1e-37px;letter-spacing:90px;line-height:20px'>Tiny</p>\
+        <p>Shown</p>";
+    assert_eq!(read(tiny), "Shown");
+}
+
+#[test]
+#[ignore = "needs PDFium"]
 fn text_that_a_filter_hides_is_left_out() {
     let hidden = "<p style='filter:opacity(0)'>Hidden</p>\
         <p style='filter:opacity(0.5) grayscale(1)'>Shown</p>";

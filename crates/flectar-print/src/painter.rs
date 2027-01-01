@@ -191,6 +191,10 @@ impl<'p, 's> PageScene<'p, 's> {
     }
 }
 
+/// Smaller text is left out, in pixels. Nobody sees it, and the PDF writer
+/// divides by its size.
+const SMALLEST_TEXT: f32 = 0.01;
+
 /// Farther than any page goes, and near enough that the PDF writer's sums and
 /// products stay within an f32. It panics where they don't.
 const FAR: f64 = 1e9;
@@ -549,7 +553,10 @@ impl PaintScene for PageScene<'_, '_> {
     ) {
         let text = self.text.0.borrow_mut().take();
         let glyphs: Vec<Glyph> = glyphs.collect();
-        let Some(first) = glyphs.first().filter(|_| size > 0.0 && !self.hidden()) else {
+        let Some(first) = glyphs
+            .first()
+            .filter(|_| size >= SMALLEST_TEXT && !self.hidden())
+        else {
             return;
         };
         // A line reaches over the edge of its page here and there. It is written
