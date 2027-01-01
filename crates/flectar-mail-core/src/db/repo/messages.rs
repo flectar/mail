@@ -1202,6 +1202,77 @@ pub fn oldest_relink_pending(conn: &Connection, account_id: i64) -> Result<Optio
     )?)
 }
 
+/// Mail that still waits to be matched and is no draft written on here. Mail
+/// with work queued waits for that.
+macro_rules! unrelinked {
+    () => {
+        "relink_pending = 1
+           AND NOT EXISTS (SELECT 1 FROM drafts_meta d WHERE d.message_id = messages.id)
+           AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.message_id = messages.id
+                           AND p.state IN ('pending', 'inflight'))"
+    };
+}
+
+/// The mail [`drop_unrelinked_imap_mail`] would remove.
+pub fn unrelinked_imap_mail(conn: &Connection, account_id: i64) -> Result<Vec<i64>> {
+    Ok(conn
+        .prepare(concat!(
+            "SELECT id FROM messages WHERE account_id = ?1 AND ",
+            unrelinked!(),
+            " ORDER BY id"
+        ))?
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Removes those of `ids` that [`drop_unrelinked_imap_mail`] would, and
+/// returns the same. What was matched since they were listed stays.
+pub fn drop_unrelinked_of(
+    conn: &Connection,
+    account_id: i64,
+    ids: &[i64],
+) -> Result<(Vec<i64>, Vec<String>)> {
+    let gone = conn
+        .prepare(concat!(
+            "SELECT id, thread_id, raw_path FROM messages
+             WHERE account_id = ?1 AND id IN (SELECT value FROM json_each(?2)) AND ",
+            unrelinked!()
+        ))?
+        .query_map(
+            params![account_id, serde_json::to_string(ids)?],
+            dropped_row,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let (thread_ids, paths) = delete_each(conn, gone)?;
+    for thread_id in &thread_ids {
+        super::threads::recompute(conn, *thread_id)?;
+    }
+    Ok((thread_ids, paths))
+}
+
+/// A message to delete, its thread and the file of its original.
+type Dropped = (i64, Option<i64>, Option<String>);
+
+fn dropped_row(row: &Row) -> rusqlite::Result<Dropped> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+}
+
+/// Deletes `gone`, and returns the threads and the files.
+fn delete_each(conn: &Connection, gone: Vec<Dropped>) -> Result<(Vec<i64>, Vec<String>)> {
+    let mut thread_ids = Vec::new();
+    let mut paths = Vec::new();
+    for (id, thread_id, path) in gone {
+        delete(conn, id)?;
+        if let Some(thread_id) = thread_id
+            && !thread_ids.contains(&thread_id)
+        {
+            thread_ids.push(thread_id);
+        }
+        paths.extend(path);
+    }
+    Ok((thread_ids, paths))
+}
+
 /// Removes the mail of an IMAP account that is still waiting to be matched
 /// with a copy on the server once every folder has its history: it is no
 /// longer on the server. Mail with work queued waits for it to finish. What
@@ -1220,31 +1291,13 @@ pub fn drop_unrelinked_imap_mail(
         params![account_id],
     )?;
     let gone = conn
-        .prepare(
-            "SELECT id, thread_id, raw_path FROM messages
-             WHERE account_id = ?1 AND relink_pending = 1
-               AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.message_id = messages.id
-                               AND p.state IN ('pending', 'inflight'))",
-        )?
-        .query_map(params![account_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<i64>>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?
+        .prepare(concat!(
+            "SELECT id, thread_id, raw_path FROM messages WHERE account_id = ?1 AND ",
+            unrelinked!()
+        ))?
+        .query_map(params![account_id], dropped_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut thread_ids = Vec::new();
-    let mut paths = Vec::new();
-    for (id, thread_id, path) in gone {
-        delete(conn, id)?;
-        if let Some(thread_id) = thread_id
-            && !thread_ids.contains(&thread_id)
-        {
-            thread_ids.push(thread_id);
-        }
-        paths.extend(path);
-    }
+    let (mut thread_ids, paths) = delete_each(conn, gone)?;
     for thread_id in rehome_mail(
         conn,
         account_id,

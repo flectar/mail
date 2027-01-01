@@ -1927,6 +1927,193 @@ async fn a_refused_search_removes_no_mail() {
     server.await.unwrap();
 }
 
+/// A folder with the messages 1 to 450, of which the server has 44 left.
+async fn much_mail_gone() -> (
+    tempfile::TempDir,
+    SyncCtx,
+    AccountConfig,
+    Folder,
+    Session,
+    tokio::task::JoinHandle<()>,
+) {
+    let (port, server) = server_answering_search("OK searched", "* SEARCH 44\r\n", 451).await;
+    let (dir, ctx, config, mut folder) = deleted_mail_context(port).await;
+    folder.backfill_cursor = Some(1);
+    let headers = (1..=450).map(|uid| deletion_header(uid, false)).collect();
+    store_headers(&ctx, &config, &folder, headers, None, NewHeaders::Insert)
+        .await
+        .unwrap();
+    let mut session = connect(&ctx, &config).await.unwrap();
+    imap::select(&mut session, "INBOX").await.unwrap();
+    (dir, ctx, config, folder, session, server)
+}
+
+/// How many messages and conversations are here, and how many conversations
+/// have none left.
+async fn mail_and_threads(ctx: &SyncCtx) -> (i64, i64, i64) {
+    ctx.db
+        .write(|conn| {
+            Ok(conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM messages), (SELECT COUNT(*) FROM threads),
+                        (SELECT COUNT(*) FROM threads t WHERE NOT EXISTS
+                            (SELECT 1 FROM messages m WHERE m.thread_id = t.id))",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// What the user does isn't held up until all the mail that is gone from the
+/// server is removed here, and the lists show no conversation without mail (#2202).
+#[tokio::test]
+async fn a_save_gets_in_while_much_mail_is_removed() {
+    let (_dir, ctx, config, folder, mut session, server) = much_mail_gone().await;
+    let folder_id = folder.id;
+    // One has work of its own queued.
+    ctx.db
+        .write(move |conn| {
+            let busy = repo::messages::by_folder_uid(conn, folder_id, 7)?
+                .unwrap()
+                .id;
+            let none = serde_json::json!({});
+            repo::actions::enqueue(conn, 1, "archive", Some(busy), None, &none, None)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut events = ctx.bus.subscribe();
+    let between = async {
+        let mut told = Vec::new();
+        let mut seen = None;
+        while told.len() < 3 {
+            if let CoreEvent::MailUpdated { thread_ids } = events.recv().await.unwrap() {
+                told.push(thread_ids.len());
+            }
+            if seen.is_none() {
+                seen = Some(mail_and_threads(&ctx).await);
+            }
+        }
+        (told, seen.unwrap())
+    };
+    let removed = reconcile_mailbox(&ctx, &config, &mut session, &folder);
+    let (removed, (told, seen)) = tokio::join!(removed, between);
+    removed.unwrap();
+    // The first 200 hold the one that has to wait.
+    assert_eq!(told, [199, 200, 49]);
+    assert!(seen.0 > 2, "{seen:?}");
+    assert_eq!((seen.0, 0), (seen.1, seen.2));
+    assert_eq!(mail_and_threads(&ctx).await, (2, 2, 0));
+    assert_eq!(stored_uids(&ctx, folder_id).await, [7, 44]);
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// A removal that stops midway, as when the app quits, is finished by the next
+/// comparison.
+#[tokio::test]
+async fn a_removal_cut_short_is_finished_later() {
+    let (_dir, ctx, config, folder, mut session, server) = much_mail_gone().await;
+    let mut events = ctx.bus.subscribe();
+    tokio::select! {
+        biased;
+        _ = events.recv() => {}
+        _ = reconcile_mailbox(&ctx, &config, &mut session, &folder) => {
+            panic!("the removal was over before it told of any");
+        }
+    }
+    let (left, threads, empty) = mail_and_threads(&ctx).await;
+    assert!((2..450).contains(&left), "{left}");
+    assert_eq!((threads, empty), (left, 0));
+    reconcile_mailbox(&ctx, &config, &mut session, &folder)
+        .await
+        .unwrap();
+    assert_eq!(stored_uids(&ctx, folder.id).await, [44]);
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// A folder the server made anew meanwhile has other mail under these UIDs.
+#[tokio::test]
+async fn a_removal_leaves_a_folder_made_anew_alone() {
+    let (_dir, ctx, _, folder, session, server) = much_mail_gone().await;
+    let folder_id = folder.id;
+    ctx.db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE folders SET uidvalidity = COALESCE(uidvalidity, 0) + 1 WHERE id = ?1",
+                [folder_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let gone = ctx
+        .db
+        .read(move |conn| repo::messages::uids_in_folder(conn, folder_id));
+    let gone = gone.await.unwrap();
+    remove_in_portions(&ctx, &folder, gone).await.unwrap();
+    assert_eq!(mail_and_threads(&ctx).await.0, 450);
+    imap::logout(session).await;
+    server.await.unwrap();
+}
+
+/// The same for mail that lost its UIDs and is nowhere on the server. Its
+/// files go with it.
+#[tokio::test]
+async fn much_unlinked_mail_is_dropped_in_portions() {
+    let (port, server) = server_answering_search("OK searched", "* SEARCH\r\n", 451).await;
+    let (dir, ctx, config, folder) = deleted_mail_context(port).await;
+    let headers = (1..=450).map(|uid| deletion_header(uid, false)).collect();
+    store_headers(&ctx, &config, &folder, headers, None, NewHeaders::Insert)
+        .await
+        .unwrap();
+    let file = dir.path().join("original.eml");
+    std::fs::write(&file, "original").unwrap();
+    let (folder_id, path) = (folder.id, file.to_string_lossy().into_owned());
+    ctx.db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE folders SET backfill_cursor = 1, backfill_done = 1, role = 'inbox'
+                 WHERE id = ?1",
+                [folder_id],
+            )?;
+            let first = repo::messages::by_folder_uid(conn, folder_id, 1)?
+                .unwrap()
+                .id;
+            conn.execute(
+                "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
+                rusqlite::params![first, path],
+            )?;
+            conn.execute("UPDATE messages SET uid = NULL, relink_pending = 1", [])?;
+            // This one is written on here, and stays as a draft.
+            conn.execute(
+                "INSERT INTO drafts_meta (message_id) VALUES (?1)",
+                [first + 1],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut events = ctx.bus.subscribe();
+    let mut session = Some(connect(&ctx, &config).await.unwrap());
+    settle_unlinked_mail(&ctx, &config, &mut session, &Default::default())
+        .await
+        .unwrap();
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let CoreEvent::MailUpdated { thread_ids } = event {
+            told.push(thread_ids.len());
+        }
+    }
+    assert_eq!(told, [200, 49, 200]);
+    assert_eq!(mail_and_threads(&ctx).await, (1, 1, 0));
+    assert!(!file.exists());
+    imap::logout(session.unwrap()).await;
+    server.await.unwrap();
+}
+
 /// Another device deletes two drafts, or edits them, which gives them new UIDs.
 /// The one written on here stays, as a draft of this device alone, unless it is
 /// in Trash.
@@ -7481,6 +7668,87 @@ async fn a_check_in_full_takes_one_job_of_the_store_for_each_folder() {
         account.assert_in_step().await;
     }
     assert_eq!(jobs[1] - jobs[0], 2, "{jobs:?}");
+}
+
+/// A folder another device emptied is empty here after the same check, though
+/// that takes more than one job of the store, and the next has nothing to do.
+#[tokio::test]
+async fn a_check_finds_much_mail_gone_from_a_folder() {
+    let mut account = ShelvedAccount::new(&[LISTS]).await;
+    for name in 0..450 {
+        account
+            .server()
+            .put("Lists", &format!("digest-{name}"), "\\Seen");
+    }
+    account.server().put("INBOX", "plans", "\\Seen");
+    for _ in 0..4 {
+        account.check().await.unwrap();
+    }
+    account.assert_in_step().await;
+    assert_eq!(account.shown().await.len(), 451);
+    account.server().folder("Lists").3.clear();
+    let mut events = account.ctx.bus.subscribe();
+    check_all(&mut account).await;
+    account.assert_in_step().await;
+    assert_eq!(account.shown().await.len(), 1);
+    let mut told = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let CoreEvent::MailUpdated { thread_ids } = event {
+            told.push(thread_ids.len());
+        }
+    }
+    assert_eq!(told, [200, 200, 50]);
+    let before = account.ctx.db.jobs();
+    check_all(&mut account).await;
+    let once = account.ctx.db.jobs() - before;
+    let before = account.ctx.db.jobs();
+    check_all(&mut account).await;
+    assert_eq!(account.ctx.db.jobs() - before, once);
+}
+
+/// Mail that comes to a folder while much of it is removed stays, though the
+/// server didn't have it yet when that began.
+#[tokio::test]
+async fn mail_that_comes_while_much_is_removed_stays() {
+    let account = ShelvedAccount::new(&[LISTS]).await;
+    let (ctx, config) = (&account.ctx, &account.config);
+    let account_id = config.id;
+    let folder = ctx
+        .db
+        .read(move |conn| {
+            let folders = repo::folders::list(conn, Some(account_id))?;
+            Ok(folders.into_iter().find(|folder| folder.path == "Lists"))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let headers = (1..=450).map(|uid| deletion_header(uid, false)).collect();
+    store_headers(ctx, config, &folder, headers, None, NewHeaders::Insert)
+        .await
+        .unwrap();
+    account.server().folder("Lists").2 = 451;
+    let mut session = connect(ctx, config).await.unwrap();
+    imap::select(&mut session, "Lists").await.unwrap();
+    let mut events = ctx.bus.subscribe();
+    let comes = async {
+        while !matches!(events.recv().await.unwrap(), CoreEvent::MailUpdated { .. }) {}
+        account.server().put("Lists", "late", "");
+        let late = vec![deletion_header(451, false)];
+        store_headers(ctx, config, &folder, late, None, NewHeaders::Insert)
+            .await
+            .unwrap();
+    };
+    let removed = reconcile_mailbox(ctx, config, &mut session, &folder);
+    let (removed, ()) = tokio::join!(removed, comes);
+    removed.unwrap();
+    assert_eq!(stored_uids(ctx, folder.id).await, [451]);
+    let searches = account
+        .server()
+        .commands
+        .iter()
+        .filter(|command| command.contains("SEARCH UNDELETED"))
+        .count();
+    assert_eq!(searches, 2);
 }
 
 /// Each answer of a check in full that finds changes may be the one that
