@@ -864,6 +864,10 @@ fn kinds(name: &str, here: &Fields, there: &Fields) -> Vec<String> {
     if name == ARRIVED {
         return vec![apart(here, there)];
     }
+    if name == "attachments.mime_type" {
+        let (here, there) = (types(here, name), types(there, name));
+        return vec![format!("IMAP has {here}, the API {there}")];
+    }
     let (one, two) = (sorted(here, name), sorted(there, name));
     if one.len() != two.len() {
         let (one, two) = (one.len(), two.len());
@@ -871,6 +875,50 @@ fn kinds(name: &str, here: &Fields, there: &Fields) -> Vec<String> {
     }
     let pairs = one.iter().zip(&two).filter(|(one, two)| one != two);
     pairs.map(|(one, two)| kind(one, two)).collect()
+}
+
+/// The types of a message's files, as far as they are usual ones: a sender
+/// can write anything there.
+fn types(fields: &Fields, name: &str) -> String {
+    const KNOWN: [&str; 16] = [
+        "application/ics",
+        "application/ms-tnef",
+        "application/octet-stream",
+        "application/pdf",
+        "application/pgp-signature",
+        "application/pkcs7-signature",
+        "application/x-pkcs7-signature",
+        "application/zip",
+        "message/delivery-status",
+        "message/disposition-notification",
+        "message/rfc822",
+        "text/calendar",
+        "text/html",
+        "text/plain",
+        "text/rfc822-headers",
+        "text/x-amp-html",
+    ];
+    let types = sorted(fields, name).into_iter().map(|held| {
+        let Held::Words(one) = held else {
+            return "no type";
+        };
+        let top = one.split('/').next().unwrap_or_default();
+        KNOWN
+            .into_iter()
+            .find(|known| *known == one)
+            .or_else(|| {
+                ["image", "audio", "video", "text", "message", "application"]
+                    .into_iter()
+                    .find(|known| *known == top)
+            })
+            .unwrap_or("another type")
+    });
+    let types: Vec<_> = types.collect();
+    if types.is_empty() {
+        "none".into()
+    } else {
+        types.join(" and ")
+    }
 }
 
 /// How far the times of arrival are apart, and whether one of them is the
@@ -1022,6 +1070,18 @@ mod tests {
             assert!(told_of[0].starts_with(told), "{told_of:?}");
             assert!(!told_of[0].contains("Secret"), "{told_of:?}");
         }
+        let files = |types: &[&str]| {
+            let types = types.iter().map(|one| Held::Words((*one).into()));
+            Fields::from([("attachments.mime_type".to_owned(), types.collect())])
+        };
+        assert_eq!(
+            kinds(
+                "attachments.mime_type",
+                &files(&["message/rfc822", "image/png"]),
+                &files(&["secret/type"])
+            ),
+            ["IMAP has image and message/rfc822, the API another type"]
+        );
         let sizes = |sizes: &[i64]| {
             let sizes: Vec<_> = sizes.iter().copied().map(Held::Number).collect();
             held(&sizes)
