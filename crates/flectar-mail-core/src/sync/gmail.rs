@@ -212,8 +212,6 @@ struct GmailApi {
     labels_here: std::sync::Arc<std::sync::Mutex<LabelsHere>>,
     /// All mail over IMAP, for the pages of a full sync after the first.
     all_mail: std::sync::Arc<tokio::sync::Mutex<PagesFrom>>,
-    /// The last page cost next to nothing of the quota.
-    cheap_page: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Where the headers of a full sync's pages come from: all mail while it is
@@ -222,6 +220,25 @@ struct GmailApi {
 struct PagesFrom {
     all_mail: Option<all_mail::AllMail>,
     again: all_mail::Again,
+    /// How long the next page waits, [`BACKFILL_INTERVAL`] unless it says so.
+    wait: Option<Duration>,
+}
+
+impl PagesFrom {
+    /// A page came that is the first one, or of which `cheap` says whether
+    /// it cost next to nothing of the quota.
+    fn page_came(&mut self, first: bool, cheap: bool) {
+        let soon = Duration::from_millis(50);
+        self.wait = if cheap || (first && self.again.is_due()) {
+            Some(soon)
+        } else if self.wait == Some(soon) {
+            // It didn't wait for its share of the quota, as it was to come
+            // from all mail. The next one waits for both.
+            Some(BACKFILL_INTERVAL * 2)
+        } else {
+            None
+        };
+    }
 }
 
 pub use trial::status as trial_status;
@@ -251,7 +268,6 @@ impl GmailApi {
             rule_headers: Default::default(),
             labels_here: Default::default(),
             all_mail: Default::default(),
-            cheap_page: Default::default(),
         })
     }
 
@@ -259,7 +275,9 @@ impl GmailApi {
     /// has them.
     async fn from_all_mail(&self, ids: &[String]) -> HashMap<String, Value> {
         let mut from = self.all_mail.lock().await;
-        let PagesFrom { all_mail, again } = &mut *from;
+        let PagesFrom {
+            all_mail, again, ..
+        } = &mut *from;
         if all_mail.is_none() && again.is_due() {
             match all_mail::AllMail::open(&self.ctx, &self.account).await {
                 Ok(all) => *all_mail = Some(all),
@@ -617,8 +635,8 @@ impl GmailApi {
             .collect();
         trial::messages(here.len(), missing.len());
         let cheap = !here.is_empty() && missing.len() <= BATCH_SIZE;
-        self.cheap_page
-            .store(cheap, std::sync::atomic::Ordering::Relaxed);
+        let first = page_token.is_none();
+        self.all_mail.lock().await.page_came(first, cheap);
         messages.extend(ids.iter().filter_map(|id| here.remove(id)));
         for chunk in missing.chunks(BATCH_SIZE) {
             messages.extend(self.batch_metadata_at(batch, chunk).await?);
@@ -6967,9 +6985,9 @@ async fn run_actor(
                 // Older mail keeps downloading at its own pace; then the
                 // account checks as its settings say, varied a little so
                 // accounts don't check together.
-                let cheap = api.cheap_page.load(std::sync::atomic::Ordering::Relaxed);
-                let delay = if reached == Reached::OlderMail && cheap {
-                    Some(Duration::from_millis(50))
+                let page = api.all_mail.lock().await.wait;
+                let delay = if reached == Reached::OlderMail {
+                    Some(page.unwrap_or(BACKFILL_INTERVAL))
                 } else if reached != Reached::End {
                     Some(BACKFILL_INTERVAL)
                 } else if signalled && history_point(&ctx, account_id).await == history_before {
@@ -9225,6 +9243,27 @@ mod tests {
     /// A page of history can name more conversations than a minute's quota
     /// reads. A batch of them waits for room, which everything the account
     /// sends takes up.
+    /// The second page doesn't wait while all mail may bring it. If the API
+    /// had to, the third waits for both.
+    #[test]
+    fn a_page_waits_for_the_quota_only_if_the_api_brings_it() {
+        let soon = Some(Duration::from_millis(50));
+        let mut from = PagesFrom::default();
+        from.page_came(true, false);
+        assert_eq!(from.wait, soon);
+        from.page_came(false, true);
+        assert_eq!(from.wait, soon);
+
+        from.page_came(true, false);
+        from.again.failed(&CoreError::ImapRefused("NO".into()));
+        from.page_came(false, false);
+        assert_eq!(from.wait, Some(BACKFILL_INTERVAL * 2));
+        from.page_came(false, false);
+        assert_eq!(from.wait, None);
+        from.page_came(true, false);
+        assert_eq!(from.wait, None);
+    }
+
     #[tokio::test]
     async fn the_historys_conversations_wait_for_room_in_the_minutes_quota() {
         let (_dir, ctx, config) = gmail_account().await;

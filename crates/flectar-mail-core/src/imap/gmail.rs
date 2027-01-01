@@ -9,22 +9,21 @@ use super::{
 use crate::error::Result;
 use crate::mime::as_gmail;
 use async_imap::imap_proto::AttributeValue;
+use async_imap::types::Mailbox;
 use serde_json::{Value, json};
 
-/// Opens `folder` to read only, and says how many messages it has.
-pub(crate) async fn examine(session: &mut Session, folder: &str) -> Result<u32> {
-    let examine = async {
-        let opened = session.examine(folder).await;
-        opened.map(|opened| opened.exists).map_err(command_error)
-    };
+/// Opens `folder` to read only, and says what the server tells of it.
+pub(crate) async fn examine(session: &mut Session, folder: &str) -> Result<Mailbox> {
+    let examine = async { session.examine(folder).await.map_err(command_error) };
     with_deadline("EXAMINE", METADATA_TIMEOUT, examine).await
 }
 
-/// The API's id of each message in the open mailbox, as a number, with its
-/// UID, by id.
-pub(crate) async fn message_ids(session: &mut Session) -> Result<Vec<(u64, u32)>> {
+/// The API's id of each message in the open mailbox from the UID `first` on,
+/// as a number, with its UID, by id.
+pub(crate) async fn message_ids(session: &mut Session, first: u32) -> Result<Vec<(u64, u32)>> {
     let mut ids = Vec::new();
-    let fetch = selective_fetch(session, "1:*", "(UID X-GM-MSGID)", |uid, attributes| {
+    let set = format!("{first}:*");
+    let fetch = selective_fetch(session, &set, "(UID X-GM-MSGID)", |uid, attributes| {
         for attribute in attributes {
             if let AttributeValue::GmailMsgId(id) = attribute {
                 ids.push((*id, uid));

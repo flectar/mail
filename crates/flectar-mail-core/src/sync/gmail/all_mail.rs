@@ -18,6 +18,7 @@ use crate::models::{AccountConfig, now_ms};
 use crate::sync::engine::reserve_background_body_bytes;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
@@ -83,11 +84,48 @@ impl Again {
 
 const OPEN_ALREADY: &str = "the folder of all mail is open already";
 
+/// The UIDs of the folder that was open last, so that the texts don't ask
+/// for what the headers had. One that is gone meanwhile comes from the API,
+/// as whatever the server doesn't answer.
+static LAST: Mutex<Option<Uids>> = Mutex::new(None);
+
+struct Uids {
+    account_id: i64,
+    /// The folder's UIDVALIDITY. Under another one the UIDs mean nothing.
+    validity: u32,
+    /// The UID of each message, by its id.
+    of: Vec<(u64, u32)>,
+}
+
+impl Uids {
+    fn last() -> MutexGuard<'static, Option<Self>> {
+        LAST.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Those kept of the account's folder, which has `validity` now.
+    fn kept(account_id: i64, validity: u32) -> Vec<(u64, u32)> {
+        let kept = Self::last()
+            .take_if(|kept| kept.account_id == account_id)
+            .filter(|kept| kept.validity == validity);
+        kept.map(|kept| kept.of).unwrap_or_default()
+    }
+
+    /// The UID after the last one of `uids`.
+    fn next(uids: &[(u64, u32)]) -> u32 {
+        let last = uids.iter().map(|(_, uid)| *uid).max();
+        last.map_or(1, |last| last.saturating_add(1))
+    }
+}
+
+/// Lets go of the UIDs kept of the account, as nothing is left to bring.
+pub(super) fn forget(account_id: i64) {
+    Uids::last().take_if(|kept| kept.account_id == account_id);
+}
+
 /// A connection with the folder open, to read only.
 pub(super) struct AllMail {
     session: Session,
-    /// The UID of each message, by its id.
-    uids: Vec<(u64, u32)>,
+    uids: Uids,
     day: Day,
     _place: SemaphorePermit<'static>,
 }
@@ -115,18 +153,35 @@ impl AllMail {
                 .find(|folder| folder.attributes.iter().any(|kind| is_all(kind)))
                 .ok_or_else(|| CoreError::NotFound("the folder of all mail".into()))?;
             greeting.came(8 * 1024).await?;
-            let messages = gimap::examine(&mut session, &all.name).await?;
-            let taken = day.take("ids", 64 * u64::from(messages)).await?;
-            let uids = gimap::message_ids(&mut session).await?;
-            taken.came(55 * uids.len() as u64).await?;
-            Ok(uids)
+            let folder = gimap::examine(&mut session, &all.name).await?;
+            // Without a UIDVALIDITY nothing says that UIDs stay.
+            let validity = folder.uid_validity.unwrap_or(0);
+            let mut of = match validity {
+                0 => Vec::new(),
+                validity => Uids::kept(config.id, validity),
+            };
+            let first = Uids::next(&of);
+            if folder.uid_next.is_none_or(|next| first < next) {
+                let most = (folder.exists as usize).saturating_sub(of.len()).max(1);
+                let taken = day.take("ids", 64 * most as u64).await?;
+                let new = gimap::message_ids(&mut session, first).await?;
+                taken.came(55 * new.len() as u64).await?;
+                of.extend(new);
+                of.sort_unstable();
+                of.dedup();
+            }
+            Ok(Uids {
+                account_id: config.id,
+                validity,
+                of,
+            })
         }
         .await;
         match uids {
             Ok(uids) => {
                 tracing::info!(
                     account_id = config.id,
-                    messages = uids.len(),
+                    messages = uids.of.len(),
                     "all mail open"
                 );
                 Ok(Self {
@@ -145,13 +200,15 @@ impl AllMail {
 
     pub(super) async fn close(self) {
         tracing::info!("all mail closed");
+        *Uids::last() = Some(self.uids);
         imap::logout(self.session).await;
     }
 
     fn uid(&self, id: &str) -> Option<u32> {
         let id = u64::from_str_radix(id, 16).ok()?;
-        let at = self.uids.binary_search_by_key(&id, |(id, _)| *id).ok()?;
-        Some(self.uids[at].1)
+        let uids = &self.uids.of;
+        let at = uids.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+        Some(uids[at].1)
     }
 
     /// The messages `ids` as the API's metadata has them, without previews.
@@ -475,4 +532,37 @@ fn label_id(name: &str, labels: &HashMap<String, String>) -> Option<String> {
 /// Whether Gmail's name of a file is only the number of its part.
 pub(super) fn part_of(name: &str) -> Option<&str> {
     name.strip_prefix(PART_NAME)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one place for them is shared, so this is a single test.
+    #[test]
+    fn uids_are_kept_for_the_same_account_and_folder() {
+        let keep = || {
+            *Uids::last() = Some(Uids {
+                account_id: 7,
+                validity: 3,
+                of: vec![(10, 4), (11, 9), (12, 2)],
+            });
+        };
+        keep();
+        assert!(Uids::kept(8, 3).is_empty(), "another account");
+        let kept = Uids::kept(7, 3);
+        assert_eq!(kept.len(), 3);
+        // Only what came after them is asked for.
+        assert_eq!(Uids::next(&kept), 10);
+        assert!(Uids::kept(7, 3).is_empty(), "whoever takes them has them");
+        assert_eq!(Uids::next(&[]), 1);
+
+        keep();
+        assert!(Uids::kept(7, 4).is_empty(), "the folder numbers anew");
+        keep();
+        forget(8);
+        assert!(Uids::last().is_some());
+        forget(7);
+        assert!(Uids::last().is_none());
+    }
 }

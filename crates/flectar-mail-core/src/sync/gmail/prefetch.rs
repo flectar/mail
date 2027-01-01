@@ -137,6 +137,7 @@ async fn run_at(
             }
         };
         if queue.is_empty() {
+            all_mail::forget(account_id);
             none_left = Some(retry_at);
             continue;
         }
