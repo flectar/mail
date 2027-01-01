@@ -86,10 +86,20 @@ component CalendarConnectionItem inherits Rectangle {
         : root.connection.error == "needs_reauth"
             ? (root.provider || root.with-mail ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
         : root.connection.error == "offline" ? @tr("Offline · retrying automatically")
+        : root.connection.error == "refused" ? @tr("The server refused the request.")
+        : root.connection.error == "too_large" ? @tr("Events are too large for the server to send.")
         : "";
-    private property <color> state-color: root.connection.enabled && root.connection.error == "needs_reauth" ? AppTheme.destructive-text : root.description-color;
-    // A server error has no explanation of its own; it is shown as is.
-    private property <bool> diagnostic: root.state == "" && root.connection.error != "";
+    // Errors the state explains, which show in the color of an error.
+    private property <bool> explained-error: root.connection.error == "needs_reauth"
+        || root.connection.error == "refused" || root.connection.error == "too_large";
+    private property <color> state-color: root.connection.enabled && root.explained-error ? AppTheme.destructive-text : root.description-color;
+    // A server error has no explanation of its own; it is shown as is. One
+    // the state explains keeps the server's words under it.
+    private property <string> diagnostic-text: !root.connection.enabled ? ""
+        : root.connection.error-detail != "" ? root.connection.error-detail
+        : root.state == "" ? root.connection.error
+        : "";
+    private property <bool> diagnostic: root.diagnostic-text != "";
     // The icon column and its gap: phone rows below the name line up with it.
     private property <length> text-inset: 42px;
 
@@ -159,7 +169,7 @@ component CalendarConnectionItem inherits Rectangle {
                     wrap: word-wrap;
                 }
                 if !root.compact && root.diagnostic : CopyableDiagnostic {
-                    text: @tr("Calendar sync error: {}", root.connection.error);
+                    text: @tr("Calendar sync error: {}", root.diagnostic-text);
                     text-color: AppTheme.destructive-text;
                     font-size: TypeScale.caption;
                 }
@@ -214,7 +224,7 @@ component CalendarConnectionItem inherits Rectangle {
         if root.compact && root.diagnostic : HorizontalLayout {
             padding-left: root.text-inset;
             CopyableDiagnostic {
-                text: @tr("Calendar sync error: {}", root.connection.error);
+                text: @tr("Calendar sync error: {}", root.diagnostic-text);
                 text-color: AppTheme.destructive-text;
                 font-size: TypeScale.caption;
             }

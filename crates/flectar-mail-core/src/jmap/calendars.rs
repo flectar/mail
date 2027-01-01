@@ -14,8 +14,8 @@
 
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
-    self, Changes, Kind, PAGE, SetAnswer, done, failure, list, objects, page_size, read_changes,
-    set_answer, set_limits, state_after, strings, text, took,
+    self, Changes, Kind, PAGE, Page, SetAnswer, done, failure, gets_of_changes, list, objects,
+    page_size, read_changes, set_answer, set_limits, state_after, strings, text, took,
 };
 use crate::caldav::discovery::{Scheduling, belongs_to};
 use crate::caldav::push::{build_put_body, keep_conflict_copy, push_failure};
@@ -2688,7 +2688,7 @@ fn uploaded(conn: &Connection, push: &PendingPush, remote_id: &str, body: &str) 
 struct Source<'a> {
     db: &'a Db,
     place: &'a Place<'a>,
-    page: usize,
+    page: Page,
     connection: JmapConnection,
 }
 
@@ -2697,7 +2697,7 @@ impl<'a> Source<'a> {
         Self {
             db,
             place,
-            page: page_size(place.c),
+            page: Page::of(place.c),
             connection,
         }
     }
@@ -3042,10 +3042,16 @@ impl<'a> Source<'a> {
             synced.changed |= self.list_events(&known).await?;
             return Ok(synced);
         };
-        // One request asks for the changes of both.
-        let mut calls = self.change_calls(&CALENDARS, &calendar_state, 0);
-        calls.extend(self.change_calls(&EVENTS, &event_state, 3));
-        let mut answers = self.place.calls(calls).await?.into_iter();
+        // One request asks for the changes of both, again with fewer of
+        // them when their objects are too large to send at once.
+        let mut answers = loop {
+            let mut calls = self.change_calls(&CALENDARS, &calendar_state, 0);
+            calls.extend(self.change_calls(&EVENTS, &event_state, 3));
+            let answers = self.place.calls(calls).await?;
+            if !self.page.smaller_after(gets_of_changes(&answers)) {
+                break answers.into_iter();
+            }
+        };
         let calendars = read_changes(&CALENDARS, &mut answers)?;
         let events = read_changes(&EVENTS, &mut answers)?;
         let (put, widened) = match calendars {
@@ -3082,7 +3088,7 @@ impl<'a> Source<'a> {
     /// A /changes call of `kind` since `since` and gets of what it created
     /// and updated, to go at position `first` of a request.
     fn change_calls(&self, kind: &Kind, since: &str, first: usize) -> Vec<(&'static str, Value)> {
-        methods::change_calls(kind, &self.place.remote, self.page, since, first)
+        methods::change_calls(kind, &self.place.remote, self.page.get(), since, first)
     }
 
     /// Every calendar of the account, as changes that leave none out.
@@ -3215,8 +3221,15 @@ impl<'a> Source<'a> {
                 ));
             }
             since = state;
-            let calls = self.change_calls(&EVENTS, &since, 0);
-            let mut answers = self.place.calls(calls).await?.into_iter();
+            let mut answers = loop {
+                let answers = self
+                    .place
+                    .calls(self.change_calls(&EVENTS, &since, 0))
+                    .await?;
+                if !self.page.smaller_after(gets_of_changes(&answers)) {
+                    break answers.into_iter();
+                }
+            };
             changes = match read_changes(&EVENTS, &mut answers)? {
                 Some(changes) => changes,
                 None => return Ok(false),
@@ -3232,7 +3245,8 @@ impl<'a> Source<'a> {
     /// next time. Events that come or go meanwhile move the pages after
     /// them, so the listing starts over when it finds some did. Positions
     /// aren't checked, as Cyrus answers 0 for every page of a query
-    /// without a filter.
+    /// without a filter. A page whose events are too large to send at once
+    /// comes again with fewer (see [`Page`]).
     async fn list_events(&self, known: &HashMap<String, Value>) -> Result<bool> {
         let remote = &self.place.remote;
         let mut changed = false;
@@ -3251,7 +3265,8 @@ impl<'a> Source<'a> {
                 calls.push((
                     QUERY,
                     json!({
-                        "accountId": remote, "position": position, "limit": self.page,
+                        "accountId": remote, "position": position,
+                        "limit": self.page.get(),
                         "calculateTotal": true,
                     }),
                 ));
@@ -3262,11 +3277,18 @@ impl<'a> Source<'a> {
                         "#ids": {"resultOf": query, "name": QUERY, "path": "/ids"},
                     }),
                 ));
-                let mut answers = self.place.calls(calls).await?.into_iter();
+                let answers = self.place.calls(calls).await?;
+                // The state read with the first page stays, as it was read
+                // before the page.
+                let too_large = self.page.smaller_after(answers.last());
+                let mut answers = answers.into_iter();
                 let mut answer = || answers.next().expect("calls answers every call");
                 if state.is_none() {
                     let response = done(answer(), EVENTS.get)?;
                     state = Some(text(&response, "state", EVENTS.get)?);
+                }
+                if too_large {
+                    continue;
                 }
                 let response = done(answer(), QUERY)?;
                 let events = objects(answer(), EVENTS.get)?;
@@ -3332,7 +3354,7 @@ impl<'a> Source<'a> {
     /// them to tell.
     async fn events_came_or_went(&self, since: &str) -> Result<bool> {
         let changes = json!({
-            "accountId": self.place.remote, "sinceState": since, "maxChanges": self.page,
+            "accountId": self.place.remote, "sinceState": since, "maxChanges": self.page.get(),
         });
         Ok(match self.place.call(EVENTS.changes, changes).await? {
             Answer::Done(changes) => {

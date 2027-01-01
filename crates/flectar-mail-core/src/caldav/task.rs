@@ -815,7 +815,12 @@ pub async fn save_password(
 }
 
 /// How a failed connection reads in account settings: stable codes for the
-/// states the interface explains, the error text otherwise.
+/// states the interface explains, the error text otherwise. A JMAP server
+/// that turns a request down (forbidden or accountReadOnly) is "refused",
+/// and one that finds the events asked for too large to send
+/// (requestTooLarge, RFC 8620 section 5.1) is "too_large". Those two keep
+/// the error text on the line after the code, for the diagnostic under
+/// the explanation.
 pub fn error_text(error: &CoreError) -> String {
     match error {
         CoreError::NeedsReauth
@@ -828,6 +833,12 @@ pub fn error_text(error: &CoreError) -> String {
         | CoreError::NoSecureConnection
         | CoreError::AlreadySubscribed
         | CoreError::NoStoredAddress => error.code().to_owned(),
+        CoreError::JmapRefused(_) => format!("refused\n{error}"),
+        CoreError::Jmap(message)
+            if crate::jmap::methods::failed_kind(message) == Some("requestTooLarge") =>
+        {
+            format!("too_large\n{error}")
+        }
         _ => error.to_string(),
     }
 }
@@ -4489,6 +4500,35 @@ mod tests {
             error_text(&CoreError::CalDav("PROPFIND: HTTP 500".into())),
             "caldav error: PROPFIND: HTTP 500"
         );
+        // JMAP errors the interface explains in plain words keep their
+        // text under the code.
+        let failed = |kind: &str, description: Option<&str>| {
+            crate::jmap::methods::failure(
+                "CalendarEvent/get",
+                crate::jmap::client::Answer::Failed {
+                    kind: kind.into(),
+                    description: description.map(str::to_owned),
+                },
+            )
+        };
+        assert_eq!(
+            error_text(&failed("forbidden", None)),
+            "refused\njmap error: CalendarEvent/get failed: forbidden"
+        );
+        assert_eq!(
+            error_text(&failed("requestTooLarge", Some("at most 4 MiB"))),
+            "too_large\njmap error: CalendarEvent/get failed: requestTooLarge: at most 4 MiB"
+        );
+        assert!(error_text(&failed("requestTooLarge", None)).starts_with("too_large\n"));
+        // Others stay as they are, as does a message that isn't a failed
+        // method call or only names the type in its description.
+        for error in [
+            failed("serverFail", None),
+            failed("invalidArguments", Some("not requestTooLarge")),
+            CoreError::Jmap("JMAP discovery at mail.example failed: requestTooLarge".into()),
+        ] {
+            assert_eq!(error_text(&error), error.to_string());
+        }
     }
 
     #[tokio::test]
