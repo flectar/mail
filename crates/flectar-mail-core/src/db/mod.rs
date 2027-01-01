@@ -3,6 +3,7 @@
 //! Async callers submit closures and await results, so repository code remains
 //! plain synchronous rusqlite.
 
+mod bulk_index;
 pub mod calendar_migrations;
 pub mod files_migrations;
 pub mod migrations;
@@ -298,13 +299,61 @@ impl Drop for BulkWrites {
     }
 }
 
+/// Joins some more of the search index if it is to be joined, as long as nobody
+/// wants anything else from the writer. Returns whether there may be more to do.
+fn join_index(
+    conn: &Connection,
+    log: &mut LogKeeper,
+    index: &mut bulk_index::IndexKeeper,
+    cuts: &mut u8,
+) -> bool {
+    if !index.joins() && *cuts == 0 {
+        return false;
+    }
+    // The log can only start again if nothing is added while it is copied.
+    if log
+        .copying
+        .as_ref()
+        .is_some_and(|copying| !copying.is_finished())
+    {
+        std::thread::sleep(INDEX_WAITS_FOR_LOG);
+        return true;
+    }
+    if index.joins() {
+        log.before_job(conn);
+        index.join(conn);
+        log.after_job(conn);
+        *cuts = if index.joins() { 0 } else { LOG_CUTS };
+        return true;
+    }
+    log.at_rest(conn);
+    *cuts = if log.left { *cuts - 1 } else { 0 };
+    if *cuts == 0 {
+        conn.flush_prepared_statement_cache();
+        let _ = conn.release_memory();
+    }
+    true
+}
+
+/// How long the joining of the search index sleeps while the log is copied. A
+/// job that comes meanwhile waits for it.
+const INDEX_WAITS_FOR_LOG: std::time::Duration = std::time::Duration::from_millis(5);
+/// How often the log is tried to be cut off after the joining. It is copied
+/// first if it is long.
+const LOG_CUTS: u8 = 3;
+
 /// What a connection thread's connection does for its store.
 enum Role {
     /// Reads only.
     Reader,
     /// Writes, and keeps the planner's statistics current and the log short as
     /// it does.
-    Writer(StatisticsKeeper, LogKeeper),
+    /// The mail store's writer also takes care of its search index.
+    Writer(
+        StatisticsKeeper,
+        LogKeeper,
+        Option<Box<bulk_index::IndexKeeper>>,
+    ),
 }
 
 /// Lets a store's log grow longer while a download writes in bulk, has it
@@ -670,14 +719,32 @@ fn spawn_conn_thread(
         .name(format!("flectar-mail-db-{name}"))
         .spawn(move || {
             let mut connection = Some(conn);
-            while let Some(command) = rx.blocking_recv() {
+            // How often the log may still be cut off after the joining.
+            let mut cuts = 0;
+            loop {
+                let command = match rx.try_recv() {
+                    Err(mpsc::error::TryRecvError::Empty) => {
+                        if let (Role::Writer(_, log, Some(index)), Some(conn)) =
+                            (&mut role, &connection)
+                            && join_index(conn, log, index, &mut cuts)
+                        {
+                            continue;
+                        }
+                        rx.blocking_recv()
+                    }
+                    command => command.ok(),
+                };
+                let Some(command) = command else { break };
                 match command {
                     Command::Release(done) => {
                         // Serialized behind earlier work: never close a connection
                         // while a transaction or result is still using it.
                         if let Some(conn) = connection.take() {
-                            if let Role::Writer(statistics, log) = &mut role {
+                            if let Role::Writer(statistics, log, index) = &mut role {
                                 statistics.closing(&conn);
+                                if let Some(index) = index {
+                                    index.closing();
+                                }
                                 log.closing();
                             }
                             close_connection(conn, &path);
@@ -690,8 +757,11 @@ fn spawn_conn_thread(
                         // cache. It never fails on an open connection, and
                         // later reads fetch pages from the file.
                         if let Some(conn) = connection.as_ref() {
-                            if let Role::Writer(statistics, log) = &mut role {
+                            if let Role::Writer(statistics, log, index) = &mut role {
                                 statistics.at_rest(conn);
+                                if let Some(index) = index {
+                                    index.at_rest(conn);
+                                }
                                 log.at_rest(conn);
                             }
                             conn.flush_prepared_statement_cache();
@@ -714,10 +784,13 @@ fn spawn_conn_thread(
                         // Serialized behind earlier work, as a release is.
                         // The next job opens the file that has the store's
                         // name by then.
-                        if let (Role::Writer(statistics, log), Some(conn)) =
+                        if let (Role::Writer(statistics, log, index), Some(conn)) =
                             (&mut role, &connection)
                         {
                             statistics.closing(conn);
+                            if let Some(index) = index {
+                                index.closing();
+                            }
                             log.closing();
                         }
                         connection.take();
@@ -730,11 +803,15 @@ fn spawn_conn_thread(
                             }
                             Ok(())
                         })();
-                        if let (Role::Writer(_, log), Some(conn)) = (&mut role, &connection) {
+                        if let (Role::Writer(_, log, index), Some(conn)) = (&mut role, &connection)
+                        {
+                            if let Some(index) = index {
+                                index.before_job(conn);
+                            }
                             log.before_job(conn);
                         }
                         job(result.map(|()| connection.as_mut().unwrap()));
-                        if let (Role::Writer(statistics, log), Some(conn)) =
+                        if let (Role::Writer(statistics, log, _), Some(conn)) =
                             (&mut role, &connection)
                         {
                             statistics.after_job(conn);
@@ -1303,6 +1380,9 @@ impl Db {
             Role::Writer(
                 StatisticsKeeper::new(Some(read_tx.clone()), look_every, damage.clone()),
                 LogKeeper::new(path, std::sync::Arc::clone(&bulk)),
+                Some(Box::new(bulk_index::IndexKeeper::new(
+                    std::sync::Arc::clone(&bulk),
+                ))),
             ),
         )?;
         Ok(Db {
@@ -1336,6 +1416,7 @@ impl Db {
             Role::Writer(
                 StatisticsKeeper::new(None, STATISTICS_LOOK_INTERVAL, damage.clone()),
                 LogKeeper::new(path, std::sync::Arc::clone(&bulk)),
+                None,
             ),
         )?;
         Ok(Db {
@@ -1374,6 +1455,7 @@ impl Db {
                     damage.clone(),
                 ),
                 LogKeeper::new(path, std::sync::Arc::clone(&bulk)),
+                None,
             ),
         )?;
         Ok(Self {
