@@ -2,7 +2,7 @@
 //!
 //! Connections ask here as they open, so a change applies to the next
 //! connection without rebuilding clients. Settings and accounts write here
-//! when they load or change; see `Core::apply_proxy_settings`.
+//! when they load or change; see `Core::use_proxy`.
 
 use super::system::{self, SystemProxies};
 use super::{Bypass, Credentials, ManualProxy, ProxyServer, Route};
@@ -51,6 +51,21 @@ impl Manual {
             },
             bypass: Bypass::parse(&proxy.bypass),
         }
+    }
+
+    /// This proxy with the password `other` has, where it is the same proxy
+    /// with the same user name.
+    fn with_password_of(mut self, other: &Self) -> Self {
+        let sign_in = |server: &ProxyServer| {
+            let user = server.credentials.as_ref().map(|known| known.user.clone());
+            (server.kind, server.host.clone(), server.port, user)
+        };
+        if sign_in(&self.server) == sign_in(&other.server) {
+            self.server
+                .credentials
+                .clone_from(&other.server.credentials);
+        }
+        self
     }
 
     fn route(&self, host: &str) -> Route {
@@ -168,6 +183,32 @@ pub(crate) fn account_in_force(account_id: i64) -> Option<AccountOverride> {
 /// follows the app.
 pub fn set_app(proxy: AppProxy) {
     update(|config| config.app = proxy);
+}
+
+/// As [`set_app`], while the password of `proxy` isn't known: it keeps the one
+/// in force for the same proxy, and has none otherwise.
+pub fn set_app_without_password(proxy: AppProxy) {
+    update(|config| {
+        config.app = match (proxy, &config.app) {
+            (AppProxy::Manual(next), AppProxy::Manual(now)) => {
+                AppProxy::Manual(next.with_password_of(now))
+            }
+            (next, _) => next,
+        };
+    });
+}
+
+/// As [`set_account`], while the password of `proxy` isn't known.
+pub fn set_account_without_password(account_id: i64, proxy: Manual) {
+    update(|config| {
+        let next = match config.accounts.get(&account_id) {
+            Some(AccountOverride::Own(now)) => proxy.with_password_of(now),
+            _ => proxy,
+        };
+        config
+            .accounts
+            .insert(account_id, AccountOverride::Own(next));
+    });
 }
 
 /// Give an account its own choice, or `None` to follow the app.
