@@ -126,17 +126,87 @@ fn message(attributes: &[AttributeValue<'_>]) -> Option<Value> {
 
 /// The fields of a header, each with its line breaks as they are.
 fn fields(header: &[u8]) -> Vec<(String, String)> {
-    let header = String::from_utf8_lossy(header);
-    let mut fields = Vec::<(String, String)>::new();
-    for line in header.split("\r\n").filter(|line| !line.is_empty()) {
-        if line.starts_with([' ', '\t']) {
+    let mut fields = Vec::<(String, Vec<u8>)>::new();
+    let mut rest = header;
+    while !rest.is_empty() {
+        let end = rest.windows(2).position(|two| two == b"\r\n");
+        let (line, next) = end.map_or((rest, &[][..]), |end| (&rest[..end], &rest[end + 2..]));
+        rest = next;
+        if line.starts_with(b" ") || line.starts_with(b"\t") {
             if let Some((_, value)) = fields.last_mut() {
-                value.push_str("\r\n");
-                value.push_str(line);
+                value.extend_from_slice(b"\r\n");
+                value.extend_from_slice(line);
             }
-        } else if let Some((name, value)) = line.split_once(':') {
-            fields.push((name.trim_end().to_owned(), value.trim_start().to_owned()));
+        } else if let Some(colon) = line.iter().position(|byte| *byte == b':') {
+            let name = String::from_utf8_lossy(&line[..colon]);
+            let value = line[colon + 1..].trim_ascii_start();
+            fields.push((name.trim_end().to_owned(), value.to_vec()));
         }
     }
+    // Letters that were sent as they are, in an encoding nothing names. All
+    // of them together show it better than one short field.
+    let other: Vec<u8> = fields
+        .iter()
+        .filter(|(_, value)| std::str::from_utf8(value).is_err())
+        .flat_map(|(_, value)| value.iter().copied().chain(*b"\r\n"))
+        .collect();
+    let encoding = crate::mime::encoding_of(&other, None, false, None)
+        .and_then(|name| encoding_rs::Encoding::for_label(name.as_bytes()));
+    let read = |value: Vec<u8>| match (String::from_utf8(value), encoding) {
+        (Ok(text), _) => text,
+        (Err(error), Some(encoding)) => encoding
+            .decode_without_bom_handling(error.as_bytes())
+            .0
+            .into_owned(),
+        (Err(error), None) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    };
     fields
+        .into_iter()
+        .map(|(name, value)| (name, read(value)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fields;
+
+    fn field(header: &[u8], name: &str) -> String {
+        let fields = fields(header);
+        let found = fields.into_iter().find(|(field, _)| field == name);
+        found.expect("the field").1
+    }
+
+    #[test]
+    fn fields_keep_their_folds_and_encoded_words() {
+        let header = b"Subject: =?utf-8?q?Caf=C3=A9?=\r\n =?utf-8?q?_open?=\r\n\
+            List-Unsubscribe: <https://example.com/a>,\r\n\t<mailto:b@example.com>\r\n\
+            X-Empty:\r\n\r\n";
+        assert_eq!(
+            field(header, "Subject"),
+            "=?utf-8?q?Caf=C3=A9?=\r\n =?utf-8?q?_open?="
+        );
+        assert_eq!(
+            field(header, "List-Unsubscribe"),
+            "<https://example.com/a>,\r\n\t<mailto:b@example.com>"
+        );
+        assert_eq!(field(header, "X-Empty"), "");
+    }
+
+    /// A subject that names no encoding, as some senders write it.
+    #[test]
+    fn letters_sent_as_they_are_stay_readable() {
+        let utf_8 = "Subject: R\u{e9}union \u{e0} No\u{eb}l\r\nTo: a@example.com\r\n";
+        assert_eq!(
+            field(utf_8.as_bytes(), "Subject"),
+            "R\u{e9}union \u{e0} No\u{eb}l"
+        );
+        let latin = b"Subject: Une r\xe9union apr\xe8s le d\xe9jeuner, \xe0 bient\xf4t\r\n\
+            From: Ren\xe9 <rene@example.com>\r\nTo: a@example.com\r\n";
+        assert_eq!(
+            field(latin, "Subject"),
+            "Une r\u{e9}union apr\u{e8}s le d\u{e9}jeuner, \u{e0} bient\u{f4}t"
+        );
+        assert_eq!(field(latin, "From"), "Ren\u{e9} <rene@example.com>");
+        assert_eq!(field(latin, "To"), "a@example.com");
+    }
 }
