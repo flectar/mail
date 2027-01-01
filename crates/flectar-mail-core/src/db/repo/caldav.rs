@@ -24,8 +24,8 @@ macro_rules! calendar_select {
         concat!(
             "SELECT c.id, c.account_id, c.connection_id, k.kind, c.url, ",
             "c.display_name, COALESCE(c.own_color, c.color) AS color, ",
-            "c.own_color IS NOT NULL AS color_here, c.read_only, c.shared_in, k.owner_name, ",
-            "k.owner_address, c.enabled, c.is_default, ",
+            "c.own_color IS NOT NULL AS color_here, c.read_only, c.keeps_events, ",
+            "c.shared_in, k.owner_name, k.owner_address, c.enabled, c.is_default, ",
             "c.last_synced_at, c.shared_in AND EXISTS (SELECT 1 FROM jmap_calendars j ",
             "WHERE j.connection_id = c.connection_id AND j.remote_id = c.url ",
             "AND json_extract(j.object, '$.myRights.mayWriteOwn') = 1 ",
@@ -84,6 +84,7 @@ fn calendar_row(row: &Row) -> rusqlite::Result<Calendar> {
         color: row.get("color")?,
         color_here: row.get("color_here")?,
         read_only: row.get::<_, i64>("read_only")? != 0,
+        keeps_events: row.get("keeps_events")?,
         shared_in: row.get::<_, i64>("shared_in")? != 0,
         owner: owner_of(row)?,
         plain_events_only: row.get("plain_events_only")?,
@@ -545,13 +546,16 @@ pub fn set_calendar_rights(
     rights: crate::caldav::discovery::Rights,
 ) -> Result<bool> {
     let read_only = rights.writable.map(|writable| !writable);
+    let keeps_events = rights.removes.map(|removes| !removes);
     let changed = conn.execute(
         "UPDATE calendars
-         SET read_only = COALESCE(?2, read_only), shared_in = COALESCE(?3, shared_in)
+         SET read_only = COALESCE(?2, read_only), shared_in = COALESCE(?3, shared_in),
+             keeps_events = COALESCE(?4, keeps_events)
          WHERE id = ?1
            AND (read_only IS NOT COALESCE(?2, read_only)
-                OR shared_in IS NOT COALESCE(?3, shared_in))",
-        params![calendar_id, read_only, rights.shared_in],
+                OR shared_in IS NOT COALESCE(?3, shared_in)
+                OR keeps_events IS NOT COALESCE(?4, keeps_events))",
+        params![calendar_id, read_only, rights.shared_in, keeps_events],
     )?;
     Ok(changed > 0)
 }

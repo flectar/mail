@@ -3757,6 +3757,7 @@ fn calendar_of(kind: CalendarConnectionKind) -> Calendar {
         shared_in: false,
         owner: None,
         plain_events_only: false,
+        keeps_events: false,
         enabled: true,
         is_default: true,
         last_synced_at: None,
@@ -4025,6 +4026,45 @@ async fn only_an_upcoming_synced_meeting_we_organize_needs_a_jmap_cancellation()
         assert_eq!(server_schedules_of(&core, id).await, schedules, "{raw}");
         assert_eq!(told, schedules, "{raw}");
         assert!(mailed(&core).await.is_empty());
+    }
+}
+
+/// A CalDAV server refuses a deletion there, so none is offered or queued.
+#[tokio::test]
+async fn a_calendar_that_keeps_its_events_lets_them_be_edited_and_not_deleted() {
+    let cancelled = meeting_in(1, "STATUS:CANCELLED\r\n")
+        .replace("owner@calendar.example", "other@calendar.example");
+    let series = plain_event().replace("SUMMARY:", "RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:");
+    for made_here in [false, true] {
+        for (raw, editable) in [(&plain_event(), true), (&series, true), (&cancelled, false)] {
+            let (_temp, core, id) = core(raw).await;
+            core.calendar_db
+                .write(move |conn| {
+                    conn.execute("UPDATE calendar_events SET is_local = ?1", [made_here])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let editable = editable || made_here;
+            let event = listed(&core, id).await;
+            assert_eq!(event.editable, editable, "{raw}");
+            assert!(event.deletable || event.removable, "{raw}");
+            core.calendar_db
+                .write(|conn| {
+                    conn.execute("UPDATE calendars SET keeps_events = 1", [])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let event = listed(&core, id).await;
+            assert_eq!(event.editable, editable, "{raw}");
+            assert!(!event.deletable && !event.removable, "{raw}");
+            assert!(core.delete_event(id, false).await.is_err(), "{raw}");
+            if let Some(date) = event.recurrence_id {
+                assert!(core.delete_occurrence(id, date).await.is_err(), "{raw}");
+            }
+            assert_eq!(unsent_changes(&core).await, 0, "{raw}");
+        }
     }
 }
 
