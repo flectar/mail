@@ -29,6 +29,7 @@ use crate::sync::rest::more_to_download;
 use crate::waiting::large_step;
 use futures::stream::{FuturesUnordered, StreamExt};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -142,7 +143,7 @@ async fn run_at(
             continue;
         }
         if queue.len() == GROUP && all_mail.is_due() {
-            match from_all_mail(&ctx, &config, &settings_rx, since).await {
+            match large_step(from_all_mail(&ctx, &config, &settings_rx, since)).await {
                 // Those that are still missing come from the API.
                 Ok(0) => all_mail.has_no_more(),
                 Ok(_) => all_mail.worked(),
@@ -251,40 +252,115 @@ async fn from_all_mail(
     settings: &watch::Receiver<AccountSettings>,
     since: Option<i64>,
 ) -> Result<usize> {
-    let account_id = config.id;
-    let mut all = AllMail::open(ctx, config).await?;
-    let mut left = HashSet::new();
-    let mut result = Ok(0);
-    while wanted(ctx, settings) {
-        let limit = all_mail::GROUP + left.len();
-        let read = ctx
-            .db
-            .read(move |conn| queue(conn, account_id, since, limit));
-        let mut next = read.await?;
-        next.retain(|message| !left.contains(&message.message_id));
-        if next.is_empty() {
-            break;
+    let bring = Bring {
+        ctx,
+        config,
+        settings,
+        since,
+        taken: Default::default(),
+        over: Default::default(),
+    };
+    let all = AllMail::open(ctx, config).await?;
+    let other = async {
+        // A second connection is worth its sign-in for more than one group.
+        if bring.missing(all_mail::GROUP + 1).await? <= all_mail::GROUP {
+            return Ok(0);
         }
-        let mut walk = Walk::default();
-        let texts = large_step(all.texts(ctx, config, next, &mut walk)).await;
-        if let Some(error) = walk.not_stored {
-            result = Err(error);
-            break;
-        }
-        if let Ok(stored) = &mut result {
-            *stored += walk.stored;
-        }
-        match texts {
-            Ok(rest) if walk.stored == 0 && rest.is_empty() => break,
-            Ok(rest) => left.extend(rest.into_iter().map(|message| message.message_id)),
+        match AllMail::open(ctx, config).await {
+            Ok(all) => bring.texts(all).await,
+            // The first one brings everything.
             Err(error) => {
-                all.hang_up().await;
-                return Err(error);
+                tracing::debug!(%error, "no second connection");
+                super::trial::count("second connections that didn't open", 1);
+                Ok(0)
             }
         }
+    };
+    let (one, other) = tokio::join!(bring.texts(all), other);
+    Ok(one? + other?)
+}
+
+/// What the connections that bring texts share.
+struct Bring<'a> {
+    ctx: &'a SyncCtx,
+    config: &'a AccountConfig,
+    settings: &'a watch::Receiver<AccountSettings>,
+    since: Option<i64>,
+    /// The messages that a connection is at, and those left to the API.
+    taken: tokio::sync::Mutex<HashSet<i64>>,
+    /// One of them failed, and the other stops after its group.
+    over: AtomicBool,
+}
+
+impl Bring<'_> {
+    async fn queue(&self, limit: usize) -> Result<Vec<GmailQueued>> {
+        let (account_id, since) = (self.config.id, self.since);
+        let read = self
+            .ctx
+            .db
+            .read(move |conn| queue(conn, account_id, since, limit));
+        read.await
     }
-    all.close().await;
-    result
+
+    /// How many texts are missing, up to `most`.
+    async fn missing(&self, most: usize) -> Result<usize> {
+        Ok(self.queue(most).await?.len())
+    }
+
+    /// The next messages that no connection is at.
+    async fn next(&self) -> Result<Vec<GmailQueued>> {
+        // Held until the queue is read, so that a text stored meanwhile
+        // counts as taken or is no longer in it.
+        let mut taken = self.taken.lock().await;
+        let mut next = self.queue(all_mail::GROUP + taken.len()).await?;
+        next.retain(|message| !taken.contains(&message.message_id));
+        next.truncate(all_mail::GROUP);
+        taken.extend(next.iter().map(|message| message.message_id));
+        Ok(next)
+    }
+
+    /// Brings texts over the connection `all` until none is left, and says
+    /// how many.
+    async fn texts(&self, mut all: AllMail) -> Result<usize> {
+        let mut stored = 0;
+        while wanted(self.ctx, self.settings) && !self.over.load(Ordering::Relaxed) {
+            match self.group(&mut all).await {
+                Ok(None) => break,
+                Ok(Some(count)) => stored += count,
+                Err(error) => {
+                    self.over.store(true, Ordering::Relaxed);
+                    all.hang_up().await;
+                    return Err(error);
+                }
+            }
+        }
+        all.close().await;
+        Ok(stored)
+    }
+
+    /// Brings one group and says how many came, or None without one.
+    async fn group(&self, all: &mut AllMail) -> Result<Option<usize>> {
+        let next = self.next().await?;
+        if next.is_empty() {
+            return Ok(None);
+        }
+        let mut done: HashSet<i64> = next.iter().map(|message| message.message_id).collect();
+        let mut walk = Walk::default();
+        let texts = large_step(all.texts(self.ctx, self.config, next, &mut walk)).await;
+        if let Some(error) = walk.not_stored {
+            return Err(error);
+        }
+        // Those left to the API stay taken, so that no one asks again.
+        for message in texts? {
+            done.remove(&message.message_id);
+        }
+        // A text that neither came nor was left would come round forever.
+        if walk.stored > 0 {
+            let mut taken = self.taken.lock().await;
+            taken.retain(|id| !done.contains(id));
+        }
+        Ok(Some(walk.stored))
+    }
 }
 
 /// One group's walk: what it stored and why it stopped.

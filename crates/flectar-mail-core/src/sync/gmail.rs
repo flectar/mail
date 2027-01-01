@@ -4447,6 +4447,7 @@ async fn hydrate_thread(
         .into_iter()
         .filter_map(|(_, gm_msgid)| gm_msgid)
         .collect();
+    let _opened = all_mail::Opened::new();
     let mut thread = api.thread(provider_thread_id, true).await?;
     let resources = thread
         .get_mut("messages")

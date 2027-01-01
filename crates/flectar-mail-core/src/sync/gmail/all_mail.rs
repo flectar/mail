@@ -18,9 +18,9 @@ use crate::models::{AccountConfig, now_ms};
 use crate::sync::engine::reserve_background_body_bytes;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 use tokio::time::Instant;
 
 /// Messages asked for at a time.
@@ -33,8 +33,37 @@ const WHOLE: u64 = 4 * 1024 * 1024;
 /// and the longest.
 const AGAIN_FIRST: Duration = Duration::from_secs(60);
 const AGAIN_MOST: Duration = Duration::from_secs(30 * 60);
-/// One connection at a time, besides the one that waits for new mail.
-static PLACE: Semaphore = Semaphore::const_new(1);
+/// Two connections at a time, besides those that wait for new mail. Gmail
+/// allows an account 15, which all its mail apps share.
+static PLACES: Semaphore = Semaphore::const_new(2);
+
+/// How many opened conversations are on their way from Gmail, and the
+/// longest that the texts for later wait for them.
+static OPENED: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::Sender::new(0));
+const OPENED_MOST: Duration = Duration::from_secs(10);
+
+/// Held while a conversation that someone opened is on its way.
+pub(super) struct Opened(());
+
+impl Opened {
+    pub(super) fn new() -> Self {
+        OPENED.send_modify(|count| *count += 1);
+        Self(())
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        OPENED.send_modify(|count| *count -= 1);
+    }
+}
+
+/// Waits until what someone opened is here.
+async fn give_way() {
+    let mut opened = OPENED.subscribe();
+    let none = opened.wait_for(|count| *count == 0);
+    let _ = tokio::time::timeout(OPENED_MOST, none).await;
+}
 
 /// When the server is asked again after it went wrong.
 #[derive(Default)]
@@ -86,7 +115,7 @@ impl Again {
     }
 }
 
-const OPEN_ALREADY: &str = "the folder of all mail is open already";
+const OPEN_ALREADY: &str = "no place for another connection";
 /// The connection ended at an answer that can't be read. The next one goes
 /// on without that message, which the API brings.
 const STEPPED_OVER: &str = "an answer about a message couldn't be read";
@@ -94,84 +123,91 @@ const STEPPED_OVER: &str = "an answer about a message couldn't be read";
 /// that it waits as after any other failure.
 const STEPS: usize = 20;
 
-/// The UIDs of the folder that was open last, so that the texts don't ask
-/// for what the headers had. One that is gone meanwhile comes from the API,
-/// as whatever the server doesn't answer.
-static LAST: Mutex<Option<Uids>> = Mutex::new(None);
+/// The UID of each message, by its id.
+type Ids = Arc<Vec<(u64, u32)>>;
 
-struct Uids {
-    account_id: i64,
+/// What is known of each account's folder, so that the texts don't ask for
+/// what the headers had. A message that is gone meanwhile comes from the
+/// API, as whatever the server doesn't answer.
+static KNOWN: Mutex<BTreeMap<i64, Folder>> = Mutex::new(BTreeMap::new());
+
+#[derive(Default)]
+struct Folder {
     /// The folder's UIDVALIDITY. Under another one the UIDs mean nothing.
     validity: u32,
-    /// The UID of each message, by its id.
-    of: Vec<(u64, u32)>,
+    ids: Ids,
     /// Those whose answers can't be read.
     unreadable: HashSet<u32>,
     /// How many connections ended at such an answer.
     steps: usize,
 }
 
-impl Uids {
-    fn last() -> MutexGuard<'static, Option<Self>> {
-        LAST.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Those kept of the account's folder, which has `validity` now.
-    fn kept(account_id: i64, validity: u32) -> Self {
-        let kept = Self::last()
-            .take_if(|kept| kept.account_id == account_id)
-            .filter(|kept| kept.validity == validity);
-        kept.unwrap_or_else(|| Self {
-            account_id,
-            validity,
-            of: Vec::new(),
-            unreadable: HashSet::new(),
-            steps: 0,
-        })
-    }
-
-    /// Notes that reading the answers about `asked` ended with `error` after
-    /// those about `answered`, and returns the error for the caller. The
-    /// server answers in the order of the UIDs, so the first one it didn't
-    /// get to is the one that can't be read. If it's another one, the API
-    /// brings a message more.
-    fn ended(&mut self, asked: &[u32], answered: &HashSet<u32>, error: CoreError) -> CoreError {
-        let left = asked.iter().copied().filter(|uid| !answered.contains(uid));
-        self.step_over(left.min(), error)
-    }
-
-    fn step_over(&mut self, uids: impl IntoIterator<Item = u32>, error: CoreError) -> CoreError {
-        // Without a UIDVALIDITY the next connection wouldn't know of it.
-        if !matches!(error, CoreError::ImapParse(_)) || self.validity == 0 {
-            return error;
-        }
-        let before = self.unreadable.len();
-        self.unreadable.extend(uids);
-        let more = self.unreadable.len() - before;
-        trial::count("messages whose answers couldn't be read", more);
-        self.steps += 1;
-        if more == 0 || self.steps > STEPS {
-            return error;
-        }
-        CoreError::Other(STEPPED_OVER.into())
-    }
-
-    /// The UID after the last one of `uids`.
-    fn next(uids: &[(u64, u32)]) -> u32 {
-        let last = uids.iter().map(|(_, uid)| *uid).max();
-        last.map_or(1, |last| last.saturating_add(1))
-    }
+fn known_folders() -> MutexGuard<'static, BTreeMap<i64, Folder>> {
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Lets go of the UIDs kept of the account, as nothing is left to bring.
+/// The ids known of the account's folder, which has `validity` now.
+fn ids_known(account_id: i64, validity: u32) -> Ids {
+    let mut folders = known_folders();
+    let folder = folders.entry(account_id).or_default();
+    // Without a UIDVALIDITY nothing says that UIDs stay.
+    if folder.validity != validity || validity == 0 {
+        *folder = Folder {
+            validity,
+            ..Folder::default()
+        };
+    }
+    folder.ids.clone()
+}
+
+/// The UID after the last one of `ids`.
+fn next_uid(ids: &[(u64, u32)]) -> u32 {
+    let last = ids.iter().map(|(_, uid)| *uid).max();
+    last.map_or(1, |last| last.saturating_add(1))
+}
+
+/// Lets go of what is known of the account's folder, as nothing is left to
+/// bring.
 pub(super) fn forget(account_id: i64) {
-    Uids::last().take_if(|kept| kept.account_id == account_id);
+    known_folders().remove(&account_id);
+}
+
+/// Notes that the answers about `uids` can't be read, which ended a
+/// connection with `error`, and returns the error for the caller.
+fn step_over(
+    (account_id, validity): (i64, u32),
+    uids: impl IntoIterator<Item = u32>,
+    error: CoreError,
+) -> CoreError {
+    if !matches!(error, CoreError::ImapParse(_)) || validity == 0 {
+        return error;
+    }
+    let mut folders = known_folders();
+    // The texts' walk lets go of it while none is missing.
+    let folder = folders.entry(account_id).or_insert_with(|| Folder {
+        validity,
+        ..Folder::default()
+    });
+    if folder.validity != validity {
+        return error;
+    }
+    let before = folder.unreadable.len();
+    folder.unreadable.extend(uids);
+    let more = folder.unreadable.len() - before;
+    trial::count("messages whose answers couldn't be read", more);
+    folder.steps += 1;
+    if more == 0 || folder.steps > STEPS {
+        return error;
+    }
+    CoreError::Other(STEPPED_OVER.into())
 }
 
 /// A connection with the folder open, to read only.
 pub(super) struct AllMail {
     session: Session,
-    uids: Uids,
+    account_id: i64,
+    validity: u32,
+    ids: Ids,
     day: Day,
     _place: SemaphorePermit<'static>,
 }
@@ -193,14 +229,14 @@ impl AllMail {
         config: &AccountConfig,
         server: super::idle::Endpoint,
     ) -> Result<Self> {
-        let place = PLACE
+        let place = PLACES
             .try_acquire()
             .map_err(|_| CoreError::Other(OPEN_ALREADY.into()))?;
         let day = Day::of(ctx, config.id);
         // The answers to the sign-in and the list of folders.
         let greeting = day.take("sign-in", 32 * 1024).await?;
         let mut session = super::idle::sign_in(ctx, config, server).await?;
-        let uids = async {
+        let opened = async {
             let folders = imap::list_folders(&mut session).await?;
             let all = folders
                 .iter()
@@ -208,36 +244,38 @@ impl AllMail {
                 .ok_or_else(|| CoreError::NotFound("the folder of all mail".into()))?;
             greeting.came(8 * 1024).await?;
             let folder = gimap::examine(&mut session, &all.name).await?;
-            // Without a UIDVALIDITY nothing says that UIDs stay.
             let validity = folder.uid_validity.unwrap_or(0);
-            if validity == 0 {
-                forget(config.id);
-            }
-            let mut uids = Uids::kept(config.id, validity);
-            let of = &mut uids.of;
-            let first = Uids::next(of);
+            let mut ids = ids_known(config.id, validity);
+            let first = next_uid(&ids);
             if folder.uid_next.is_none_or(|next| first < next) {
-                let most = (folder.exists as usize).saturating_sub(of.len()).max(1);
+                let most = (folder.exists as usize).saturating_sub(ids.len()).max(1);
                 let taken = day.take("ids", 64 * most as u64).await?;
                 let new = gimap::message_ids(&mut session, first).await?;
                 taken.came(55 * new.len() as u64).await?;
-                of.extend(new);
-                of.sort_unstable();
-                of.dedup();
+                let mut all = ids.to_vec();
+                all.extend(new);
+                all.sort_unstable();
+                all.dedup();
+                ids = Arc::new(all);
+                if let Some(folder) = known_folders().get_mut(&config.id) {
+                    folder.ids = ids.clone();
+                }
             }
-            Ok(uids)
+            Ok((validity, ids))
         }
         .await;
-        match uids {
-            Ok(uids) => {
+        match opened {
+            Ok((validity, ids)) => {
                 tracing::info!(
                     account_id = config.id,
-                    messages = uids.of.len(),
+                    messages = ids.len(),
                     "all mail open"
                 );
                 Ok(Self {
                     session,
-                    uids,
+                    account_id: config.id,
+                    validity,
+                    ids,
                     day,
                     _place: place,
                 })
@@ -251,23 +289,32 @@ impl AllMail {
 
     pub(super) async fn close(self) {
         tracing::info!("all mail closed");
-        *Uids::last() = Some(self.uids);
         imap::logout(self.session).await;
     }
 
-    /// Ends a connection that went wrong, and keeps what is known of the
-    /// folder for the next one.
+    /// Ends a connection that went wrong.
     pub(super) async fn hang_up(mut self) {
-        *Uids::last() = Some(self.uids);
         imap::hang_up(&mut self.session).await;
+    }
+
+    /// Notes that reading the answers about `asked` ended with `error` after
+    /// those about `answered`. The server answers in the order of the UIDs,
+    /// so the first one it didn't get to is the one that can't be read. If
+    /// it's another one, the API brings a message more.
+    fn ended(&self, asked: &[u32], answered: &HashSet<u32>, error: CoreError) -> CoreError {
+        let left = asked.iter().copied().filter(|uid| !answered.contains(uid));
+        step_over((self.account_id, self.validity), left.min(), error)
     }
 
     fn uid(&self, id: &str) -> Option<u32> {
         let id = u64::from_str_radix(id, 16).ok()?;
-        let uids = &self.uids.of;
-        let at = uids.binary_search_by_key(&id, |(id, _)| *id).ok()?;
-        let uid = uids[at].1;
-        (!self.uids.unreadable.contains(&uid)).then_some(uid)
+        let at = self.ids.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+        let uid = self.ids[at].1;
+        let folders = known_folders();
+        let unreadable = folders
+            .get(&self.account_id)
+            .is_some_and(|folder| folder.unreadable.contains(&uid));
+        (!unreadable).then_some(uid)
     }
 
     /// The messages `ids` as the API's metadata has them, without previews.
@@ -288,7 +335,7 @@ impl AllMail {
             .await?;
         let mut answered = HashSet::new();
         let messages = gimap::metadata(&mut self.session, &uids, names, &mut answered).await;
-        let messages = messages.map_err(|error| self.uids.ended(&uids, &answered, error))?;
+        let messages = messages.map_err(|error| self.ended(&uids, &answered, error))?;
         let sizes = messages.iter().map(|(_, one)| one.to_string().len() as u64);
         taken.came(sizes.sum()).await?;
         trial::count(
@@ -346,13 +393,14 @@ impl AllMail {
                 _ => left.push(message),
             }
         }
+        give_way().await;
         let uids: Vec<u32> = asked.keys().copied().collect();
         let mut whole = Vec::new();
         let mut groups = BTreeMap::<Vec<PartLocation>, Vec<Asked>>::new();
         let taken = self.day.take("parts", 2 * 1024 * uids.len() as u64).await?;
         let mut answered = HashSet::new();
         let resources = gimap::parts(&mut self.session, &uids, &mut answered).await;
-        let resources = resources.map_err(|error| self.uids.ended(&uids, &answered, error))?;
+        let resources = resources.map_err(|error| self.ended(&uids, &answered, error))?;
         let sizes = resources
             .iter()
             .map(|(_, one)| one.to_string().len() as u64);
@@ -390,6 +438,7 @@ impl AllMail {
         for (parts, messages) in groups {
             for batch in batches(messages, TEXTS, |one| encoded(&one.resource, &parts)) {
                 let bytes: u64 = batch.iter().map(|one| encoded(&one.resource, &parts)).sum();
+                give_way().await;
                 let _memory = reserve_background_body_bytes(bytes).await;
                 let uids: Vec<u32> = batch.iter().map(|one| one.uid).collect();
                 // Each part comes with its own header.
@@ -398,8 +447,9 @@ impl AllMail {
                 let messages =
                     imap::fetch_content_sections_batch(&mut self.session, &uids, &parts).await;
                 // Which one it was isn't known here, so the API brings all.
+                let folder = (self.account_id, self.validity);
                 let messages =
-                    messages.map_err(|error| self.uids.step_over(uids.iter().copied(), error))?;
+                    messages.map_err(|error| step_over(folder, uids.iter().copied(), error))?;
                 let sections = messages.iter().flat_map(|message| &message.sections);
                 let came: usize = sections
                     .map(|section| section.mime_header.len() + section.body.len() + 100)
@@ -427,6 +477,7 @@ impl AllMail {
         }
         for batch in batches(whole, WHOLE, |one| one.message.size.max(0) as u64) {
             let bytes: u64 = batch.iter().map(|one| one.message.size.max(0) as u64).sum();
+            give_way().await;
             let _memory = reserve_background_body_bytes(bytes).await;
             let uids: Vec<u32> = batch.iter().map(|one| one.uid).collect();
             let set = imap::normalized_uid_set(&uids)?;
@@ -605,68 +656,65 @@ mod tests {
     use super::*;
     use crate::sync::gmail::idle::tests::{Server, with_token};
 
-    /// The one place for the UIDs is shared, so these tests take turns.
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    fn uids(of: Vec<(u64, u32)>) -> Uids {
-        Uids {
-            of,
-            ..Uids::kept(7, 3)
-        }
-    }
-
-    #[tokio::test]
-    async fn uids_are_kept_for_the_same_account_and_folder() {
-        let _turn = TURN.lock().await;
-        let keep = || {
-            let uids = uids(vec![(10, 4), (11, 9), (12, 2)]);
-            *Uids::last() = Some(uids);
-        };
-        keep();
-        assert!(Uids::kept(8, 3).of.is_empty(), "another account");
-        let kept = Uids::kept(7, 3).of;
-        assert_eq!(kept.len(), 3);
+    /// What is known of the folders is shared. Each test has accounts of its
+    /// own.
+    #[test]
+    fn ids_are_kept_for_the_same_account_and_folder() {
+        assert!(ids_known(70, 3).is_empty());
+        let ids = Arc::new(vec![(10, 4), (11, 9), (12, 2)]);
+        known_folders().get_mut(&70).unwrap().ids = ids;
+        assert!(ids_known(71, 3).is_empty(), "another account");
+        // A second connection has them as well.
+        assert_eq!(ids_known(70, 3).len(), 3);
         // Only what came after them is asked for.
-        assert_eq!(Uids::next(&kept), 10);
-        assert!(
-            Uids::kept(7, 3).of.is_empty(),
-            "whoever takes them has them"
-        );
-        assert_eq!(Uids::next(&[]), 1);
-
-        keep();
-        assert!(Uids::kept(7, 4).of.is_empty(), "the folder numbers anew");
-        keep();
-        forget(8);
-        assert!(Uids::last().is_some());
-        forget(7);
-        assert!(Uids::last().is_none());
+        assert_eq!(next_uid(&ids_known(70, 3)), 10);
+        assert_eq!(next_uid(&[]), 1);
+        assert!(ids_known(70, 4).is_empty(), "the folder numbers anew");
+        assert!(ids_known(70, 3).is_empty());
+        forget(70);
+        assert!(!known_folders().contains_key(&70));
+        forget(71);
     }
 
     #[tokio::test]
     async fn only_so_many_connections_follow_unreadable_answers_at_once() {
-        let _turn = TURN.lock().await;
-        let mut uids = uids(Vec::new());
         let unread = || CoreError::ImapParse("no".into());
+        ids_known(72, 3);
         let mut again = Again::default();
         for uid in 1..=STEPS as u32 {
-            again.failed(&uids.step_over([uid], unread()));
+            again.failed(&step_over((72, 3), [uid], unread()));
             assert!(again.is_due());
         }
-        again.failed(&uids.step_over([500], unread()));
+        again.failed(&step_over((72, 3), [500], unread()));
         assert!(!again.is_due());
         // The API brings that one too.
-        assert!(uids.unreadable.contains(&500));
+        assert!(known_folders()[&72].unreadable.contains(&500));
 
         // Nothing was learned, or nothing is kept: no new connection at once.
-        let mut uids = Uids::kept(7, 3);
-        let mut again = Again::default();
-        again.failed(&uids.step_over(None, unread()));
-        assert!(!again.is_due());
-        let mut uids = Uids::kept(7, 0);
-        let mut again = Again::default();
-        again.failed(&uids.step_over([1], unread()));
-        assert!(!again.is_due());
+        for (validity, uid) in [(4, None), (0, Some(1))] {
+            ids_known(72, validity);
+            let mut again = Again::default();
+            again.failed(&step_over((72, validity), uid, unread()));
+            assert!(!again.is_due());
+        }
+        forget(72);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn texts_for_later_wait_for_what_someone_opened() {
+        let opened = Opened::new();
+        let began = Instant::now();
+        let waits = tokio::spawn(give_way());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!waits.is_finished());
+        drop(opened);
+        waits.await.unwrap();
+        // Other tests can open conversations meanwhile, but none for long.
+        assert!(began.elapsed() <= OPENED_MOST);
+        let _opened = Opened::new();
+        let began = Instant::now();
+        give_way().await;
+        assert_eq!(began.elapsed().as_secs(), OPENED_MOST.as_secs());
     }
 
     /// Message 2 of three has a BODYSTRUCTURE that can't be read.
@@ -704,10 +752,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_that_cannot_be_read_is_left_to_the_api() {
-        let _turn = TURN.lock().await;
         let server = Server::start(false).await;
         server.answer_with(answer);
-        let (_dir, ctx, config) = with_token().await;
+        let (_dir, ctx, mut config) = with_token().await;
+        config.id = 73;
+        ctx.tokens
+            .store_initial(
+                config.id,
+                "access".into(),
+                Some(3600),
+                Some("refresh".into()),
+                "client".into(),
+                None,
+            )
+            .await
+            .unwrap();
         let ids: Vec<String> = ["10", "11", "12"].map(str::to_owned).into();
         let names = ["Subject".to_owned()];
         let labels = HashMap::new();
