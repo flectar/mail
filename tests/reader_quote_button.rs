@@ -177,6 +177,10 @@ fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
             state(AccessibleStringProperty::Expanded).as_deref(),
             Some("false")
         );
+        assert_eq!(
+            state(AccessibleStringProperty::Description).as_deref(),
+            Some("Show the quoted message")
+        );
         let geometry = item.geometry();
         assert!(
             geometry.width() >= least && geometry.height() >= least,
@@ -225,8 +229,13 @@ fn the_button_has_a_name_a_state_the_keyboard_and_room_for_a_finger() {
             state(AccessibleStringProperty::Expanded).as_deref(),
             Some("true")
         );
+        assert_eq!(
+            state(AccessibleStringProperty::Description).as_deref(),
+            Some("Hide the quoted message")
+        );
+        // The command to close comes as the same action.
         item.accessible_action(&AccessibilityAction::Expand);
-        assert!(toggled.take().is_empty(), "it is open already");
+        assert_eq!(toggled.take(), [3], "phone {phone}: closed again");
 
         // One that doesn't just repeat a message is called what it is.
         for (kind, name) in [

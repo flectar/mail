@@ -71,7 +71,10 @@ export component Select inherits Rectangle {
     accessible-expandable: true;
     accessible-expanded: root.open;
     accessible-value: root.current-value;
-    accessible-action-expand => { root.open-list(root.current-index); }
+    // Asked for to close the open list as well.
+    accessible-action-expand => {
+        if list-popup.is-open { list-popup.close(); } else { root.open-list(root.current-index); }
+    }
     accessible-action-default => { root.open-list(root.current-index); }
 
     // Opens the list on the chosen value.

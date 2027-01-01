@@ -3406,10 +3406,13 @@ export component MailReadingPane inherits FocusScope {
                                                     accessible-label: EmailReader.quote.kind == 1 ? @tr("Quoted text with changes")
                                                         : EmailReader.quote.kind == 2 ? @tr("Quoted text that isn't in this conversation")
                                                         : @tr("Quoted text");
+                                                    // Not every system tells a screen reader the state, so the
+                                                    // description says it too.
                                                     accessible-expandable: true;
                                                     accessible-expanded: EmailReader.quote.open;
+                                                    accessible-description: EmailReader.quote.open ? @tr("Hide the quoted message") : @tr("Show the quoted message");
                                                     accessible-action-default => { self.toggle(); }
-                                                    accessible-action-expand => { if !EmailReader.quote.open { self.toggle(); } }
+                                                    accessible-action-expand => { self.toggle(); }
 
                                                     function toggle() { EmailReader.toggle-section(EmailReader.quote.section); }
 
@@ -3848,9 +3851,7 @@ export component MailReadingPane inherits FocusScope {
                                                             accessible-label: item.name;
                                                             accessible-expandable: true;
                                                             accessible-expanded: item.open;
-                                                            accessible-action-expand => {
-                                                                if !item.open { EmailReader.toggle-section(item.section); }
-                                                            }
+                                                            accessible-action-expand => { EmailReader.toggle-section(item.section); }
                                                             clicked => { EmailReader.toggle-section(item.section); }
                                                         }
                                                         if item.url != "" : Button {

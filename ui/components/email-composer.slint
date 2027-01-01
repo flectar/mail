@@ -19,12 +19,83 @@ import { SendAndArchive } from "../send-and-archive.slint";
 import { GoogleTranslateBadge } from "../translation.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton } from "controls.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { NumberKeys } from "number-keys.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
 import { TextPressArea } from "text-press-area.slint";
-import { Icons } from "../look.slint";
+import { FocusRing, IconButtonFace, Icons } from "../look.slint";
 
+
+// A row over the original of a reply or a forward: an icon and a name, which a
+// click, Enter and Space activate. It reaches 6 px past both at each end.
+component QuoteRow inherits FocusVisibleScope {
+    in property <string> name;
+    in property <image> icon;
+    in property <color> icon-color;
+    in property <color> name-color;
+    out property <bool> has-hover: touch.has-hover;
+    callback activated();
+    callback other-key(key: string) -> EventResult;
+
+    // A click leaves the cursor in the text.
+    focus-on-click: false;
+    focus-on-tab-navigation: true;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.activated(); }
+    other-key(key) => { reject }
+
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space {
+            root.activated();
+            return accept;
+        }
+        root.other-key(event.text)
+    }
+
+    touch := TouchArea {
+        mouse-cursor: ControlMetrics.press-cursor;
+        clicked => { root.activated(); }
+    }
+
+    // Shows the focus as the buttons with an icon do.
+    IconButtonFace {
+        width: parent.width;
+        height: parent.height;
+        border-radius: LayoutMetrics.corner-radius;
+        ghost: true;
+        fill: transparent;
+        enabled: true;
+        focus-visible: root.focus-visible;
+    }
+    if root.focus-visible && !ControlMetrics.faces-draw-focus : FocusRing {
+        around-width: parent.width;
+        around-height: parent.height;
+        radius: LayoutMetrics.corner-radius;
+    }
+
+    Image {
+        x: 6px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.icon;
+        colorize: root.icon-color;
+    }
+
+    Text {
+        x: 28px;
+        width: parent.width - 34px;
+        height: parent.height;
+        text: root.name;
+        color: root.name-color;
+        font-size: TypeScale.body;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
 
 // cosmic-text owns visible layout, selection, hit-testing, and caret geometry.
 // The transparent TextInput only preserves Slint's native IME and clipboard
@@ -709,6 +780,14 @@ export component EmailComposer inherits Rectangle {
                 0px,
             );
         }
+    }
+
+    function scroll-body(way: length) {
+        body-scroll.content-y = clamp(
+            body-scroll.content-y - way,
+            body-scroll.visible-height - body-scroll.content-height,
+            0px,
+        );
     }
 
     private property <bool> focus-waits;
@@ -1596,35 +1675,29 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: 32px;
 
-                    quote-toggle := TouchArea {
-                        width: parent.width - 80px;
-                        mouse-cursor: ControlMetrics.press-cursor;
-                        clicked => { root.quote-expanded = !root.quote-expanded; }
-                    }
-
-                    Image {
-                        x: 0px;
-                        y: (parent.height - 16px) / 2;
-                        width: 16px;
-                        height: 16px;
-                        source: root.quote-expanded
-                            ? Icons.chevron-down
-                            : Icons.chevron-right;
-                        colorize: root.secondary-color;
-                    }
-
-                    Text {
-                        x: 22px;
-                        width: parent.width - 102px;
-                        height: parent.height;
-                        text: root.quote == "forward" ? @tr("Forwarded message") : @tr("Quoted text");
-                        color: quote-toggle.has-hover ? root.body-color : root.secondary-color;
-                        font-size: TypeScale.body;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: button;
-                        accessible-label: root.quote-expanded ? @tr("Hide the quoted message") : @tr("Show the quoted message");
-                        accessible-action-default => { root.quote-expanded = !root.quote-expanded; }
+                    QuoteRow {
+                        x: -6px;
+                        width: parent.width - 74px;
+                        name: root.quote == "forward" ? @tr("Forwarded message") : @tr("Quoted text");
+                        icon: root.quote-expanded ? Icons.chevron-down : Icons.chevron-right;
+                        icon-color: root.secondary-color;
+                        name-color: self.has-hover ? root.body-color : root.secondary-color;
+                        // Not every system tells a screen reader the state, so the
+                        // description says it too.
+                        accessible-expandable: true;
+                        accessible-expanded: root.quote-expanded;
+                        accessible-description: root.quote-expanded ? @tr("Hide the quoted message") : @tr("Show the quoted message");
+                        accessible-action-expand => { self.activated(); }
+                        activated => { root.quote-expanded = !root.quote-expanded; }
+                        // The quoted text takes no focus, so these keys
+                        // scroll through it from here.
+                        other-key(key) => {
+                            if key == Key.DownArrow { root.scroll-body(40px); return accept; }
+                            if key == Key.UpArrow { root.scroll-body(-40px); return accept; }
+                            if key == Key.PageDown { root.scroll-body(body-scroll.visible-height * 0.85); return accept; }
+                            if key == Key.PageUp { root.scroll-body(-body-scroll.visible-height * 0.85); return accept; }
+                            reject
+                        }
                     }
 
                     // Its text can only be edited once it is here.
@@ -1665,33 +1738,19 @@ export component EmailComposer inherits Rectangle {
                     width: root.editor-width;
                     height: 32px;
 
-                    restore-touch := TouchArea {
-                        width: parent.width;
-                        mouse-cursor: ControlMetrics.press-cursor;
-                        clicked => { root.restore-quote(); }
-                    }
-
-                    Image {
-                        x: 0px;
-                        y: (parent.height - 16px) / 2;
-                        width: 16px;
-                        height: 16px;
-                        source: Icons.undo;
-                        colorize: restore-touch.has-hover ? root.body-color : root.secondary-color;
-                    }
-
-                    Text {
-                        x: 22px;
-                        width: parent.width - 22px;
-                        height: parent.height;
-                        text: root.quote-left-out == "forward" ? @tr("Add the forwarded message back") : @tr("Add the quoted text back");
-                        color: restore-touch.has-hover ? root.body-color : root.secondary-color;
-                        font-size: TypeScale.body;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: button;
-                        accessible-label: self.text;
-                        accessible-action-default => { root.restore-quote(); }
+                    QuoteRow {
+                        x: -6px;
+                        width: parent.width + 12px;
+                        name: root.quote-left-out == "forward" ? @tr("Add the forwarded message back") : @tr("Add the quoted text back");
+                        icon: Icons.undo;
+                        icon-color: self.name-color;
+                        name-color: self.has-hover ? root.body-color : root.secondary-color;
+                        // The row goes away with its focus.
+                        activated => {
+                            let focused = self.has-focus;
+                            root.restore-quote();
+                            if focused { root.leave-tool(); }
+                        }
                     }
                 }
 
