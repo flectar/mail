@@ -856,6 +856,9 @@ fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
     window.set_interface_text_size(app.get_interface_text_size());
     let hidden = app.global::<ScreenSharing>().get_hidden();
     window.global::<ScreenSharing>().set_hidden(hidden);
+    window
+        .global::<crate::ToolbarNames>()
+        .set_shown(app.global::<crate::ToolbarNames>().get_shown());
     window.set_print_supported(app.get_print_supported());
     window.set_browser_supported(app.get_browser_supported());
     let preference = app.global::<MessageColors>().get_preference();

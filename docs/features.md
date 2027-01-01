@@ -1178,6 +1178,13 @@ you send, save or print stays the same.
 rows follow it together, while avatars, switches and dots stay round. It follows
 you to your other devices, like the theme.
 
+**Toolbar buttons**, there too, shows names beside the icons over a message.
+**Names on the main buttons** are those of Reply, Archive and Delete, and
+**Names on all buttons** adds Reply all, Forward, Spam and Labels. Where there's
+no room for all of them the main ones show, and below that the icons alone, as
+in narrow windows and on phones. **Icons only** is how it starts, and each
+device keeps its own choice.
+
 On Omarchy, **Look** in Settings → General → Appearance offers **Omarchy**
 beside Flectar Mail's own look. It shows the colors of the theme Omarchy shows,
 light or dark as that theme is, with square corners and sidebar icons of one

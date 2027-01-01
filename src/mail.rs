@@ -3776,6 +3776,14 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_toolbar_names(
+        &self,
+        names: flectar_mail_core::models::ToolbarNames,
+    ) -> Result<(), String> {
+        self.update_settings(move |settings| settings.toolbar_names = names)
+            .await
+    }
+
     pub async fn set_corners(&self, corners: &str) -> Result<(), String> {
         let corners =
             flectar_mail_core::models::Corners::parse(corners).ok_or("Unknown corners")?;

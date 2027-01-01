@@ -423,6 +423,13 @@ fn restore_preferences(
     {
         settings.compose_zoom = percent.clamp(MIN_COMPOSE_ZOOM, MAX_COMPOSE_ZOOM);
     }
+    if let Some(names) = preferences
+        .get("toolbarNames")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::ToolbarNames::parse)
+    {
+        settings.toolbar_names = names;
+    }
     if let Some(preference) = preferences
         .get("reduceMotion")
         .and_then(|value| value.as_str())
@@ -1440,6 +1447,7 @@ pub(super) fn register_data_management_callbacks(
                     "reduceMotion": settings.reduce_motion,
                     "interfaceTextSize": settings.interface_text_size,
                     "composeZoom": settings.compose_zoom,
+                    "toolbarNames": settings.toolbar_names,
                     "readReceipts": settings.read_receipts,
                     "emptyTrashAfterDays": settings.empty_trash_after_days,
                     "emptyJunkAfterDays": settings.empty_junk_after_days,
@@ -2057,6 +2065,23 @@ mod tests {
             .collect::<serde_json::Map<_, _>>();
         restore_preferences(&mut settings, &everything_on.into());
         assert_eq!(switches(&settings), switches(&Settings::default()));
+    }
+
+    #[test]
+    fn a_backup_brings_back_the_toolbars_names() {
+        use flectar_mail_core::models::{Settings, ToolbarNames};
+        use serde_json::json;
+
+        let mut settings = Settings::default();
+        let saved = json!({"toolbarNames": ToolbarNames::All});
+        restore_preferences(&mut settings, &saved);
+        assert_eq!(settings.toolbar_names, ToolbarNames::All);
+        // Neither an older backup nor a choice this version doesn't know
+        // changes it.
+        for other in [json!({}), json!({"toolbarNames": "future"})] {
+            restore_preferences(&mut settings, &other);
+            assert_eq!(settings.toolbar_names, ToolbarNames::All);
+        }
     }
 
     #[test]

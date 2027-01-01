@@ -7,7 +7,7 @@ use flectar_mail::{
     CalendarEditorForm, CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions,
     ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry, MailListNavigation,
     MailNavigationTarget, MotionSettings, ScreenSharing, SearchChoice, SidebarViewsUi,
-    SwipeSettings, SystemNotifications, TabRow, TabsUi,
+    SwipeSettings, SystemNotifications, TabRow, TabsUi, ToolbarNames,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -887,6 +887,62 @@ fn a_search_finds_the_switch_for_the_categories_section() {
         assert_eq!(asked.borrow().get(index), Some(&shows));
         assert_eq!(app.global::<SidebarViewsUi>().get_show_categories(), shows);
     }
+    app.hide().unwrap();
+}
+
+/// Settings offers the names beside the toolbar's icons, shows the choice, and
+/// finds it in a search. A phone's toolbar has no room for them, so there it is
+/// neither shown nor found.
+#[test]
+fn settings_choose_the_toolbars_names() {
+    let (app, window) = window(1320, 1600);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let weak = app.as_weak();
+    let saves = Rc::new(Cell::new(true));
+    let saved = saves.clone();
+    app.global::<ToolbarNames>().on_choose(move |names| {
+        if saved.get() {
+            let app = weak.unwrap();
+            app.global::<ToolbarNames>().set_shown(names);
+        }
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    let choose = |from: &str, step: Key| {
+        let select = select_showing(&app, from).unwrap_or_else(|| panic!("no {from:?}"));
+        select.accessible_action(&AccessibilityAction::Default);
+        draw();
+        key(&app, step);
+        key(&app, Key::Return);
+        draw();
+    };
+    for (from, to, names) in [
+        ("Icons only", "Names on the main buttons", "main"),
+        ("Names on the main buttons", "Names on all buttons", "all"),
+    ] {
+        choose(from, Key::DownArrow);
+        assert_eq!(app.global::<ToolbarNames>().get_shown(), names);
+        assert!(select_showing(&app, to).is_some(), "{to}");
+    }
+    // A choice that isn't saved doesn't stay in the list.
+    saves.set(false);
+    choose("Names on all buttons", Key::UpArrow);
+    assert!(select_showing(&app, "Names on all buttons").is_some());
+
+    search_settings(&app, "toolbar buttons");
+    draw();
+    assert!(shown(&app, "Toolbar buttons"));
+    assert!(!shown(&app, "Message appearance"));
+    app.window().set_size(slint::PhysicalSize::new(390, 844));
+    let draw = show(&window, &app);
+    draw();
+    assert!(!shown(&app, "Toolbar buttons"));
     app.hide().unwrap();
 }
 

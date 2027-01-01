@@ -594,6 +594,12 @@ export global ReaderMetrics {
 // The toolbar over a pane: the reader's, the calendar's, and those over the
 // lists of Mail, Contacts and Files.
 export global ToolbarMetrics {
+    // A button with its name beside the icon: the room at both ends, between
+    // the two, and the type of the name.
+    out property <length> name-inset: 8px;
+    out property <length> name-gap: 5px;
+    out property <relative-font-size> name-size: TypeScale.secondary;
+    out property <int> name-weight: 400;
     // The line under it.
     out property <length> line-width: 1px;
     // The buttons stand 6 px apart in every layout. A look that draws the

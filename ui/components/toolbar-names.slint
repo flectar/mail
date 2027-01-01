@@ -1,0 +1,19 @@
+import { LayoutMetrics, ToolbarMetrics } from "../design-system.slint";
+
+// The Toolbar buttons setting (src/toolbar_names.rs): "icons", "main" for the
+// names of Reply, Archive and Delete, or "all".
+export global ToolbarNames {
+    in-out property <string> shown: "icons";
+    callback choose(string);
+}
+
+// How much wider this name beside its icon makes a toolbar's button. The
+// name itself measures it, so it follows the language and the text size.
+export component ToolbarNameProbe inherits Text {
+    out property <length> room: self.preferred-width + 2 * ToolbarMetrics.name-inset + LayoutMetrics.desktop-toolbar-icon-size
+        + ToolbarMetrics.name-gap - LayoutMetrics.desktop-icon-button-size;
+    visible: false;
+    font-size: ToolbarMetrics.name-size;
+    font-weight: ToolbarMetrics.name-weight;
+    accessible-role: none;
+}

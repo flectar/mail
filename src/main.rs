@@ -253,6 +253,7 @@ mod text_search;
 mod text_size;
 mod theme;
 mod tile_rows;
+mod toolbar_names;
 #[cfg(mobile)]
 mod touch_feedback;
 mod translation;

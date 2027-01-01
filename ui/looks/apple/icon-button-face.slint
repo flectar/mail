@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings } from "../../design-system.slint";
+import { AppTheme, MotionSettings, ToolbarMetrics } from "../../design-system.slint";
 import { Apple } from "apple.slint";
 import { FocusRing } from "focus-ring.slint";
 import { Glass } from "glass.slint";
@@ -18,6 +18,8 @@ export component IconButtonFace inherits Rectangle {
     // The button's name, where a view gives it one. This look shows the glyph
     // alone.
     in property <string> label;
+    // The name a toolbar shows beside the icon.
+    in property <string> beside;
     // The fill the button asks for in the state it's in. Each use can give
     // its own fills.
     in property <color> fill;
@@ -45,7 +47,7 @@ export component IconButtonFace inherits Rectangle {
     in property <bool> joined-after;
     in property <length> group-spacing;
     // The glyph alone is as wide as the button is tall.
-    out property <length> natural-width: root.height;
+    out property <length> natural-width: root.beside != "" ? 2 * ToolbarMetrics.name-inset + root.icon-size + ToolbarMetrics.name-gap + beside-text.preferred-width : root.height;
 
     // How far the capsule stands out around its buttons, which makes it 36 px
     // tall, and how far its shadow reaches around it.
@@ -145,7 +147,7 @@ export component IconButtonFace inherits Rectangle {
     }
 
     Image {
-        x: (parent.width - root.icon-size) / 2;
+        x: root.beside != "" ? ToolbarMetrics.name-inset : (parent.width - root.icon-size) / 2;
         y: (parent.height - root.icon-size) / 2;
         width: root.icon-size;
         height: root.icon-size;
@@ -160,5 +162,18 @@ export component IconButtonFace inherits Rectangle {
         radius: root.radius;
         around-width: root.width;
         around-height: root.height;
+    }
+
+    beside-text := Text {
+        x: ToolbarMetrics.name-inset + root.icon-size + ToolbarMetrics.name-gap;
+        y: 0px;
+        height: parent.height;
+        visible: root.beside != "";
+        text: root.beside;
+        color: root.grouped && !root.enabled ? Apple.on-glass.with-alpha(0.3 * Apple.on-glass.alpha / 255) : Apple.on-glass;
+        font-size: ToolbarMetrics.name-size;
+        font-weight: ToolbarMetrics.name-weight;
+        vertical-alignment: center;
+        accessible-role: none;
     }
 }
