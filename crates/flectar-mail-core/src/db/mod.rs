@@ -9,7 +9,11 @@ pub mod migrations;
 pub mod repair;
 pub mod repo;
 pub mod snapshot;
+mod space;
 pub mod start_over;
+pub(crate) mod temporary;
+
+pub use space::SpaceLeft;
 
 use crate::{
     error::{CoreError, Result},
@@ -544,15 +548,21 @@ fn spawn_conn_thread(
 /// sessions make it longer, and closing the store's last connection removes it.
 const LONGEST_LOG_LEFT: u64 = 16 << 20;
 
+fn log_length(path: &Path) -> u64 {
+    std::fs::metadata(repair::beside(path, "-wal")).map_or(0, |log| log.len())
+}
+
 /// Close `conn`, a connection to the store at `path`, and leave the store's
 /// log. By default the last connection to close copies the log into the file,
 /// waiting for the disk up to three times, and with it everyone who waits for
 /// the store: a launch above all, for as long as the disk is busy with others.
 fn close_connection(conn: Connection, path: &Path) {
-    let log = std::fs::metadata(repair::beside(path, "-wal")).map_or(0, |log| log.len());
-    if log <= LONGEST_LOG_LEFT {
+    if log_length(path) <= LONGEST_LOG_LEFT {
         // A connection that refuses this closes the default way.
         let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    } else {
+        // This can be a whole store made anew, and this connection the last.
+        let _ = space::flush_fully(&conn, true);
     }
 }
 
@@ -680,7 +690,13 @@ fn open_connection(path: &Path, kind: StoreKind) -> Result<Connection> {
     // Opening a store whose swap stopped half way would make an empty one in
     // the place of the file that is its own.
     repair::finish_swap(path)?;
-    configured(Connection::open(path)?, kind)
+    let conn = configured(Connection::open(path)?, kind)?;
+    // More than the everyday work leaves can be a whole store made anew, by an
+    // app that ended before it took the log in.
+    if log_length(path) > LONGEST_LOG_LEFT {
+        space::flush_fully(&conn, true)?;
+    }
+    Ok(conn)
 }
 
 /// [`open_connection`] to a file that is there: the new file a rebuild or a
@@ -733,6 +749,9 @@ pub(crate) fn add_search_text(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// How long a statement waits for a lock another connection has.
+const WAITS_FOR_LOCKS: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Set a connection to a store of `kind` up as every one of the app's is.
 fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     // Timing every statement costs two clock reads each, so only where
@@ -740,13 +759,19 @@ fn configured(mut conn: Connection, kind: StoreKind) -> Result<Connection> {
     if crate::events::diagnostics_enabled() || tracing::enabled!(tracing::Level::WARN) {
         report_slow_statements(&mut conn, SLOW_STATEMENT, slow_statement)?;
     }
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.busy_timeout(WAITS_FOR_LOCKS)?;
     // Treat the database as data, never executable configuration. Defensive
     // mode blocks dangerous schema/file pragmas and an untrusted schema keeps
     // schema objects from invoking non-innocuous application functions.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     add_search_text(&conn)?;
+    // A new store's file can shrink again (`space`). SQLite settles that with
+    // the first page it writes, which is the one that says there is a log.
+    let pages: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+    if pages == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -850,7 +875,7 @@ fn startup_settings_value(path: &Path) -> Option<serde_json::Value> {
 /// a long read neither waits on the store's threads nor keeps them waiting.
 pub(crate) fn pinned_reader(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.busy_timeout(WAITS_FOR_LOCKS)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     // A transaction's view of the store is fixed by its first read.
