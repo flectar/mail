@@ -3058,10 +3058,6 @@ msgid "Message load failed: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "Could not expand conversation: {}"
-msgstr ""
-
-#: ui/app.slint
 msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
@@ -4903,6 +4899,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Permanently delete the selected conversations from Trash?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Permanently delete this message from Trash?"
 msgstr ""
 
 #: ui/app.slint
@@ -9186,16 +9186,6 @@ msgstr ""
 msgid "Hide column"
 msgstr ""
 
-#: ui/components/mail-table.slint
-#: ui/views/mail-list-pane.slint
-msgid "Collapse conversation ({} messages)"
-msgstr ""
-
-#: ui/components/mail-table.slint
-#: ui/views/mail-list-pane.slint
-msgid "Expand conversation ({} messages)"
-msgstr ""
-
 #: ui/components/news-card.slint
 msgid "Confirm your address"
 msgstr ""
@@ -10399,6 +10389,14 @@ msgstr ""
 
 #: ui/components/theme-editor.slint
 msgid "Revert"
+msgstr ""
+
+#: ui/components/thread-count.slint
+msgid "Collapse conversation"
+msgstr ""
+
+#: ui/components/thread-count.slint
+msgid "Expand conversation"
 msgstr ""
 
 #: ui/components/time-field.slint
@@ -18599,6 +18597,10 @@ msgid "Profile: {}"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
+msgid "Message {} of {}"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
 msgid "{} messages"
 msgstr ""
 
@@ -18618,14 +18620,6 @@ msgstr ""
 #: ui/views/mail-list-pane.slint
 msgctxt "conversation"
 msgid "Ignored"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "Collapse conversation"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "Expand conversation"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
