@@ -78,7 +78,7 @@ pub(crate) async fn sync(ctx: &SyncCtx, account_id: i64, connected: &ConnectedCl
         tracing::warn!(account_id, %error, "JMAP contacts failed");
     }
     // Contacts that don't sync here have no sync to record.
-    if !matches!(outcome, Ok(Pass::Skipped { .. })) {
+    if !matches!(outcome, Ok(Pass::Skipped { .. } | Pass::Quiet)) {
         let error = outcome.as_ref().err().map(ToString::to_string);
         if let Err(error) = ctx
             .db
@@ -92,6 +92,7 @@ pub(crate) async fn sync(ctx: &SyncCtx, account_id: i64, connected: &ConnectedCl
     }
     let changed = match &outcome {
         Ok(Pass::Synced { changed } | Pass::Skipped { changed }) => *changed,
+        Ok(Pass::Quiet) => false,
         // A sync that failed may have changed some contacts first.
         Err(_) => true,
     };
@@ -105,6 +106,8 @@ pub(crate) async fn sync(ctx: &SyncCtx, account_id: i64, connected: &ConnectedCl
 enum Pass {
     /// They synced with the server, which `changed` them or not.
     Synced { changed: bool },
+    /// Nothing was new there or here, which is recorded.
+    Quiet,
     /// They don't sync here now: the server doesn't offer them, CardDAV
     /// syncs them, or the user turned them off on this device. Leaving them
     /// to CardDAV, or finding them gone, may have `changed` them.
@@ -130,7 +133,7 @@ async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> R
     }
     let outcome = sync_with(ctx, account_id, c, &remote).await;
     let unsure = match &outcome {
-        Ok(Pass::Synced { .. }) => false,
+        Ok(Pass::Synced { .. } | Pass::Quiet) => false,
         Ok(Pass::Skipped { .. }) => offered,
         Err(error) => matches!(error, CoreError::Jmap(_) | CoreError::JmapRefused(_)),
     };
@@ -213,6 +216,20 @@ async fn sync_with(
 ) -> Result<Pass> {
     // The account's settings show that the server offers contacts also
     // while they don't sync here.
+    let source = Source {
+        ctx,
+        account_id,
+        c,
+        remote,
+        page: page_size(c),
+    };
+    let asked = source.ask_first().await?;
+    if let Some(asked) = &asked
+        && asked.nothing_new()
+        && source.rest(asked.since.clone()).await?
+    {
+        return Ok(Pass::Quiet);
+    }
     let (opened, base_url, name) = (remote.to_owned(), c.base_url.clone(), c.account_name());
     let stopped = ctx
         .db
@@ -231,14 +248,7 @@ async fn sync_with(
     if let Some(changed) = stopped {
         return Ok(Pass::Skipped { changed });
     }
-    let source = Source {
-        ctx,
-        account_id,
-        c,
-        remote,
-        page: page_size(c),
-    };
-    let mut changed = source.pull().await?;
+    let mut changed = source.pull(asked).await?;
     let mut tried = HashSet::new();
     for _ in 0..MAX_UPLOADS {
         match source.push(&mut tried).await? {
@@ -249,7 +259,7 @@ async fn sync_with(
             } => {
                 // The server may have stored the changes differently.
                 if taken {
-                    source.pull().await?;
+                    source.pull(None).await?;
                 }
                 return Ok(Pass::Synced {
                     changed: changed || taken || recorded,
@@ -257,7 +267,7 @@ async fn sync_with(
             }
             // Changes that went up before are read back with the others.
             Pushed::Outdated => {
-                source.pull().await?;
+                source.pull(None).await?;
                 changed = true;
             }
         }
@@ -469,6 +479,51 @@ enum Outcome {
     Refused(i64, String),
 }
 
+/// The states of the address books and of the cards.
+type States = (String, String);
+
+/// What the server told of changes since `since`, or `None` for what it can't
+/// tell any more.
+struct Asked {
+    since: States,
+    books: Option<Changes>,
+    cards: Option<Changes>,
+}
+
+impl Asked {
+    fn nothing_new(&self) -> bool {
+        let none = |changes: &Option<Changes>, since: &str| {
+            changes
+                .as_ref()
+                .is_some_and(|changes| changes.none_since(since))
+        };
+        none(&self.books, &self.since.0) && none(&self.cards, &self.since.1)
+    }
+}
+
+/// The states to ask for changes since, when those would be all a sync has to
+/// do: the account's contacts synced last time, and nothing waits to go up.
+fn rested(
+    conn: &Connection,
+    account_id: i64,
+    remote: &str,
+    base_url: &str,
+    name: Option<String>,
+) -> Result<Option<States>> {
+    if !repo::jmap_contacts::in_order(conn, account_id)? {
+        return Ok(None);
+    }
+    let states = repo::jmap_contacts::account(conn, account_id)?
+        .filter(|account| account.enabled && account.remote_account_id == remote)
+        .and_then(|account| account.book_state.zip(account.card_state));
+    let waits = || repo::jmap_contacts::pending_uploads(conn, account_id, &[], 1, 1);
+    if states.is_none() || !waits()?.is_empty() || carddav_syncs(conn, account_id, base_url, name)?
+    {
+        return Ok(None);
+    }
+    Ok(states)
+}
+
 /// One account's contacts on its server.
 struct Source<'a> {
     ctx: &'a SyncCtx,
@@ -483,9 +538,56 @@ impl Source<'_> {
         self.c.calls(&USING, calls).await.map_err(client::map_error)
     }
 
-    /// Brings the address books and cards up to date with the server.
-    /// Returns whether contacts changed.
-    async fn pull(&self) -> Result<bool> {
+    /// Asks for the changes before anything is stored, if nothing else is to
+    /// do. Most syncs end with that.
+    async fn ask_first(&self) -> Result<Option<Asked>> {
+        let (account_id, remote) = (self.account_id, self.remote.to_owned());
+        let (base_url, name) = (self.c.base_url.clone(), self.c.account_name());
+        let since = self
+            .ctx
+            .db
+            .read(move |conn| rested(conn, account_id, &remote, &base_url, name))
+            .await?;
+        match since {
+            Some(since) => Ok(Some(self.ask(since).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Records a sync that found nothing new, unless something changed here
+    /// since `since` was read. Returns whether it did.
+    async fn rest(&self, since: States) -> Result<bool> {
+        let (account_id, remote) = (self.account_id, self.remote.to_owned());
+        let (base_url, name) = (self.c.base_url.clone(), self.c.account_name());
+        self.ctx
+            .db
+            .write_telling(move |conn| {
+                let rests = rested(conn, account_id, &remote, &base_url, name)? == Some(since);
+                if rests {
+                    repo::jmap_contacts::finish(conn, account_id, None, now_ms())?;
+                }
+                // Only the time of the sync is new.
+                Ok((rests, false))
+            })
+            .await
+    }
+
+    /// Asks for the changes of both in one request.
+    async fn ask(&self, since: States) -> Result<Asked> {
+        let mut calls = self.change_calls(&BOOKS, &since.0, 0);
+        calls.extend(self.change_calls(&CARDS, &since.1, 3));
+        let mut answers = self.calls(calls).await?.into_iter();
+        Ok(Asked {
+            books: read_changes(&BOOKS, &mut answers)?,
+            cards: read_changes(&CARDS, &mut answers)?,
+            since,
+        })
+    }
+
+    /// Brings the address books and cards up to date with the server, with
+    /// what it was `asked` already if nothing synced since. Returns whether
+    /// contacts changed.
+    async fn pull(&self, asked: Option<Asked>) -> Result<bool> {
         let account_id = self.account_id;
         let state = self
             .ctx
@@ -493,18 +595,21 @@ impl Source<'_> {
             .read(move |conn| repo::jmap_contacts::account(conn, account_id))
             .await?
             .ok_or_else(|| CoreError::Jmap("the account's contacts are no longer kept".into()))?;
-        let (Some(book_state), Some(card_state)) = (state.book_state, state.card_state) else {
+        let Some(since) = state.book_state.zip(state.card_state) else {
             // The first sync, or one after a listing that didn't finish,
             // lists everything.
             let (changed, _) = self.store_books(self.list_books().await?, true).await?;
             return Ok(self.list_cards().await? || changed);
         };
-        // One request asks for the changes of both.
-        let mut calls = self.change_calls(&BOOKS, &book_state, 0);
-        calls.extend(self.change_calls(&CARDS, &card_state, 3));
-        let mut answers = self.calls(calls).await?.into_iter();
-        let books = read_changes(&BOOKS, &mut answers)?;
-        let cards = read_changes(&CARDS, &mut answers)?;
+        let asked = match asked {
+            Some(asked) if asked.since == since => asked,
+            _ => self.ask(since).await?,
+        };
+        let Asked {
+            since: (_, card_state),
+            books,
+            cards,
+        } = asked;
         let (mut changed, widened) = match books {
             Some(books) if !books.more => self.store_books(books, false).await?,
             // Address books are few, so any doubt lists them again.
