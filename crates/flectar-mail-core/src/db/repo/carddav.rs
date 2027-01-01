@@ -1,6 +1,7 @@
 //! CardDAV connection, address-book, and remote-object persistence.
 
 use super::contact_entries;
+use super::jmap_contacts::Carried;
 use crate::caldav::{discovery::belongs_to, lies_in};
 use crate::carddav::discovery::DiscoveredAddressBook;
 use crate::carddav::vcard::{self, Card};
@@ -131,6 +132,19 @@ pub fn enabled_configs(conn: &Connection) -> Result<Vec<CardDavConfig>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// The CardDAV servers whose address books of a user sync here, each by its
+/// address and the name it is signed in to with. One address book's own
+/// address brings none of the user's others, and names no principal.
+pub fn sign_ins(conn: &Connection) -> Result<Vec<(String, String)>> {
+    Ok(conn
+        .prepare(
+            "SELECT base_url,username FROM carddav_config
+             WHERE kind='generic' AND principal_url IS NOT NULL ORDER BY account_id",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn list_connections(conn: &Connection) -> Result<Vec<CardDavConnection>> {
     let mut stmt = conn.prepare(
         "SELECT account_id,base_url,username,enabled,last_error,kind
@@ -169,6 +183,7 @@ pub fn set_error(conn: &Connection, account_id: i64, error: Option<&str>) -> Res
 /// their contacts on this device (see migration 13).
 pub fn disconnect(conn: &Connection, account_id: i64) -> Result<()> {
     note_kept_contacts(conn, account_id)?;
+    leave_shared_to_jmap(conn, account_id)?;
     conn.execute(
         "DELETE FROM carddav_addressbooks WHERE account_id=?1",
         [account_id],
@@ -206,6 +221,50 @@ pub(super) fn note_kept_contacts(conn: &Connection, account_id: i64) -> Result<(
             "UPDATE contact_entries SET detached_from=?2
              WHERE id IN (SELECT entry_id FROM carddav_objects WHERE addressbook_id=?1)",
             params![book, mailbox],
+        )?;
+    }
+    Ok(())
+}
+
+/// Hands the address books that others share with the account over to its
+/// JMAP server, when that offers contacts and so syncs them from now on. It
+/// has them apart from the account's own, by whose they are, so their
+/// contacts are kept from the address of each (see
+/// [`super::jmap_contacts::carry`]). One on another server isn't the JMAP
+/// server's to show, and its contacts stay on this device as the account's
+/// own do. So do all that a shared mailbox had: what others share comes with
+/// the account that opens it.
+fn leave_shared_to_jmap(conn: &Connection, account_id: i64) -> Result<()> {
+    let account = super::accounts::get_config(conn, account_id)?;
+    let Some(account) = account.filter(|account| !account.is_shared_mailbox()) else {
+        return Ok(());
+    };
+    let shared = conn
+        .prepare(
+            "SELECT id,url,COALESCE(display_name,'') FROM carddav_addressbooks
+             WHERE account_id=?1 AND shared_in=1 ORDER BY id",
+        )?
+        .query_map([account_id], |row| {
+            let book = Carried {
+                url: row.get(1)?,
+                name: row.get(2)?,
+            };
+            Ok((row.get::<_, i64>(0)?, book))
+        })?
+        .filter(|row| match row {
+            Ok((_, book)) => crate::same_origin(&book.url, &account.jmap_url),
+            Err(_) => true,
+        })
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let books: Vec<Carried> = shared.iter().map(|(_, book)| book.clone()).collect();
+    if books.is_empty() || !super::jmap_contacts::carry(conn, account_id, &books)? {
+        return Ok(());
+    }
+    for (id, book) in shared {
+        conn.execute(
+            "UPDATE contact_entries SET detached_from=?2
+             WHERE id IN (SELECT entry_id FROM carddav_objects WHERE addressbook_id=?1)",
+            params![id, book.url],
         )?;
     }
     Ok(())
@@ -329,6 +388,10 @@ pub fn save_discovery(
             &book.url,
             book.display_name.as_deref(),
             book.read_only,
+        )?;
+        conn.execute(
+            "UPDATE carddav_addressbooks SET shared_in=?2 WHERE id=?1",
+            params![id, book.shared],
         )?;
         if !book.shared && !book.read_only && lies_in(&book.url, &config.home_set_url) {
             first.get_or_insert(id);
@@ -472,9 +535,9 @@ fn bump_entry_revision(conn: &Connection, entry: Option<i64>) -> Result<()> {
 }
 
 /// A contact saved on this device when this account previously disconnected,
-/// or rather one kept from the shared mailbox that the book belongs to by its
-/// address (see [`belongs_to`]), also once the mailbox is gone from this
-/// device.
+/// or rather one kept from the shared mailbox, or from whoever else, that the
+/// book belongs to by its address (see [`belongs_to`]), also once the mailbox
+/// is gone from this device, or one kept from this very book.
 pub(super) fn kept_contact(
     conn: &Connection,
     book_id: i64,
@@ -500,7 +563,7 @@ pub(super) fn kept_contact(
             continue;
         }
         let (kept_from, book): (String, String) = (row.get(2)?, row.get(3)?);
-        if belongs_to(&book, &[kept_from]) {
+        if kept_from == book || belongs_to(&book, &[kept_from]) {
             return Ok(Some(entry));
         }
     }

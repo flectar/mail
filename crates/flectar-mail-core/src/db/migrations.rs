@@ -157,6 +157,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/126_role_since.sql")),
     Migration::Plain(include_str!("migrations/127_list_columns.sql")),
     Migration::Plain(include_str!("migrations/128_refused_recipients.sql")),
+    Migration::TableRebuild(include_str!("migrations/129_others_contacts.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -2586,6 +2587,115 @@ mod tests {
             .unwrap();
         assert_eq!(recipient, "team@example.test");
         conn.prepare("SELECT * FROM directory_accounts").unwrap();
+    }
+
+    /// Step 129 makes room for the contacts that others share with an account.
+    /// The account's own stay as they are, ids and all.
+    #[test]
+    fn others_contacts_upgrade_keeps_the_accounts_own() {
+        let mut conn = staged(128);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            r#"INSERT INTO accounts (
+                id, email, provider, auth_kind, mail_protocol, username, incoming_host,
+                incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES (2, 'work@test.dev', 'generic', 'password', 'jmap', 'me', '', 0, '', 0, 1, '{}');
+             INSERT INTO contact_entries (
+                id, document, name, email, phone, company, job_title, website, birthday,
+                postal_address, notes, tags, folded
+             ) VALUES
+                (5, '', 'Ada', 'ada@test.dev', '', '', '', '', '', '', '', '', 'ada'),
+                (6, '', 'Bob', 'bob@test.dev', '', '', '', '', '', '', '', '', 'bob'),
+                (7, '', 'Cyd', 'cyd@test.dev', '', '', '', '', '', '', '', '', 'cyd');
+             INSERT INTO jmap_contact_accounts (
+                account_id, remote_account_id, book_state, card_state, available, last_error,
+                last_synced_at, enabled
+             ) VALUES (2, 'c', 'b2', 'k2', 0, 'offline', 20, 0), (1, 'b', 'b1', 'k1', 1, NULL, 10, 1);
+             INSERT INTO jmap_address_books (
+                id, account_id, remote_id, name, sort_order, is_default, is_subscribed, may_write
+             ) VALUES
+                (3, 1, 'b', 'Personal', 1, 1, 1, 1),
+                (4, 1, 'c', 'Team', 2, 0, 0, 0),
+                (8, 2, 'b', 'Work', 0, 1, 1, 1);
+             INSERT INTO jmap_cards (
+                id, account_id, remote_id, entry_id, card, last_error, dirty, deleted, revision,
+                conflict_card, conflict_document, conflict_deleted, refused
+             ) VALUES
+                (11, 1, 'k', 5, '{"addressBookIds":{"b":true,"c":true}}', NULL, 1, 0, 3,
+                 NULL, NULL, 0, 'too long'),
+                (12, 1, NULL, 6, NULL, NULL, 1, 0, 1, NULL, NULL, 0, NULL),
+                (13, 2, 'k', 7, 'broken', 'unreadable', 0, 1, 2, '{}', 'theirs', 1, NULL);
+             INSERT INTO jmap_card_books (card_id, book_id) VALUES (11, 3), (11, 4), (12, 3), (13, 8);
+             INSERT INTO carddav_addressbooks (account_id, url) VALUES (2, 'https://dav.test/b/');"#,
+        )
+        .unwrap();
+        // `of` links an address book or a card, `x`, to its account's row.
+        let own = |conn: &Connection, of: &str| {
+            [
+                "SELECT account_id, remote_account_id, book_state, card_state, available,
+                        last_error, last_synced_at, enabled
+                 FROM jmap_contact_accounts ORDER BY account_id"
+                    .to_owned(),
+                format!(
+                    "SELECT a.account_id, x.id, remote_id, name, sort_order, is_default,
+                            is_subscribed, may_write
+                     FROM jmap_address_books x JOIN jmap_contact_accounts a ON {of} ORDER BY x.id"
+                ),
+                format!(
+                    "SELECT a.account_id, x.id, remote_id, entry_id, card, x.last_error, dirty,
+                            deleted, revision, conflict_card, conflict_document,
+                            conflict_deleted, refused
+                     FROM jmap_cards x JOIN jmap_contact_accounts a ON {of} ORDER BY x.id"
+                ),
+                "SELECT card_id, book_id FROM jmap_card_books ORDER BY card_id, book_id".to_owned(),
+                "SELECT contact_id, account_id FROM directory_accounts ORDER BY contact_id"
+                    .to_owned(),
+                "SELECT * FROM contact_directory ORDER BY id".to_owned(),
+            ]
+            .map(|sql| rows(conn, &sql).unwrap())
+        };
+        let before = own(&conn, "a.account_id = x.account_id");
+        assert_eq!(before.each_ref().map(Vec::len), [2, 3, 3, 4, 3, 3]);
+        upgrade_to(&mut conn, 129).unwrap();
+        assert_eq!(own(&conn, "a.id = x.contact_account_id"), before);
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
+        let count = |conn: &Connection, sql: &str| -> i64 {
+            conn.query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        for (card, named) in [(11, 2), (12, 0), (13, 0)] {
+            let sql = format!("SELECT books_named FROM jmap_cards WHERE id = {card}");
+            assert_eq!(count(&conn, &sql), named, "{card}");
+        }
+        let shared = "SELECT sum(shared_in) FROM carddav_addressbooks";
+        assert_eq!(count(&conn, shared), 0);
+
+        // Someone else's come beside them, whose ids there may be the same,
+        // while an account has one place for its own.
+        conn.execute_batch(
+            "INSERT INTO jmap_contact_accounts (id, account_id, remote_account_id, owner_name)
+               VALUES (9, 1, 'd', 'Dee');
+             INSERT INTO jmap_address_books (contact_account_id, remote_id, name)
+               VALUES (9, 'b', 'Clients');
+             INSERT INTO jmap_cards (contact_account_id, remote_id) VALUES (9, 'k');",
+        )
+        .unwrap();
+        let another = "INSERT INTO jmap_contact_accounts (account_id, remote_account_id)
+                       VALUES (1, 'e')";
+        assert!(conn.execute(another, []).is_err());
+        // They go with the account, and what comes next has ids of its own.
+        conn.execute("DELETE FROM accounts WHERE id = 1", [])
+            .unwrap();
+        for left in ["jmap_contact_accounts", "jmap_address_books", "jmap_cards"] {
+            let sql = format!("SELECT count(*) FROM {left}");
+            assert_eq!(count(&conn, &sql), 1, "{left}");
+        }
+        conn.execute_batch(
+            "INSERT INTO jmap_cards (contact_account_id)
+             SELECT id FROM jmap_contact_accounts",
+        )
+        .unwrap();
+        assert_eq!(count(&conn, "SELECT max(id) FROM jmap_cards"), 15);
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
     }
 
     #[test]

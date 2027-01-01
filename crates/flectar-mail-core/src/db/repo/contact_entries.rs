@@ -7,7 +7,7 @@ use crate::{
     carddav::vcard::{self, Card},
     contact_name,
     error::{CoreError, Result},
-    models::{ContactRecord, ContactSync, ContactValue},
+    models::{ContactRecord, ContactSync, ContactValue, NewContactsFor},
     search::fold,
 };
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -132,12 +132,15 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
         revision: i64,
         photo_hash: Option<String>,
         source: Option<String>,
+        shared_by: Option<i64>,
+        shared_in: bool,
         read_only: bool,
         sync: ContactSync,
     }
-    // A JMAP card is read-only when no address book holding it takes
+    // A JMAP card is read-only when an address book holding it takes no
     // changes, but a contact made here that the server has no card of yet
-    // is only on this device. A change the server refused stays editable.
+    // is only on this device, and one that the server deleted goes up as new.
+    // A change the server refused stays editable.
     let mut states = conn
         .prepare(&format!(
             "SELECT e.id, e.revision, e.photo_hash, e.detached_unsynced,
@@ -147,23 +150,24 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
                                            jb.name COLLATE NOCASE)
                        FROM jmap_card_books l JOIN jmap_address_books jb ON jb.id = l.book_id
                        WHERE l.card_id = j.id)),
-                    a.email,
-                    COALESCE(b.read_only, j.remote_id IS NOT NULL AND NOT EXISTS (
-                      SELECT 1 FROM jmap_card_books l
-                      JOIN jmap_address_books jb ON jb.id = l.book_id
-                      WHERE l.card_id = j.id AND jb.may_write = 1)),
+                    COALESCE(ja.owner_name, a.email),
+                    COALESCE(b.read_only, j.remote_id IS NOT NULL AND NOT {}),
                     COALESCE(b.available, ja.available, 1),
                     COALESCE(o.dirty, j.dirty, 0),
                     o.conflict_vcard IS NOT NULL OR COALESCE(o.conflict_deleted, 0)
                       OR j.conflict_card IS NOT NULL OR COALESCE(j.conflict_deleted, 0),
-                    COALESCE(o.last_error, j.last_error), COALESCE(j.refused, o.graph_refused)
+                    COALESCE(o.last_error, j.last_error), COALESCE(j.refused, o.graph_refused),
+                    CASE WHEN ja.owner_name IS NOT NULL THEN ja.id END,
+                    {}
              FROM contact_entries e
              LEFT JOIN carddav_objects o ON o.entry_id = e.id
              LEFT JOIN carddav_addressbooks b ON b.id = o.addressbook_id
              LEFT JOIN jmap_cards j ON j.entry_id = e.id
-             LEFT JOIN jmap_contact_accounts ja ON ja.account_id = j.account_id
-             LEFT JOIN accounts a ON a.id = COALESCE(b.account_id, j.account_id)
-             WHERE e.id IN ({placeholders})"
+             LEFT JOIN jmap_contact_accounts ja ON ja.id = j.contact_account_id
+             LEFT JOIN accounts a ON a.id = COALESCE(b.account_id, ja.account_id)
+             WHERE e.id IN ({placeholders})",
+            super::jmap_contacts::takes_this_version("j"),
+            is_someone_elses("e.id")
         ))?
         .query_map(params_from_iter(&ids), |row| {
             let synced: bool = row.get(4)?;
@@ -188,19 +192,15 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
                 ContactSync::Synced
             };
             // A JMAP card's address books may not be known yet.
-            let source = match (
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?,
-            ) {
-                (Some(book), Some(account)) => Some(format!("{book} · {account}")),
-                (book, account) => book.or(account),
-            };
+            let source = source(row.get(5)?, row.get(6)?);
             Ok((
                 row.get::<_, i64>(0)?,
                 State {
                     revision: row.get(1)?,
                     photo_hash: row.get(2)?,
                     source,
+                    shared_by: row.get(13)?,
+                    shared_in: row.get(14)?,
                     read_only: synced && (row.get(7)? || !available || error.is_some()),
                     sync,
                 },
@@ -232,6 +232,8 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
             record.details.revision = state.revision;
             record.details.photo_hash = state.photo_hash;
             record.details.source = state.source;
+            record.details.shared_by = state.shared_by;
+            record.details.shared_in = state.shared_in;
             record.details.read_only = state.read_only;
             record.details.sync = state.sync;
         }
@@ -245,6 +247,15 @@ pub fn load_details(conn: &Connection, records: &mut [ContactRecord]) -> Result<
         }
     }
     Ok(())
+}
+
+/// Where a contact is: its address book, and the account that has that, or
+/// whoever shares it.
+fn source(book: Option<String>, whose: Option<String>) -> Option<String> {
+    match (book, whose) {
+        (Some(book), Some(whose)) => Some(format!("{book} · {whose}")),
+        (book, whose) => book.or(whose),
+    }
 }
 
 /// Whether an edit leaves every field stored in the vCard unchanged.
@@ -303,13 +314,33 @@ fn validate(record: &ContactRecord) -> Result<()> {
     Ok(())
 }
 
-/// The name of the address book a new contact of this account goes to. As
-/// saving does, CardDAV comes before JMAP. None keeps it on this device.
-pub fn destination(conn: &Connection, account_id: i64) -> Result<Option<String>> {
-    if let Some((_, url, name)) = super::carddav::new_contact_book(conn, account_id)? {
-        return Ok(Some(name.unwrap_or(url)));
+/// The address book that a new contact made for `new` goes to: whose it is,
+/// and its name. As saving does, the one of whoever shares theirs comes
+/// first, then CardDAV, then JMAP. None keeps it on this device.
+pub fn destination(
+    conn: &Connection,
+    new: NewContactsFor,
+) -> Result<Option<(NewContactsFor, String)>> {
+    use super::jmap_contacts;
+    if let Some(theirs) = new.shared_by
+        && let Some((_, name)) = jmap_contacts::new_contact_book(conn, theirs)?
+    {
+        let owner = jmap_contacts::get(conn, theirs)?.and_then(|theirs| theirs.owner);
+        let name = source(Some(name), owner.map(|owner| owner.name));
+        return Ok(name.map(|name| (new, name)));
     }
-    Ok(super::jmap_contacts::new_contact_book(conn, account_id)?.map(|(_, name)| name))
+    let own = NewContactsFor {
+        shared_by: None,
+        ..new
+    };
+    if let Some((_, url, name)) = super::carddav::new_contact_book(conn, own.account_id)? {
+        return Ok(Some((own, name.unwrap_or(url))));
+    }
+    let Some(account) = jmap_contacts::of_account(conn, own.account_id)? else {
+        return Ok(None);
+    };
+    let book = jmap_contacts::new_contact_book(conn, account.id)?;
+    Ok(book.map(|(_, name)| (own, name)))
 }
 
 /// Queues the contact `id`, just saved from `record`, for upload to the
@@ -323,6 +354,11 @@ pub fn attach_new(conn: &Connection, record: &ContactRecord, id: i64) -> Result<
     // One saved before has its id, and a suggestion a negative one.
     let suggested = record.id < 0;
     if record.id > 0 || (suggested && super::accounts::is_shared(conn, account_id)?) {
+        return Ok(());
+    }
+    if let Some(theirs) = record.details.shared_by
+        && super::jmap_contacts::attach_new_contact_to(conn, theirs, id)?
+    {
         return Ok(());
     }
     if !super::carddav::attach_contact_made_here(conn, account_id, id)? {
@@ -808,13 +844,97 @@ pub fn save(conn: &Connection, record: &ContactRecord) -> Result<i64> {
     Ok(id)
 }
 
-/// The saved contact an imported card is already: the one with its UID,
-/// else one with any of its email addresses.
-pub fn duplicate_of(conn: &Connection, card: &Card) -> Result<Option<i64>> {
+/// Whether the contact `entry` is in one of the address books that `jmap` and
+/// `carddav` describe, in SQL. They read the JMAP account it is in as `ja`
+/// and the CardDAV address book as `b`.
+fn is_in(entry: &str, jmap: &str, carddav: &str) -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM jmap_cards j
+                  JOIN jmap_contact_accounts ja ON ja.id = j.contact_account_id
+                  WHERE j.entry_id = {entry} AND ({jmap}))
+          OR EXISTS (SELECT 1 FROM carddav_objects o
+                     JOIN carddav_addressbooks b ON b.id = o.addressbook_id
+                     WHERE o.entry_id = {entry} AND ({carddav})))"
+    )
+}
+
+/// Whether the contact `entry` is in an address book of someone else, in SQL
+/// (see [`ContactDetails::shared_in`]).
+pub(super) fn is_someone_elses(entry: &str) -> String {
+    let mailboxes = format!(
+        "SELECT a.id FROM accounts a WHERE {}",
+        super::accounts::IS_SHARED
+    );
+    is_in(
+        entry,
+        &format!("ja.owner_name IS NOT NULL OR ja.account_id IN ({mailboxes})"),
+        &format!("b.shared_in = 1 OR b.account_id IN ({mailboxes})"),
+    )
+}
+
+/// Where an import looks for the contacts that its cards are already, which
+/// is where its new ones go (see [`among`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Among {
+    /// All but someone else's, which aren't the user's to add to and go once
+    /// they stop sharing them.
+    Own,
+    /// Those of someone who shares theirs, by [`ContactSharer::id`].
+    Sharer(i64),
+    /// Those of a shared mailbox, by its account.
+    Mailbox(i64),
+    /// Those in an address book that someone else shares over CardDAV.
+    Book(i64),
+}
+
+/// Where to look for the contacts of an import whose new ones are to be
+/// `new`'s, or to stay on this device.
+pub fn among(conn: &Connection, new: Option<NewContactsFor>) -> Result<Among> {
+    let Some(new) = new else {
+        return Ok(Among::Own);
+    };
+    if let Some(theirs) = new.shared_by {
+        return Ok(Among::Sharer(theirs));
+    }
+    if super::accounts::is_shared(conn, new.account_id)? {
+        return Ok(Among::Mailbox(new.account_id));
+    }
+    let Some((book, ..)) = super::carddav::new_contact_book(conn, new.account_id)? else {
+        return Ok(Among::Own);
+    };
+    let shared = conn.query_row(
+        "SELECT shared_in FROM carddav_addressbooks WHERE id = ?1",
+        [book],
+        |row| row.get(0),
+    )?;
+    Ok(if shared {
+        Among::Book(book)
+    } else {
+        Among::Own
+    })
+}
+
+/// The saved contact an imported card is already: the one `among` those with
+/// its UID, else one with any of its email addresses.
+pub fn duplicate_of(conn: &Connection, card: &Card, among: Among) -> Result<Option<i64>> {
+    let among = |entry: &str| match among {
+        Among::Own => format!("NOT {}", is_someone_elses(entry)),
+        Among::Sharer(theirs) => is_in(entry, &format!("ja.id = {theirs}"), "0"),
+        Among::Mailbox(account_id) => is_in(
+            entry,
+            &format!("ja.account_id = {account_id} AND ja.owner_name IS NULL"),
+            &format!("b.account_id = {account_id}"),
+        ),
+        Among::Book(book) => is_in(entry, "0", &format!("b.id = {book}")),
+    };
     if let Some(uid) = vcard::uid(card.document())
         && let Some(id) = conn
             .query_row(
-                "SELECT id FROM contact_entries WHERE uid = ?1 ORDER BY id LIMIT 1",
+                &format!(
+                    "SELECT id FROM contact_entries WHERE uid = ?1 AND {}
+                     ORDER BY id LIMIT 1",
+                    among("contact_entries.id")
+                ),
                 [&uid],
                 |row| row.get(0),
             )
@@ -825,9 +945,12 @@ pub fn duplicate_of(conn: &Connection, card: &Card) -> Result<Option<i64>> {
     for email in &card.record().details.emails {
         if let Some(id) = conn
             .query_row(
-                "SELECT contact_id FROM contact_values
-                 WHERE kind = 'EMAIL' AND value = ?1 COLLATE NOCASE
-                 ORDER BY contact_id LIMIT 1",
+                &format!(
+                    "SELECT contact_id FROM contact_values
+                     WHERE kind = 'EMAIL' AND value = ?1 COLLATE NOCASE AND {}
+                     ORDER BY contact_id LIMIT 1",
+                    among("contact_values.contact_id")
+                ),
                 [email.value.trim()],
                 |row| row.get(0),
             )
@@ -1821,7 +1944,16 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(destination(&conn, 1).unwrap().as_deref(), Some("Personal"));
+        let named = |account_id| {
+            let new = NewContactsFor {
+                account_id,
+                shared_by: None,
+            };
+            let (whose, name) = destination(&conn, new).unwrap()?;
+            assert_eq!(whose, new);
+            Some(name)
+        };
+        assert_eq!(named(1).as_deref(), Some("Personal"));
         let ada = Card::parse(card("ada", "")).unwrap();
         let ada = store(&conn, None, &ada).unwrap();
         assert!(carddav::attach_new_contact(&conn, 1, ada).unwrap());
@@ -1834,7 +1966,7 @@ mod tests {
             .unwrap();
         assert_eq!(book, personal);
         // An account with no address book keeps it on this device.
-        assert_eq!(destination(&conn, 2).unwrap(), None);
+        assert_eq!(named(2), None);
     }
 
     #[test]

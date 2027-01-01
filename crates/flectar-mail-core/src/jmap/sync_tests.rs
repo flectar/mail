@@ -7964,7 +7964,7 @@ async fn contacts_are_listed_then_follow_their_changes() {
 
 async fn contact_account(ctx: &SyncCtx) -> repo::jmap_contacts::ContactAccount {
     ctx.db
-        .read(|conn| repo::jmap_contacts::account(conn, 1))
+        .read(|conn| repo::jmap_contacts::of_account(conn, 1))
         .await
         .unwrap()
         .unwrap()

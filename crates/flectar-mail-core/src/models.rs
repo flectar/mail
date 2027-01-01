@@ -1889,6 +1889,16 @@ pub struct ContactDetails {
     /// Address book name and account, or None for a contact stored only on
     /// this device.
     pub source: Option<String>,
+    /// Whoever shares it, by [`ContactSharer::id`], when it is in someone
+    /// else's address book. For a contact not saved yet, whoever's address
+    /// book it is to go to, if not to the account's own.
+    #[serde(default)]
+    pub shared_by: Option<i64>,
+    /// It is in an address book of someone else: one they share without
+    /// their mailbox, a shared mailbox's, or one that its CardDAV server says
+    /// is another's.
+    #[serde(default)]
+    pub shared_in: bool,
     pub read_only: bool,
     pub sync: ContactSync,
     pub photo_hash: Option<String>,
@@ -1977,6 +1987,36 @@ pub struct ContactRecordCursor {
     pub id: i64,
 }
 
+/// Whose contacts to list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactsOf {
+    /// An account's own, and those only on this device.
+    Account(i64),
+    /// Those that someone shares with an account, by [`ContactSharer::id`].
+    Sharer(i64),
+}
+
+/// Whose new contacts are to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewContactsFor {
+    pub account_id: i64,
+    /// Whoever shares contacts with the account, by [`ContactSharer::id`],
+    /// if they are to be theirs. The account gets those that no address book
+    /// there takes.
+    pub shared_by: Option<i64>,
+}
+
+/// Someone who shares contacts with an account and whose own aren't here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactSharer {
+    pub id: i64,
+    /// The account they share them with.
+    pub account_id: i64,
+    pub owner: ShareOwner,
+    /// How many contacts of theirs are here.
+    pub count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContactRecordPage {
     pub records: Vec<ContactRecord>,
@@ -1986,7 +2026,10 @@ pub struct ContactRecordPage {
     pub favorite_count: usize,
     /// Mail-derived people that have not been promoted to the address book.
     pub suggestion_count: usize,
+    /// How many contacts [`ContactsOf::Account`] lists of each account.
     pub account_counts: Vec<(i64, usize)>,
+    /// By the accounts they share with, then by name.
+    pub sharers: Vec<ContactSharer>,
 }
 
 /// A CardDAV address-book collection discovered for one mail account.

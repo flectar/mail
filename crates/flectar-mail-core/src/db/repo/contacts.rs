@@ -1,6 +1,6 @@
 use crate::error::Result;
 use crate::models::{
-    Address, ContactRecord, ContactRecordCursor, ContactRecordPage, ContactSuggestion,
+    Address, ContactRecord, ContactRecordCursor, ContactRecordPage, ContactSuggestion, ContactsOf,
 };
 use crate::search::fold;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -283,7 +283,7 @@ fn folded_clauses<'a>(
 
 fn record_where_clause<'a>(
     query: &str,
-    account_id: Option<i64>,
+    of: Option<ContactsOf>,
     favorites_only: bool,
     suggestions_only: bool,
     bind: &mut Vec<Box<dyn rusqlite::types::ToSql + 'a>>,
@@ -300,12 +300,16 @@ fn record_where_clause<'a>(
     } else {
         SAVED.to_owned()
     });
-    if let Some(account_id) = account_id {
-        bind.push(Box::new(account_id));
+    if let Some(of) = of {
+        let (whose, id) = match of {
+            ContactsOf::Account(id) => ("ca.shared_by IS NULL AND ca.account_id", id),
+            ContactsOf::Sharer(id) => ("ca.shared_by", id),
+        };
+        bind.push(Box::new(id));
         clauses.push(format!(
             "EXISTS (
                 SELECT 1 FROM directory_accounts ca
-                WHERE ca.contact_id = contacts.id AND ca.account_id = ?{}
+                WHERE ca.contact_id = contacts.id AND {whose} = ?{}
             )",
             bind.len()
         ));
@@ -339,7 +343,9 @@ pub fn suggest(
     bind.push(Box::new(limit.clamp(1, 500)));
     let limit_index = bind.len();
     // Every email of a saved entry is a candidate; suggestions are history rows
-    // no entry contains. Affinity always comes from mail history.
+    // no entry contains. Affinity always comes from mail history. The names
+    // that the user gave people come before those in someone else's contacts.
+    let theirs = super::contact_entries::is_someone_elses("c.id");
     let sql = format!("WITH candidates AS (
         SELECT e.id,e.name,v.value AS email,e.folded,1 AS saved
         FROM contact_entries e JOIN contact_values v ON v.contact_id=e.id AND v.kind='EMAIL'
@@ -349,7 +355,7 @@ pub fn suggest(
         SELECT -id,name,email,COALESCE(folded,email),0 FROM contacts
         WHERE ?{include_index}=1
     ), matches AS (
-        SELECT name,email,saved,
+        SELECT name,email,saved,{theirs} AS theirs,
             COALESCE((SELECT ca.send_count*3+ca.recv_count FROM contact_accounts ca JOIN contacts h ON h.id=ca.contact_id WHERE h.email=c.email COLLATE NOCASE AND ca.account_id=?{account_index}),
                      (SELECT h.send_count*3+h.recv_count FROM contacts h WHERE h.email=c.email COLLATE NOCASE),0) AS affinity
         FROM candidates c WHERE ({where_sql}) AND instr(email,'@')>1
@@ -357,7 +363,7 @@ pub fn suggest(
         AND (?{account_index} IS NULL OR EXISTS(
             SELECT 1 FROM directory_accounts d WHERE d.contact_id=c.id AND d.account_id=?{account_index}))
     ), ranked AS (
-        SELECT *,ROW_NUMBER() OVER(PARTITION BY email COLLATE NOCASE ORDER BY saved DESC,name COLLATE NOCASE) AS rank FROM matches
+        SELECT *,ROW_NUMBER() OVER(PARTITION BY email COLLATE NOCASE ORDER BY saved DESC,theirs,name COLLATE NOCASE) AS rank FROM matches
     ) SELECT name,email,affinity FROM ranked WHERE rank=1 ORDER BY affinity DESC,email COLLATE NOCASE LIMIT ?{limit_index}");
     let mut stmt = conn.prepare(&sql)?;
     Ok(stmt
@@ -435,7 +441,7 @@ pub fn list_records(conn: &Connection, query: &str, limit: i64) -> Result<Vec<Co
 pub fn list_record_page(
     conn: &Connection,
     query: &str,
-    account_id: Option<i64>,
+    of: Option<ContactsOf>,
     favorites_only: bool,
     suggestions_only: bool,
     cursor: Option<&ContactRecordCursor>,
@@ -444,13 +450,7 @@ pub fn list_record_page(
     let limit = limit.clamp(1, 100);
 
     let mut bind: Vec<Box<dyn rusqlite::types::ToSql + '_>> = Vec::new();
-    let mut where_sql = record_where_clause(
-        query,
-        account_id,
-        favorites_only,
-        suggestions_only,
-        &mut bind,
-    );
+    let mut where_sql = record_where_clause(query, of, favorites_only, suggestions_only, &mut bind);
     if let Some(cursor) = cursor {
         bind.push(Box::new(i64::from(cursor.is_favorite)));
         let favorite_index = bind.len();
@@ -530,7 +530,7 @@ pub fn list_record_page(
          LEFT JOIN contact_directory c ON c.{SAVED}
            AND (EXISTS (
                 SELECT 1 FROM directory_accounts ca
-                WHERE ca.contact_id = c.id AND ca.account_id = a.id
+                WHERE ca.contact_id = c.id AND ca.account_id = a.id AND ca.shared_by IS NULL
            ))
          GROUP BY a.id"
     ))?;
@@ -539,6 +539,7 @@ pub fn list_record_page(
             Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?.max(0) as usize))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let sharers = super::jmap_contacts::sharers(conn)?;
     let next_cursor = has_more.then(|| {
         let last = records
             .last()
@@ -562,6 +563,7 @@ pub fn list_record_page(
         favorite_count: favorite_count.max(0) as usize,
         suggestion_count: suggestion_count.max(0) as usize,
         account_counts,
+        sharers,
     })
 }
 
@@ -637,16 +639,20 @@ pub fn saved_with_emails(
             .collect::<Vec<_>>(),
     )?;
     // This account's card comes first, then one that is only on this device,
-    // then another account's, as Contacts lists them all together.
+    // then another account's, as Contacts lists them all together, and last
+    // someone else's.
     let mut statement = conn.prepare(
         "SELECT lower(v.value),
-                COALESCE(MIN(v.contact_id) FILTER (WHERE b.account_id = ?2 OR j.account_id = ?2),
+                COALESCE(MIN(v.contact_id) FILTER (WHERE b.account_id = ?2
+                           OR (a.account_id = ?2 AND a.owner_name IS NULL)),
                          MIN(v.contact_id) FILTER (WHERE o.entry_id IS NULL AND j.entry_id IS NULL),
+                         MIN(v.contact_id) FILTER (WHERE a.owner_name IS NULL),
                          MIN(v.contact_id))
          FROM contact_values v
          LEFT JOIN carddav_objects o ON o.entry_id = v.contact_id
          LEFT JOIN carddav_addressbooks b ON b.id = o.addressbook_id
          LEFT JOIN jmap_cards j ON j.entry_id = v.contact_id
+         LEFT JOIN jmap_contact_accounts a ON a.id = j.contact_account_id
          WHERE v.kind = 'EMAIL' AND v.value COLLATE NOCASE IN (SELECT value FROM json_each(?1))
            AND (o.entry_id IS NULL OR o.deleted = 0
                 OR o.conflict_vcard IS NOT NULL OR o.conflict_deleted = 1)

@@ -1007,6 +1007,7 @@ mod tests {
             favorite_count: 0,
             suggestion_count: 0,
             account_counts: vec![(1, 61)],
+            sharers: Vec::new(),
         }
     }
 
@@ -1172,6 +1173,7 @@ mod tests {
                 favorite_count: 0,
                 suggestion_count: 0,
                 account_counts: Vec::new(),
+                sharers: Vec::new(),
             },
         );
         apply_contact_directory(app, state);

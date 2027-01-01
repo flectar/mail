@@ -12919,7 +12919,7 @@ impl Core {
                 repo::contacts::list_record_page(
                     conn,
                     &query,
-                    account_id,
+                    account_id.map(ContactsOf::Account),
                     favorites_only,
                     suggestions_only,
                     cursor.as_ref(),
@@ -12977,7 +12977,13 @@ impl Core {
     /// account in, or none when it stays on this device.
     pub async fn contact_destination(&self, account_id: i64) -> Result<Option<String>> {
         self.db
-            .read(move |conn| repo::contact_entries::destination(conn, account_id))
+            .read(move |conn| {
+                let new = NewContactsFor {
+                    account_id,
+                    shared_by: None,
+                };
+                Ok(repo::contact_entries::destination(conn, new)?.map(|(_, name)| name))
+            })
             .await
     }
 
@@ -13179,7 +13185,8 @@ impl Core {
                     // A card repeating an earlier one of the file finds it
                     // saved by the time the import reaches it.
                     let repeated = earlier.repeats(card);
-                    if repeated || repo::contact_entries::duplicate_of(conn, card)?.is_some() {
+                    let own = repo::contact_entries::Among::Own;
+                    if repeated || repo::contact_entries::duplicate_of(conn, card, own)?.is_some() {
                         preview.duplicates += 1;
                     } else {
                         preview.new += 1;
@@ -13221,7 +13228,9 @@ impl Core {
                     Ok(())
                 };
                 for card in &imported.cards {
-                    let Some(saved_id) = repo::contact_entries::duplicate_of(&tx, card)? else {
+                    let own = repo::contact_entries::Among::Own;
+                    let saved = repo::contact_entries::duplicate_of(&tx, card, own)?;
+                    let Some(saved_id) = saved else {
                         add(&tx, card)?;
                         outcome.added += 1;
                         continue;

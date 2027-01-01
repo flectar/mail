@@ -15,7 +15,7 @@ use super::others::{Opened, same_site};
 use crate::carddav::vcard::Card;
 use crate::db::repo::{
     self,
-    jmap_contacts::{Book, Upload},
+    jmap_contacts::{Book, ShownBooks, Upload},
 };
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
@@ -27,6 +27,7 @@ use jmap_client::core::session::Capabilities;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const CAPABILITY: &str = "urn:ietf:params:jmap:contacts";
 const USING: [&str; 2] = [CORE_CAPABILITY, CAPABILITY];
@@ -74,44 +75,87 @@ pub(crate) fn remote_account(connected: &ConnectedClient) -> Option<String> {
 /// its own failures. Returns whether it succeeded.
 pub(crate) async fn sync(ctx: &SyncCtx, account_id: i64, connected: &ConnectedClient) -> bool {
     let outcome = sync_contacts(ctx, account_id, connected).await;
-    if let Err(error) = &outcome {
-        tracing::warn!(account_id, %error, "JMAP contacts failed");
-    }
-    // Contacts that don't sync here have no sync to record.
-    if !matches!(outcome, Ok(Pass::Skipped { .. })) {
-        let error = outcome.as_ref().err().map(ToString::to_string);
-        if let Err(error) = ctx
-            .db
-            .write(move |conn| {
-                repo::jmap_contacts::finish(conn, account_id, error.as_deref(), now_ms())
-            })
-            .await
-        {
-            tracing::warn!(account_id, %error, "JMAP contacts sync unrecorded");
-        }
-    }
-    let changed = match &outcome {
-        Ok(Pass::Synced { changed } | Pass::Skipped { changed }) => *changed,
-        // A sync that failed may have changed some contacts first.
-        Err(_) => true,
-    };
-    if changed {
-        ctx.bus.emit(CoreEvent::ContactsUpdated { account_id });
-    }
+    record(ctx, account_id, None, &outcome).await;
     outcome.is_ok()
 }
 
-/// What a pass over an account's contacts came to.
+/// Records how a sync went, of the contacts someone shares by `theirs`, or
+/// else of the account's own, and tells of what it changed: contacts, or why
+/// they don't sync.
+async fn record(ctx: &SyncCtx, account_id: i64, theirs: Option<i64>, outcome: &Passed) {
+    if let Err(Failed { error, .. }) = outcome {
+        tracing::warn!(account_id, theirs, %error, "JMAP contacts failed");
+    }
+    let (Ok(Pass::Synced { changed } | Pass::Skipped { changed }) | Err(Failed { changed, .. })) =
+        outcome;
+    let mut changed = *changed;
+    // Contacts that don't sync here have no sync to record.
+    if !matches!(outcome, Ok(Pass::Skipped { .. })) {
+        let error = outcome
+            .as_ref()
+            .err()
+            .map(|failed| failed.error.to_string());
+        let recorded = ctx.db.write(move |conn| {
+            let id = match theirs {
+                Some(id) => id,
+                None => match repo::jmap_contacts::of_account(conn, account_id)? {
+                    Some(own) => own.id,
+                    None => return Ok(false),
+                },
+            };
+            repo::jmap_contacts::finish(conn, id, error.as_deref(), now_ms())
+        });
+        match recorded.await {
+            Ok(news) => changed |= news,
+            Err(error) => {
+                tracing::warn!(account_id, %error, "JMAP contacts sync unrecorded");
+            }
+        }
+    }
+    if changed {
+        ctx.bus.emit(CoreEvent::ContactsUpdated { account_id });
+    }
+}
+
+/// What a pass over contacts came to.
 enum Pass {
     /// They synced with the server, which `changed` them or not.
     Synced { changed: bool },
-    /// They don't sync here now: the server doesn't offer them, CardDAV
-    /// syncs them, or the user turned them off on this device. Leaving them
-    /// to CardDAV, or finding them gone, may have `changed` them.
+    /// They don't sync here now: the server doesn't offer them, whoever
+    /// shared them doesn't any more, CardDAV syncs them, or the user turned
+    /// them off on this device. Leaving them to CardDAV, or finding them
+    /// gone, may have `changed` them.
     Skipped { changed: bool },
 }
 
-async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<Pass> {
+/// Why a pass failed, which may have `changed` some contacts first.
+struct Failed {
+    error: CoreError,
+    changed: bool,
+}
+
+impl From<CoreError> for Failed {
+    fn from(error: CoreError) -> Self {
+        Self {
+            error,
+            changed: false,
+        }
+    }
+}
+
+impl Failed {
+    /// Whether the server said so of what it was asked.
+    fn is_said(&self) -> bool {
+        matches!(self.error, CoreError::Jmap(_) | CoreError::JmapRefused(_))
+    }
+}
+
+type Passed = std::result::Result<Pass, Failed>;
+
+/// Brings the account's own contacts up to date with its server, unless
+/// CardDAV syncs them, as the same cards would show twice, or the user turned
+/// them off on this device.
+async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Passed {
     let Some(remote) = remote_account(c) else {
         return not_here(ctx, account_id, c).await;
     };
@@ -132,7 +176,7 @@ async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> R
     let unsure = match &outcome {
         Ok(Pass::Synced { .. }) => false,
         Ok(Pass::Skipped { .. }) => offered,
-        Err(error) => matches!(error, CoreError::Jmap(_) | CoreError::JmapRefused(_)),
+        Err(failed) => failed.is_said(),
     };
     if unsure && matches!(shares_books(c, &remote).await, Ok(false)) {
         return not_here(ctx, account_id, c).await;
@@ -157,18 +201,27 @@ async fn shares_books(c: &ConnectedClient, remote: &str) -> Result<bool> {
 }
 
 /// Records that the server has no contacts for the account. The user's own
-/// stay on this device, for when it has them again. Those someone shared
-/// with them go, but for changes that never reached the server (see
-/// [`repo::jmap_contacts::forget`]).
-async fn not_here(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<Pass> {
-    let shared = c.shared;
+/// stay on this device, for when it has them again. Those of a mailbox that
+/// someone shares with them go, but for changes that never reached the server
+/// (see [`repo::jmap_contacts::forget`]), and so do those shared beside the
+/// user's own. What a switch from CardDAV left of them waits while the session
+/// is outdated, as [`turn_on_again`] has it wait.
+async fn not_here(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Passed {
+    let (shared, name) = (c.shared, c.account_name());
+    let outdated = c.session_changed();
     let changed = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let changed = repo::jmap_contacts::set_available(&tx, account_id, false)?;
-            if changed && shared {
-                repo::jmap_contacts::forget(&tx, account_id)?;
+            let mut changed = repo::jmap_contacts::set_available(&tx, account_id, false)?;
+            if shared {
+                if changed {
+                    repo::jmap_contacts::forget(&tx, account_id)?;
+                }
+                if !outdated {
+                    let name = name.as_deref();
+                    changed |= repo::jmap_contacts::drop_left_over(&tx, account_id, name)?;
+                }
             }
             tx.commit()?;
             Ok(changed)
@@ -205,66 +258,44 @@ fn carddav_syncs(
 
 /// Brings the account's contacts up to date with those of the server's
 /// account `remote`.
-async fn sync_with(
-    ctx: &SyncCtx,
-    account_id: i64,
-    c: &ConnectedClient,
-    remote: &str,
-) -> Result<Pass> {
+async fn sync_with(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient, remote: &str) -> Passed {
     // The account's settings show that the server offers contacts also
     // while they don't sync here.
     let (opened, base_url, name) = (remote.to_owned(), c.base_url.clone(), c.account_name());
-    let stopped = ctx
+    let shared = c.shared;
+    let (id, came, stopped) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            let before = repo::jmap_contacts::of_account(&tx, account_id)?;
             let account = repo::jmap_contacts::open(&tx, account_id, &opened)?;
+            if let Some(owner) = name.as_deref().filter(|_| shared) {
+                repo::jmap_contacts::set_remote_name(&tx, account.id, owner)?;
+            }
             let stopped = if carddav_syncs(&tx, account_id, &base_url, name)? {
-                Some(repo::jmap_contacts::forget(&tx, account_id)?)
+                Some(repo::jmap_contacts::give_way(&tx, account_id)?)
             } else {
                 (!account.enabled).then_some(false)
             };
             tx.commit()?;
-            Ok(stopped)
+            // They may have been here as someone else's until now.
+            let came = before.is_none_or(|before| before.id != account.id);
+            Ok((account.id, came, stopped))
         })
         .await?;
     if let Some(changed) = stopped {
         return Ok(Pass::Skipped { changed });
     }
-    let source = Source {
-        ctx,
-        account_id,
-        c,
-        remote,
-        page: page_size(c),
-    };
-    let mut changed = source.pull().await?;
-    let mut tried = HashSet::new();
-    for _ in 0..MAX_UPLOADS {
-        match source.push(&mut tried).await? {
-            Pushed::Nothing => return Ok(Pass::Synced { changed }),
-            Pushed::Sent {
-                taken,
-                changed: recorded,
-            } => {
-                // The server may have stored the changes differently.
-                if taken {
-                    source.pull().await?;
-                }
-                return Ok(Pass::Synced {
-                    changed: changed || taken || recorded,
-                });
-            }
-            // Changes that went up before are read back with the others.
-            Pushed::Outdated => {
-                source.pull().await?;
-                changed = true;
-            }
-        }
+    let source = Source::new(ctx, account_id, c, id, remote, c.shared);
+    match source.sync().await {
+        Ok(changed) => Ok(Pass::Synced {
+            changed: changed || came,
+        }),
+        Err(failed) => Err(Failed {
+            changed: failed.changed || came,
+            ..failed
+        }),
     }
-    Err(CoreError::Jmap(
-        "ContactCard/set kept finding the cards changed; retrying later".into(),
-    ))
 }
 
 /// The address books of the account's contacts on its server, for the
@@ -355,6 +386,10 @@ pub(crate) async fn change_address_books(
 
 fn not_offered() -> CoreError {
     CoreError::NotFound("the server no longer offers contacts".into())
+}
+
+fn no_longer_kept() -> CoreError {
+    CoreError::NotFound("contacts are no longer kept on this device".into())
 }
 
 /// Address books as the user manages them, in the order RFC 9610 section 2
@@ -469,35 +504,136 @@ enum Outcome {
     Refused(i64, String),
 }
 
-/// One account's contacts on its server.
+/// Contacts in one account on the server, `remote`: the user's own or those
+/// that someone shares with them, by their [`ContactAccount::id`].
 struct Source<'a> {
     ctx: &'a SyncCtx,
     account_id: i64,
     c: &'a ConnectedClient,
+    id: i64,
     remote: &'a str,
+    /// Whether the account is someone else's, who may share only some of its
+    /// address books, as a shared mailbox's is too.
+    shared: bool,
     page: usize,
+    /// Whether contacts here changed so far.
+    changed: AtomicBool,
 }
 
-impl Source<'_> {
+impl<'a> Source<'a> {
+    fn new(
+        ctx: &'a SyncCtx,
+        account_id: i64,
+        c: &'a ConnectedClient,
+        id: i64,
+        remote: &'a str,
+        shared: bool,
+    ) -> Self {
+        Self {
+            ctx,
+            account_id,
+            c,
+            id,
+            remote,
+            shared,
+            page: page_size(c),
+            changed: AtomicBool::new(false),
+        }
+    }
+
     async fn calls(&self, calls: Vec<(&str, Value)>) -> Result<Vec<Answer>> {
         self.c.calls(&USING, calls).await.map_err(client::map_error)
+    }
+
+    /// Makes `change` to what this device has of them, all or nothing, while
+    /// it keeps them for the account: someone else's may go as they sync.
+    async fn write<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (id, account_id) = (self.id, self.account_id);
+        self.ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let kept = repo::jmap_contacts::get(&tx, id)?;
+                if kept.is_none_or(|kept| kept.account_id != account_id) {
+                    return Err(no_longer_kept());
+                }
+                let result = change(&tx)?;
+                tx.commit()?;
+                Ok(result)
+            })
+            .await
+    }
+
+    /// As [`Self::write`], for a `change` that tells whether contacts
+    /// changed.
+    async fn change(
+        &self,
+        change: impl FnOnce(&Connection) -> Result<bool> + Send + 'static,
+    ) -> Result<bool> {
+        let changed = self.write(change).await?;
+        self.changed.fetch_or(changed, Ordering::Relaxed);
+        Ok(changed)
+    }
+
+    /// Brings them up to date with the server, and uploads the changes made
+    /// here. Returns whether contacts changed.
+    async fn sync(&self) -> std::result::Result<bool, Failed> {
+        self.exchange().await.map_err(|error| Failed {
+            error,
+            changed: self.changed.load(Ordering::Relaxed),
+        })
+    }
+
+    async fn exchange(&self) -> Result<bool> {
+        let mut changed = self.pull().await?;
+        let mut tried = HashSet::new();
+        for _ in 0..MAX_UPLOADS {
+            match self.push(&mut tried).await? {
+                Pushed::Nothing => return Ok(changed),
+                Pushed::Sent {
+                    taken,
+                    changed: recorded,
+                } => {
+                    // The server may have stored the changes differently.
+                    if taken {
+                        self.pull().await?;
+                    }
+                    return Ok(changed || taken || recorded);
+                }
+                // Changes that went up before are read back with the others.
+                Pushed::Outdated => {
+                    self.pull().await?;
+                    changed = true;
+                }
+            }
+        }
+        Err(CoreError::Jmap(
+            "ContactCard/set kept finding the cards changed; retrying later".into(),
+        ))
     }
 
     /// Brings the address books and cards up to date with the server.
     /// Returns whether contacts changed.
     async fn pull(&self) -> Result<bool> {
-        let account_id = self.account_id;
-        let state = self
+        let (id, account_id) = (self.id, self.account_id);
+        let (states, left) = self
             .ctx
             .db
-            .read(move |conn| repo::jmap_contacts::account(conn, account_id))
-            .await?
-            .ok_or_else(|| CoreError::Jmap("the account's contacts are no longer kept".into()))?;
-        let (Some(book_state), Some(card_state)) = (state.book_state, state.card_state) else {
-            // The first sync, or one after a listing that didn't finish,
-            // lists everything.
+            .read(move |conn| {
+                let theirs = repo::jmap_contacts::get(conn, id)?.ok_or_else(no_longer_kept)?;
+                let owner = theirs.remote_name.as_deref();
+                let left = repo::jmap_contacts::left_over(conn, account_id, owner)?;
+                Ok((theirs.book_state.zip(theirs.card_state), left))
+            })
+            .await?;
+        let Some((book_state, card_state)) = states.filter(|_| left.is_empty()) else {
+            // The first sync, one after a listing that didn't finish, or one
+            // that may have something left over lists everything.
             let (changed, _) = self.store_books(self.list_books().await?, true).await?;
-            return Ok(self.list_cards().await? || changed);
+            return Ok(self.list_cards(left).await? || changed);
         };
         // One request asks for the changes of both.
         let mut calls = self.change_calls(&BOOKS, &book_state, 0);
@@ -515,9 +651,9 @@ impl Source<'_> {
             // came here with them (see `store_books`).
             Some(cards) if !widened => match self.follow_cards(card_state, cards).await? {
                 Some(changed) => changed,
-                None => self.list_cards().await?,
+                None => self.list_cards(left).await?,
             },
-            _ => self.list_cards().await?,
+            _ => self.list_cards(left).await?,
         };
         Ok(changed)
     }
@@ -528,42 +664,49 @@ impl Source<'_> {
     /// (RFC 8620 section 5.3). A change it refused goes again next time;
     /// `tried` holds those this sync sent already.
     async fn push(&self, tried: &mut HashSet<i64>) -> Result<Pushed> {
-        let account_id = self.account_id;
+        let id = self.id;
         let state = self
             .ctx
             .db
-            .read(move |conn| repo::jmap_contacts::account(conn, account_id))
+            .read(move |conn| repo::jmap_contacts::get(conn, id))
             .await?
-            .and_then(|account| account.card_state);
+            .and_then(|contacts| contacts.card_state);
         let Some(state) = state else {
             return Ok(Pushed::Nothing);
         };
         let mut state = Some(state);
         let (limit, budget) = set_limits(self.c);
         let before_rfc = before_rfc_9610(self.c, self.remote);
-        let mut pushed = Pushed::Nothing;
+        let shared = self.shared;
+        let settled = self
+            .change(move |tx| repo::jmap_contacts::settle_refused(tx, id, shared))
+            .await?;
+        let mut pushed = if settled {
+            Pushed::Sent {
+                taken: false,
+                changed: true,
+            }
+        } else {
+            Pushed::Nothing
+        };
         loop {
             let skipped = tried.iter().copied().collect::<Vec<_>>();
             let (uploads, one_book) = self
-                .ctx
-                .db
-                .write(move |conn| {
-                    let tx = conn.transaction()?;
+                .write(move |tx| {
                     let mut uploads = Vec::new();
-                    for upload in repo::jmap_contacts::pending_uploads(
-                        &tx, account_id, &skipped, limit, budget,
-                    )? {
+                    for upload in
+                        repo::jmap_contacts::pending_uploads(tx, id, &skipped, limit, budget)?
+                    {
                         let book = match upload.remote_id {
                             Some(_) => None,
-                            None => repo::jmap_contacts::creation_book(&tx, account_id, upload.id)?,
+                            None => repo::jmap_contacts::creation_book(tx, id, upload.id)?,
                         };
                         uploads.push((upload, book));
                     }
                     // Its cards show how the server names their address
                     // book, and its capability tells before it has any.
                     let one_book =
-                        repo::jmap_contacts::names_one_book(&tx, account_id)?.unwrap_or(before_rfc);
-                    tx.commit()?;
+                        repo::jmap_contacts::names_one_book(tx, id)?.unwrap_or(before_rfc);
                     Ok((uploads, one_book))
                 })
                 .await?;
@@ -772,21 +915,17 @@ impl Source<'_> {
             .iter()
             .map(|(sending, error)| refusal(sending, error))
             .collect::<Vec<_>>();
-        let account_id = self.account_id;
+        let contacts = self.id;
         let refused = self
-            .ctx
-            .db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
+            .change(move |tx| {
                 let mut refused = false;
                 for outcome in outcomes {
                     if let Outcome::Refused(id, reason) = outcome
-                        && repo::jmap_contacts::is_new(&tx, account_id, id)?
+                        && repo::jmap_contacts::is_new(tx, contacts, id)?
                     {
-                        refused |= repo::jmap_contacts::refused(&tx, id, &reason)?;
+                        refused |= repo::jmap_contacts::refused(tx, id, &reason)?;
                     }
                 }
-                tx.commit()?;
                 Ok(refused)
             })
             .await?;
@@ -799,45 +938,39 @@ impl Source<'_> {
         if outcomes.is_empty() {
             return Ok(false);
         }
-        let account_id = self.account_id;
-        self.ctx
-            .db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                let mut changed = false;
-                for outcome in outcomes {
-                    changed |= match outcome {
-                        Outcome::Uploaded {
+        let contacts = self.id;
+        self.change(move |tx| {
+            let mut changed = false;
+            for outcome in outcomes {
+                changed |= match outcome {
+                    Outcome::Uploaded {
+                        id,
+                        revision,
+                        remote_id,
+                        card,
+                    } => {
+                        repo::jmap_contacts::uploaded(
+                            tx,
                             id,
                             revision,
-                            remote_id,
-                            card,
-                        } => {
-                            repo::jmap_contacts::uploaded(
-                                &tx,
-                                id,
-                                revision,
-                                &remote_id,
-                                &Value::Object(card).to_string(),
-                            )?;
-                            true
-                        }
-                        Outcome::Destroyed(id) => {
-                            repo::jmap_contacts::destroyed(&tx, id)?;
-                            true
-                        }
-                        Outcome::Gone(remote_id) => {
-                            repo::jmap_contacts::remove_card(&tx, account_id, &remote_id)?
-                        }
-                        Outcome::Refused(id, reason) => {
-                            repo::jmap_contacts::refused(&tx, id, &reason)?
-                        }
-                    };
-                }
-                tx.commit()?;
-                Ok(changed)
-            })
-            .await
+                            &remote_id,
+                            &Value::Object(card).to_string(),
+                        )?;
+                        true
+                    }
+                    Outcome::Destroyed(id) => {
+                        repo::jmap_contacts::destroyed(tx, id)?;
+                        true
+                    }
+                    Outcome::Gone(remote_id) => {
+                        repo::jmap_contacts::remove_card(tx, contacts, &remote_id)?
+                    }
+                    Outcome::Refused(id, reason) => repo::jmap_contacts::refused(tx, id, &reason)?,
+                };
+            }
+            Ok(changed)
+        })
+        .await
     }
 
     /// A /changes call of `kind` since `since` and gets of what it created
@@ -874,34 +1007,32 @@ impl Source<'_> {
             ..
         } = books;
         let books = objects.iter().filter_map(book).collect::<Vec<_>>();
-        let account_id = self.account_id;
-        self.ctx
-            .db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                let put = repo::jmap_contacts::put_books(&tx, account_id, &books)?;
-                let removed = if listed {
-                    let ids = books
-                        .iter()
-                        .map(|book| book.remote_id.clone())
-                        .collect::<Vec<_>>();
-                    repo::jmap_contacts::remove_books(&tx, account_id, &ids, true)?
-                } else {
-                    repo::jmap_contacts::remove_books(&tx, account_id, &destroyed, false)?
-                };
-                repo::jmap_contacts::relink_cards(&tx, account_id)?;
-                let hidden = repo::jmap_contacts::remove_unsubscribed(&tx, account_id)?;
-                repo::jmap_contacts::set_book_state(&tx, account_id, &state)?;
-                // A listing finds those cards, and until one finishes, the
-                // syncs after list them again.
-                let widened = !put.arrived.is_subset(&created);
-                if widened {
-                    repo::jmap_contacts::set_card_state(&tx, account_id, None)?;
-                }
-                tx.commit()?;
-                Ok((put.changed || removed || hidden, widened))
-            })
-            .await
+        let id = self.id;
+        let stored = self.write(move |tx| {
+            let put = repo::jmap_contacts::put_books(tx, id, &books)?;
+            let removed = if listed {
+                let ids = books
+                    .iter()
+                    .map(|book| book.remote_id.clone())
+                    .collect::<Vec<_>>();
+                repo::jmap_contacts::remove_books(tx, id, &ids, true)?
+            } else {
+                repo::jmap_contacts::remove_books(tx, id, &destroyed, false)?
+            };
+            repo::jmap_contacts::relink_cards(tx, id)?;
+            let hidden = repo::jmap_contacts::remove_unsubscribed(tx, id)?;
+            repo::jmap_contacts::set_book_state(tx, id, &state)?;
+            // A listing finds those cards, and until one finishes, the
+            // syncs after list them again.
+            let widened = !put.arrived.is_subset(&created);
+            if widened {
+                repo::jmap_contacts::set_card_state(tx, id, None)?;
+            }
+            Ok((put.changed || removed || hidden, widened))
+        });
+        let (changed, widened) = stored.await?;
+        self.changed.fetch_or(changed, Ordering::Relaxed);
+        Ok((changed, widened))
     }
 
     /// Applies changes of cards since `since`, and follows those after
@@ -941,9 +1072,11 @@ impl Source<'_> {
     }
 
     /// Lists every card in pages, starting over when the listing changes
-    /// underneath, and removes those the server no longer has. The state
+    /// underneath, and removes those the server no longer has. So goes what
+    /// none of them took over of the address books `left`, which were left
+    /// over when it began (see [`repo::jmap_contacts::left_over`]). The state
     /// is read first, so changes made while paging come next time.
-    async fn list_cards(&self) -> Result<bool> {
+    async fn list_cards(&self, left: Vec<String>) -> Result<bool> {
         let mut changed = false;
         'restart: for _ in 0..MAX_LISTING_RESTARTS {
             let mut listed: Vec<String> = Vec::new();
@@ -1004,21 +1137,18 @@ impl Source<'_> {
                 if listed.len() as u64 != total {
                     continue 'restart;
                 }
-                let account_id = self.account_id;
+                let (id, shared) = (self.id, self.shared);
                 let state = state.take().expect("read with the first page");
                 let pruned = self
-                    .ctx
-                    .db
-                    .write(move |conn| {
-                        let tx = conn.transaction()?;
-                        let mut pruned = false;
-                        for card in
-                            repo::jmap_contacts::card_ids(&tx, account_id)?.difference(&listed)
-                        {
-                            pruned |= repo::jmap_contacts::remove_card(&tx, account_id, card)?;
+                    .change(move |tx| {
+                        let mut pruned = repo::jmap_contacts::settle_refused(tx, id, shared)?;
+                        for url in &left {
+                            pruned |= repo::jmap_contacts::drop_kept_from(tx, url)?;
                         }
-                        repo::jmap_contacts::set_card_state(&tx, account_id, Some(&state))?;
-                        tx.commit()?;
+                        for card in repo::jmap_contacts::card_ids(tx, id)?.difference(&listed) {
+                            pruned |= repo::jmap_contacts::remove_card(tx, id, card)?;
+                        }
+                        repo::jmap_contacts::set_card_state(tx, id, Some(&state))?;
                         Ok(pruned)
                     })
                     .await?;
@@ -1078,8 +1208,9 @@ impl Source<'_> {
         let Some(id) = card.get("id").and_then(Value::as_str).map(str::to_owned) else {
             return Ok(None);
         };
+        let books = card_books(&card);
         let photo = match photo_blob(&card) {
-            Some(blob) => self.photo(&id, blob).await?,
+            Some(blob) => self.photo(&id, &books, blob).await?,
             None => None,
         };
         let converted = convert(&card, photo.as_ref());
@@ -1087,24 +1218,39 @@ impl Source<'_> {
             tracing::warn!(account_id, card = %id, %error, "JMAP contact card unreadable");
         }
         Ok(Some(Prepared {
-            books: card_books(&card),
+            books,
             card: Value::Object(card).to_string(),
             id,
             converted,
         }))
     }
 
-    /// The photo of card `id` as data, from the version this device keeps
-    /// when it has the same blob, or else downloaded. `None` when the
-    /// server no longer has it or it's too large to keep.
-    async fn photo(&self, id: &str, blob: PhotoBlob<'_>) -> Result<Option<Photo>> {
-        let account_id = self.account_id;
-        let remote_id = id.to_owned();
+    /// The photo of card `id`, which is in `books`, as data, from the version
+    /// this device keeps when it has the same blob, or else downloaded.
+    /// `None` when the card doesn't show here, the server no longer has the
+    /// photo, or it's too large to keep.
+    async fn photo(
+        &self,
+        id: &str,
+        books: &[String],
+        blob: PhotoBlob<'_>,
+    ) -> Result<Option<Photo>> {
+        let (contacts, shared) = (self.id, self.shared);
+        let (remote_id, books) = (id.to_owned(), books.to_owned());
         let versions = self
             .ctx
             .db
-            .read(move |conn| repo::jmap_contacts::shown_versions(conn, account_id, &remote_id))
+            .read(move |conn| {
+                let shown = ShownBooks::of(conn, contacts, shared)?.show(&books)
+                    || repo::jmap_contacts::has_change(conn, contacts, &remote_id)?;
+                shown
+                    .then(|| repo::jmap_contacts::shown_versions(conn, contacts, &remote_id))
+                    .transpose()
+            })
             .await?;
+        let Some(versions) = versions else {
+            return Ok(None);
+        };
         let kept = versions.iter().find_map(|(card, document)| {
             let card = serde_json::from_str::<Value>(card).ok()?;
             (card["media"][blob.key]["blobId"].as_str() == Some(blob.id))
@@ -1148,51 +1294,41 @@ impl Source<'_> {
         if cards.is_empty() && destroyed.is_empty() && state.is_none() {
             return Ok(false);
         }
-        let account_id = self.account_id;
-        self.ctx
-            .db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                let subscribed = repo::jmap_contacts::subscribed_books(&tx, account_id)?;
-                let known = repo::jmap_contacts::known_books(&tx, account_id)?;
-                let mut changed = false;
-                for id in &destroyed {
-                    changed |= repo::jmap_contacts::remove_card(&tx, account_id, id)?;
-                }
-                for Prepared {
-                    id,
-                    books,
-                    card,
-                    converted,
-                } in &cards
-                {
-                    // An address book this device doesn't know yet is new,
-                    // and the user's own new ones are subscribed to. A
-                    // change still goes to a card the user doesn't see.
-                    let shown = books
-                        .iter()
-                        .any(|book| subscribed.contains(book) || !known.contains(book))
-                        || repo::jmap_contacts::has_change(&tx, account_id, id)?;
-                    changed |= if shown {
-                        repo::jmap_contacts::put_card(
-                            &tx,
-                            account_id,
-                            id,
-                            card,
-                            books,
-                            converted.as_ref().map_err(String::as_str),
-                        )?
-                    } else {
-                        repo::jmap_contacts::remove_card(&tx, account_id, id)?
-                    };
-                }
-                if let Some(state) = &state {
-                    repo::jmap_contacts::set_card_state(&tx, account_id, Some(state))?;
-                }
-                tx.commit()?;
-                Ok(changed)
-            })
-            .await
+        let (contacts, shared) = (self.id, self.shared);
+        self.change(move |tx| {
+            let here = ShownBooks::of(tx, contacts, shared)?;
+            let mut changed = false;
+            for id in &destroyed {
+                changed |= repo::jmap_contacts::remove_card(tx, contacts, id)?;
+            }
+            for Prepared {
+                id,
+                books,
+                card,
+                converted,
+            } in &cards
+            {
+                // A change still goes to a card the user doesn't see.
+                let shown = here.show(books) || repo::jmap_contacts::has_change(tx, contacts, id)?;
+                changed |= if shown {
+                    repo::jmap_contacts::put_card(
+                        tx,
+                        contacts,
+                        id,
+                        card,
+                        books,
+                        converted.as_ref().map_err(String::as_str),
+                    )?
+                } else {
+                    repo::jmap_contacts::remove_card(tx, contacts, id)?
+                };
+            }
+            if let Some(state) = &state {
+                repo::jmap_contacts::set_card_state(tx, contacts, Some(state))?;
+            }
+            Ok(changed)
+        })
+        .await
     }
 }
 
