@@ -1370,12 +1370,15 @@ fn smime_private_views_leave_with_their_account() {
         ..Default::default()
     });
     other.set_shown(true);
-    for (phase, expected) in [
-        ("opening", "Opening the encrypted message"),
-        ("changed", "This message or account has changed"),
-        ("signed", "Choose “Check S/MIME signature”"),
-        ("read", "the sender isn't confirmed"),
+    other.set_smime_available(true);
+    for (phase, offered, expected) in [
+        ("opening", false, "Opening the encrypted message"),
+        ("changed", false, "This message or account has changed"),
+        ("signed", false, "This message isn't encrypted."),
+        ("signed", true, "Choose “Check S/MIME signature”"),
+        ("read", false, "the sender isn't confirmed"),
     ] {
+        other.set_may_be_signed(offered);
         other.set_encrypted(SmimeReader {
             phase: phase.into(),
             ..Default::default()
@@ -1394,6 +1397,7 @@ fn smime_private_views_leave_with_their_account() {
                 std::ops::ControlFlow::Continue(())
             })
             .expect("the encrypted reader announces its state");
+        assert_eq!(label.contains("Choose “Check S/MIME signature”"), offered);
         assert!(
             label.starts_with("Encrypted message.")
                 || label.starts_with("Open encrypted S/MIME message.")
@@ -1422,6 +1426,17 @@ fn smime_commands_follow_the_open_message_in_both_readers() {
         let view = reader.global::<MessageSource>();
         assert_eq!(view.get_may_be_encrypted(), id == 1);
         assert_eq!(view.get_may_be_signed(), matches!(id, 1 | 3));
+        view.set_decrypt_available(true);
+        view.set_report(SmimeReport {
+            result: "encrypted".into(),
+            ..Default::default()
+        });
+        assert_eq!(view.get_signature_note(), "This message is encrypted.");
+        assert_eq!(
+            view.invoke_signature_details()
+                .contains("Choose “Open encrypted S/MIME message”"),
+            id == 1
+        );
     });
 }
 
@@ -1562,24 +1577,33 @@ fn smime_decodes_encapsulated_mail_in_both_readers() {
     write(
         &inbox,
         "INSERT INTO attachments (message_id,filename,mime_type,size)
-         VALUES (1,'report.p7m','application/pkcs7-mime',80);
-         UPDATE messages SET has_attachments=1 WHERE id=1;",
+         VALUES (1,'report.p7m','application/pkcs7-mime',80),
+                (3,'smime.p7m','application/pkcs7-mime',80);
+         UPDATE messages SET has_attachments=1 WHERE id IN (1,3);",
     );
     let opaque = include_str!("../crates/flectar-mail-core/src/smime/examples/chain.eml")
         .replace("smime.p7m", "report.p7m");
     keep_original(&inbox, 1, &opaque);
-    in_both_readers(&inbox, &row, &[1], |reader, _| {
+    // Both actions appear for the stored type. The original of the
+    // second message calls its signed contents encrypted.
+    keep_original(&inbox, 3, &opaque.replace("signed-data", "enveloped-data"));
+    in_both_readers(&inbox, &row, &[1, 3], |reader, id| {
         let view = reader.global::<MessageSource>();
         assert!(view.get_may_be_signed() && view.get_may_be_encrypted());
         if view.get_decrypt_available() {
             view.invoke_decrypt_smime();
             until(&inbox, &events, || view.get_encrypted().phase != "finding");
             let result = view.get_encrypted();
-            assert_eq!(result.phase, "signed");
+            assert_eq!(result.phase, if id == 1 { "signed" } else { "failed" });
             assert!(result.text.is_empty() && result.choices.row_count() == 0);
         }
         view.invoke_check_smime();
         until(&inbox, &events, || !view.get_loading());
+        if id == 3 {
+            assert_eq!(view.get_report().result, "malformed");
+            assert!(view.get_text().is_empty() && view.invoke_signature_details().is_empty());
+            return;
+        }
         assert_eq!(view.get_report().result, "match");
         view.set_signed_part(true);
         let decoded = view.invoke_part_text();

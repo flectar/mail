@@ -175,22 +175,19 @@ struct Message {
 fn parse(raw: &[u8]) -> Result<Message> {
     let opaque = envelope::opaque(raw)?;
     let mut outer = SliceReader::new_with_encoding_rules(&opaque.cms, EncodingRules::Ber)?;
-    let content = outer.sequence(|r| -> Result<_> {
-        match ObjectIdentifier::decode(r)? {
-            ID_SIGNED_DATA => return Err(DecryptionError::SignedData),
-            _ if opaque.signed_hint => return Err(DecryptionError::Unsupported),
-            ID_CT_AUTH_ENVELOPED_DATA => (),
-            ID_ENVELOPED_DATA => return Err(DecryptionError::LegacyEnvelope),
-            _ => return Err(DecryptionError::Unsupported),
-        }
-        Ok(
-            ContextSpecific::<&SequenceRef>::decode_explicit(r, TagNumber(0))?
-                .ok_or(DecryptionError::Malformed)?
-                .value
-                .as_bytes(),
-        )
+    let (kind, content) = outer.sequence(|r| -> Result<_> {
+        let kind = ObjectIdentifier::decode(r)?;
+        let content = ContextSpecific::<&SequenceRef>::decode_explicit(r, TagNumber(0))?
+            .ok_or(DecryptionError::Malformed)?;
+        Ok((kind, content.value.as_bytes()))
     })?;
     outer.finish()?;
+    match kind {
+        ID_SIGNED_DATA => return Err(DecryptionError::SignedData),
+        ID_CT_AUTH_ENVELOPED_DATA => (),
+        ID_ENVELOPED_DATA => return Err(DecryptionError::LegacyEnvelope),
+        _ => return Err(DecryptionError::Unsupported),
+    }
     let mut fields = SliceReader::new_with_encoding_rules(content, EncodingRules::Ber)?;
     if CmsVersion::decode(&mut fields)? != CmsVersion::V0 || Tag::peek(&fields)? != Tag::Set {
         // No originatorInfo in this key transport profile.
@@ -407,7 +404,7 @@ fn oaep(id: &AlgorithmIdentifierOwned) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 mod hosted;

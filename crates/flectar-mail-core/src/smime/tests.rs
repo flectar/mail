@@ -109,8 +109,8 @@ fn no_signature_on_an_unsigned_or_wrapping_message() {
         check(wrapped.as_bytes()).unwrap_err(),
         Failure::NestedSignature
     );
-    let encrypted = b"Content-Type: application/pkcs7-mime; smime-type=enveloped-data\n\n...";
-    assert_eq!(check(encrypted).unwrap_err(), Failure::Encrypted);
+    let encrypted = decrypt::tests::encrypted_mail();
+    assert_eq!(check(&encrypted).unwrap_err(), Failure::Encrypted);
 }
 
 fn altered(change: impl FnOnce(&mut SignedData)) -> Failure {

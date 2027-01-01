@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn only_a_further_envelope_stops_the_preview() {
         assert_eq!(
-            read(b"Content-Type: application/pkcs7-mime; smime-type=enveloped-data\n\nX").err(),
+            read(&crate::smime::decrypt::tests::encrypted_mail()).err(),
             Some(Failure::Encrypted)
         );
         let changed =

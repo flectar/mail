@@ -86,6 +86,10 @@ export global MessageSource {
     in property <bool> smime-available;
     callback check-smime();
     in property <bool> decrypt-available;
+    // The stored part can have different parameters from the original.
+    // Suggest the other command only when this reader can offer it.
+    out property <bool> can-check-smime: smime-available && may-be-signed;
+    out property <bool> can-decrypt-smime: decrypt-available && may-be-encrypted;
     in property <SmimeReader> encrypted;
     callback decrypt-smime();
     callback open-certificate(string);
@@ -194,9 +198,9 @@ export global MessageSource {
         if loading { return ""; }
         if error != "" { return error; }
         if report.result == "nested" { return @tr("A part inside this message may be signed. Flectar Mail can't check that part yet."); }
-        if report.result == "encrypted" { return decrypt-available
+        if report.result == "encrypted" { return can-decrypt-smime
             ? @tr("Choose “Open encrypted S/MIME message” to check the contents.")
-            : @tr("Flectar Mail can't open encrypted S/MIME mail on this device."); }
+            : decrypt-available ? "" : @tr("Flectar Mail can't open encrypted S/MIME mail on this device."); }
         if report.result == "multiple" { return @tr("Only single signatures can be checked."); }
         if report.result == "mismatch" { return @tr("The content or signature may have changed. Mailing lists and some mail servers change messages on the way."); }
         if report.result != "match" { return ""; }

@@ -45,8 +45,11 @@ pub enum Failure {
 type Result<T> = std::result::Result<T, Failure>;
 
 impl From<cms::der::Error> for Failure {
-    fn from(_: cms::der::Error) -> Self {
-        Self::Malformed
+    fn from(error: cms::der::Error) -> Self {
+        match error.kind() {
+            cms::der::ErrorKind::NestingDepth => Self::Limit,
+            _ => Self::Malformed,
+        }
     }
 }
 

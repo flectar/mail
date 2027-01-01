@@ -144,6 +144,10 @@ pub(super) fn binary(cms: &[u8]) -> Vec<u8> {
     [header.as_slice(), cms].concat()
 }
 
+pub(in crate::smime) fn encrypted_mail() -> Vec<u8> {
+    encoded(&message(info(&selected().certificate, true)))
+}
+
 #[test]
 fn only_the_selected_identity_is_asked_once() {
     for by_key in [false, true] {
@@ -515,13 +519,43 @@ fn signed_data_points_to_the_signature_check_before_any_key_operation() {
         );
     }
 
-    // A type hint alone must neither identify SignedData nor permit
-    // decryption of a message whose actual type conflicts with the hint.
-    let envelope = encoded(&message(info(&identity.certificate, true)));
+    assert_eq!(identity.calls.get(), 0);
+}
+
+#[test]
+fn contradictory_types_never_send_the_reader_between_commands() {
+    let identity = selected();
+    let refuse = |raw: &[u8]| {
+        assert_eq!(decrypt(raw, &identity).err(), Some(Malformed));
+        assert_eq!(crate::smime::check(raw).err(), Some(Failure::Malformed));
+        assert_eq!(identity.calls.get(), 0);
+    };
+    for hint in ["enveloped-data", "authEnveloped-data"] {
+        let signed = include_str!("../examples/opaque.eml").replace("signed-data", hint);
+        refuse(signed.as_bytes());
+    }
+
+    let envelope = encrypted_mail();
+    assert_eq!(
+        crate::smime::check(&envelope).err(),
+        Some(Failure::Encrypted)
+    );
     let mut conflicting = b"Content-Type: application/pkcs7-mime; smime-type=signed-data\r\nContent-Transfer-Encoding: binary\r\n\r\n".to_vec();
     conflicting.extend(envelope::opaque(&envelope).unwrap().cms);
-    assert_eq!(decrypt(&conflicting, &identity).err(), Some(Unsupported));
-    assert_eq!(identity.calls.get(), 0);
+    refuse(&conflicting);
+
+    // A ContentInfo containing only the object identifier cannot be opened
+    // or checked. Neither command should refer the user to the other.
+    let mut missing =
+        b"Content-Type: application/pkcs7-mime\r\nContent-Transfer-Encoding: binary\r\n\r\n"
+            .to_vec();
+    missing.extend(
+        Any::new(Tag::Sequence, ID_SIGNED_DATA.to_der().unwrap())
+            .unwrap()
+            .to_der()
+            .unwrap(),
+    );
+    refuse(&missing);
 }
 
 #[test]

@@ -8534,6 +8534,10 @@ msgid ""
 msgstr ""
 
 #: ui/components/encrypted-message.slint
+msgid "This message isn't encrypted."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
 msgid "Flectar Mail can't open this kind of encryption yet."
 msgstr ""
 
