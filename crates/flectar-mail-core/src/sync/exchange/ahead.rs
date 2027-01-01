@@ -318,6 +318,29 @@ async fn bodies_to_come(
     ctx: &SyncCtx,
     config: &AccountConfig,
 ) -> Result<Vec<repo::ews::QueuedBody>> {
+    let queue = body_queue(config, Ahead::LISTED);
+    ctx.db.read(move |conn| queue(conn)).await
+}
+
+/// Whether the account's settings want bodies and none is left to download, or
+/// none downloads now.
+pub(super) fn none_to_come(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+) -> impl FnOnce(&rusqlite::Connection) -> Result<bool> + Send + 'static {
+    let wanted =
+        config.settings.download != DownloadPolicy::Headers && !ctx.metered.downloads_wait();
+    let queue = wanted.then(|| body_queue(config, 1));
+    move |conn| match queue {
+        Some(queue) => Ok(queue(conn)?.is_empty()),
+        None => Ok(true),
+    }
+}
+
+fn body_queue(
+    config: &AccountConfig,
+    limit: i64,
+) -> impl FnOnce(&rusqlite::Connection) -> Result<Vec<repo::ews::QueuedBody>> + Send + 'static {
     let account_id = config.id;
     let since = config.settings.mail_history.cutoff_ms_at(now_ms());
     let unsynced = config.settings.unsynced_folders.clone();
@@ -325,23 +348,21 @@ async fn bodies_to_come(
     // attachments on the server unless the user chose to download both.
     let include_attachments = config.mail_protocol != MailProtocol::Graph
         || config.settings.download == DownloadPolicy::Everything;
-    ctx.db
-        .read(move |conn| {
-            let left_out = repo::folders::left_out(conn, account_id, &unsynced)?
-                .into_iter()
-                .map(|folder| folder.id)
-                .collect::<Vec<_>>();
-            repo::ews::body_download_queue(
-                conn,
-                account_id,
-                since,
-                LARGEST_AHEAD,
-                Ahead::LISTED,
-                &left_out,
-                include_attachments,
-            )
-        })
-        .await
+    move |conn| {
+        let left_out = repo::folders::left_out(conn, account_id, &unsynced)?
+            .into_iter()
+            .map(|folder| folder.id)
+            .collect::<Vec<_>>();
+        repo::ews::body_download_queue(
+            conn,
+            account_id,
+            since,
+            LARGEST_AHEAD,
+            limit,
+            &left_out,
+            include_attachments,
+        )
+    }
 }
 
 #[cfg(test)]

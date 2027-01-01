@@ -51,9 +51,10 @@ use crate::models::{AccountConfig, AuthKind, DownloadPolicy, MailProtocol, now_m
 use crate::oauth::tokens::TokenProvider;
 use crate::sync::body_failures::{self, BodyFailure};
 use crate::sync::engine::{
-    BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, caught_up,
+    BodyFetch, FolderChecks, PauseEnd, PriorityFetchCmd, SyncCmd, SyncCtx, begin_pass, caught_up,
     check_interval, current_settings, note_limit, record_content_failure_details, set_state,
-    set_state_error, showing_checks, wait_for_turn, wait_out_pause,
+    set_state_error, showing_checks, store_end, stored_sync_interval, tell_caught_up, tell_state,
+    wait_for_turn, wait_out_pause,
 };
 use crate::sync::ingest::{self, Delivery, Importer};
 use crate::sync::{pacing, progress};
@@ -531,7 +532,20 @@ async fn actor(
         let started = now_ms();
         // The account's settings as they are now. A folder synced again
         // goes on from where it was, so nothing more is needed for one.
-        let stored = current_settings(&ctx, config.id, &mut settings).await;
+        let account_id = config.id;
+        let (stored, start) = match &session {
+            Some(_) if !quietly => {
+                begin_pass(&ctx, account_id, &mut settings, move |conn| {
+                    PassStart::read(conn, account_id)
+                })
+                .await
+            }
+            // An account that isn't connected shows that until it is.
+            _ => (
+                current_settings(&ctx, account_id, &mut settings).await,
+                None,
+            ),
+        };
         let before = std::mem::replace(&mut config.settings, stored);
         // What is only on the server is counted again for a new history.
         if before.mail_history != config.settings.mail_history {
@@ -555,22 +569,31 @@ async fn actor(
                     values: Values::new(Arc::clone(&unreliable)),
                 },
             };
-            if !quietly {
+            if !quietly && start.is_none() {
                 set_state(&ctx, config.id, "syncing").await;
             }
             // Changes made here reach the server before its changes are
             // read, so the pass reads what they made. Without any, new mail
             // comes first with Graph.
-            let account_id = config.id;
-            let waits = config.mail_protocol != MailProtocol::Graph
-                || ctx
-                    .db
-                    .read(move |conn| {
-                        repo::actions::has_due_except_send(conn, account_id, now_ms())
-                    })
-                    .await?;
-            if waits && make_changes(&ctx, &config, &mut session, &signal.sends).await? {
-                this = Scope::Everything;
+            let mut start = match start {
+                Some(start) => Some(start),
+                None => {
+                    let read = move |conn: &mut rusqlite::Connection| {
+                        PassStart::read(conn, account_id)
+                    };
+                    Some(ctx.db.read(read).await?)
+                }
+            };
+            let is_graph = config.mail_protocol == MailProtocol::Graph;
+            if start
+                .as_ref()
+                .is_some_and(|start| start.changes_due || (start.sends_due && !is_graph))
+            {
+                // They may change the folders.
+                start = None;
+                if make_changes(&ctx, &config, &mut session, &signal.sends).await? {
+                    this = Scope::Everything;
+                }
             }
             // After an outage or a wait the account is caught up only with
             // its Inbox, which the events may not have named.
@@ -589,6 +612,7 @@ async fn actor(
                 &ctx,
                 &config,
                 &mut session,
+                start,
                 &this,
                 live_since,
                 &checks,
@@ -597,24 +621,42 @@ async fn actor(
             let mut pass = progress::watched(config.id, read).await?;
             if pass.inbox_complete {
                 inbox_synced = started;
+            }
+            if pass.inbox_complete && !pass.more {
+                match rest(&ctx, &config, started).await {
+                    Ok(None) => {}
+                    Ok(Some(at_rest)) => return Ok((session, pass, Some(at_rest))),
+                    Err(error) => {
+                        tracing::warn!(account_id, %error, "could not note that the account is at rest");
+                    }
+                }
+            }
+            if pass.inbox_complete {
                 caught_up(&ctx, config.id, started).await;
             }
             crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
             // Those that rules queued on mail the pass brought, and those
             // made meanwhile.
             pass.misplaced = make_changes(&ctx, &config, &mut session, &signal.sends).await?;
-            Ok::<_, CoreError>((session, pass))
+            Ok::<_, CoreError>((session, pass, None))
         })
         .await;
         // The next check as the account's settings say, varied a little so
         // accounts don't check together; none when it checks only when asked.
-        let interval = check_interval(&ctx.db, &config.settings).await;
+        let at_rest = match &outcome {
+            Ok((_, _, at_rest)) => *at_rest,
+            Err(_) => None,
+        };
+        let interval = match at_rest {
+            Some(rest) => pacing::check_interval(&config.settings, rest.app_interval),
+            None => check_interval(&ctx.db, &config.settings).await,
+        };
         let refused = matches!(outcome, Err(CoreError::Auth(_) | CoreError::NeedsReauth));
         // What is left to read is older than the mail that is here.
         let only_older = config.mail_protocol == MailProtocol::Graph
-            && matches!(&outcome, Ok((_, pass)) if pass.inbox_current && !pass.misplaced);
+            && matches!(&outcome, Ok((_, pass, _)) if pass.inbox_current && !pass.misplaced);
         let (mut connected, delay) = match outcome {
-            Ok((mut session, pass)) => {
+            Ok((mut session, pass, _)) => {
                 if !pass.more {
                     for round in session.rounds.values_mut() {
                         round.bulk_writes = None;
@@ -625,7 +667,9 @@ async fn actor(
                 signal
                     .signed_in
                     .send_if_modified(|signed_in| !std::mem::replace(signed_in, true));
-                set_state(&ctx, config.id, "idle").await;
+                if at_rest.is_none() {
+                    set_state(&ctx, config.id, "idle").await;
+                }
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 finish_waiters(&mut waiters, Ok(()));
                 if this == Scope::Everything {
@@ -725,7 +769,8 @@ async fn actor(
         tokio::pin!(deadline);
         // Bodies download in idle time, and give way as soon as anything else
         // needs the worker.
-        let mut downloading = connected.is_some();
+        let mut downloading =
+            connected.is_some() && !at_rest.is_some_and(|rest| rest.all_downloaded);
         // The network came back, so the connection may be dead.
         let mut fresh = false;
         loop {
@@ -835,6 +880,75 @@ async fn actor(
         }
         session = connected.filter(|_| !fresh);
     }
+}
+
+/// What a pass needs from the store before it asks the server anything.
+struct PassStart {
+    /// Whether changes made here wait for the server, but sends.
+    changes_due: bool,
+    sends_due: bool,
+    /// The state of the server's folder tree.
+    tree: Option<String>,
+    folders: Vec<SyncedFolder>,
+}
+
+impl PassStart {
+    fn read(conn: &rusqlite::Connection, account_id: i64) -> Result<Self> {
+        let now = now_ms();
+        Ok(Self {
+            changes_due: repo::actions::has_due_except_send(conn, account_id, now)?,
+            sends_due: repo::actions::has_due_sends(conn, account_id, now)?,
+            tree: repo::ews::folder_state(conn, account_id)?,
+            folders: repo::ews::synced_folders(conn, account_id)?,
+        })
+    }
+}
+
+/// What a pass that left nothing to do found for the wait after it.
+#[derive(Clone, Copy)]
+struct AtRest {
+    /// The app's interval between checks.
+    app_interval: std::time::Duration,
+    /// No text is left to download.
+    all_downloaded: bool,
+}
+
+/// Notes in one job that the account is caught up since `started`, and at rest.
+/// `None`, with nothing noted, when something here waits for the rest of the
+/// pass.
+async fn rest(ctx: &SyncCtx, config: &AccountConfig, started: i64) -> Result<Option<AtRest>> {
+    let account_id = config.id;
+    let none_to_come = ahead::none_to_come(ctx, config);
+    let (pace, baseline) = (ctx.pace.clone(), ctx.sync_baseline.clone());
+    let noted = ctx
+        .db
+        .write_telling(move |conn| {
+            let now = now_ms();
+            if repo::actions::has_due(conn, account_id, now)?
+                || !crate::rules::overdue(conn, account_id, now - crate::rules::WAIT_LIMIT_MS)?
+                    .is_empty()
+            {
+                return Ok((None, false));
+            }
+            let at_rest = AtRest {
+                app_interval: stored_sync_interval(conn)?,
+                all_downloaded: none_to_come(conn)?,
+            };
+            repo::accounts::set_caught_up(conn, account_id, started)?;
+            // First, so that no agent reads the state with the sync of before.
+            baseline.completed(account_id, started);
+            let stored = store_end(conn, &pace, account_id, "idle", None, None)?;
+            Ok((Some((at_rest, stored.changed)), stored.tells))
+        })
+        .await?;
+    let Some((at_rest, shown)) = noted else {
+        return Ok(None);
+    };
+    tell_caught_up(ctx, account_id, started);
+    if shown {
+        tell_state(ctx, account_id, "idle", None, None);
+    }
+    Ok(Some(at_rest))
 }
 
 enum Wake {
@@ -979,6 +1093,7 @@ async fn sync_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    start: Option<PassStart>,
     scope: &Scope,
     live_since: i64,
     checks: &HashSet<i64>,
@@ -991,13 +1106,30 @@ async fn sync_mail(
     progress::at("reading the folders", None);
     let known = known_folders(session).await?;
     let client = &session.client;
-    match client {
-        Mailbox::Ews(client) if scope.tree() => sync_folders(ctx, config, client, &known).await?,
-        Mailbox::Ews(_) => {}
-        Mailbox::Graph(client) => graph_folders(ctx, config.id, client, &known).await?,
-    }
+    // The folders are as they were when the pass started, unless the tree
+    // changed.
+    let folders = match (client, start) {
+        (Mailbox::Ews(client), Some(start)) => {
+            let placed = scope.tree()
+                && sync_folders(ctx, config, client, &known, start.tree.clone()).await?;
+            (!placed).then_some(start.folders)
+        }
+        (Mailbox::Ews(client), None) => {
+            if scope.tree() {
+                refresh_known(ctx, config, client, &known).await?;
+            }
+            None
+        }
+        (Mailbox::Graph(client), _) => {
+            graph_folders(ctx, config.id, client, &known).await?;
+            None
+        }
+    };
     let account_id = config.id;
-    let (mut folders, places) = stored_folders(ctx, account_id).await?;
+    let (mut folders, places) = match folders {
+        Some(folders) => with_places(folders),
+        None => stored_folders(ctx, account_id).await?,
+    };
     let synced = |folder: &SyncedFolder| {
         repo::folders::always_synced(&folder.path, folder.role.as_deref())
             || !config.settings.unsynced_folders.contains(&folder.path)
@@ -1351,11 +1483,15 @@ async fn stored_folders(ctx: &SyncCtx, account_id: i64) -> Result<(Vec<SyncedFol
         .db
         .read(move |conn| repo::ews::synced_folders(conn, account_id))
         .await?;
+    Ok(with_places(folders))
+}
+
+fn with_places(folders: Vec<SyncedFolder>) -> (Vec<SyncedFolder>, Places) {
     let places = folders
         .iter()
         .map(|folder| (folder.ews_id.clone(), (folder.id, folder.role.clone())))
         .collect();
-    Ok((folders, places))
+    (folders, places)
 }
 
 /// Whether the mail history now goes back further than the folder's listing.
@@ -1534,7 +1670,8 @@ async fn graph_folders(
                     state,
                 },
             )
-            .await;
+            .await
+            .map(drop);
         }
     }
     Err(CoreError::Exchange(
@@ -1596,7 +1733,22 @@ pub(crate) async fn refresh_folders(
     client: &Client,
 ) -> Result<()> {
     let known = well_known(client).await?;
-    sync_folders(ctx, config, client, &known).await
+    refresh_known(ctx, config, client, &known).await
+}
+
+async fn refresh_known(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Client,
+    known: &WellKnown,
+) -> Result<()> {
+    let account_id = config.id;
+    let saved = ctx
+        .db
+        .read(move |conn| repo::ews::folder_state(conn, account_id))
+        .await?;
+    sync_folders(ctx, config, client, known, saved).await?;
+    Ok(())
 }
 
 /// Brings the account's folders up to date with its server's tree over a
@@ -1615,19 +1767,17 @@ pub(crate) async fn refresh_tree(
     }
 }
 
-/// Reads the folder tree's changes, or the whole tree the first time, and
-/// makes the account's folders those it places.
+/// Reads the folder tree's changes since `saved`, or the whole tree the first
+/// time, and makes the account's folders those it places. Returns whether it
+/// changed.
 async fn sync_folders(
     ctx: &SyncCtx,
     config: &AccountConfig,
     client: &Client,
     known: &WellKnown,
-) -> Result<()> {
+    saved: Option<String>,
+) -> Result<bool> {
     let account_id = config.id;
-    let saved = ctx
-        .db
-        .read(move |conn| repo::ews::folder_state(conn, account_id))
-        .await?;
     let mut state = saved.clone();
     let mut whole = state.is_none();
     // The last change of each folder, which is there if it holds mail.
@@ -1718,7 +1868,7 @@ async fn place_tree(
     known: &WellKnown,
     saved: Option<String>,
     changes: TreeChanges,
-) -> Result<()> {
+) -> Result<bool> {
     let TreeChanges {
         changed,
         deleted,
@@ -1731,7 +1881,7 @@ async fn place_tree(
                 .write(move |conn| repo::ews::set_folder_state(conn, account_id, state.as_deref()))
                 .await?;
         }
-        return Ok(());
+        return Ok(false);
     }
     let known = known.clone();
     let (removed, moved) = ctx
@@ -1765,7 +1915,7 @@ async fn place_tree(
         }
     }
     publish(ctx, thread_ids, removed.paths).await;
-    Ok(())
+    Ok(true)
 }
 
 /// The folders of the tree the account syncs, parents first: the folders
