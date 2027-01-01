@@ -3255,7 +3255,7 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (action, was) in names {
-            if let Some(now) = read.name_now(raw, was) {
+            if let Some(now) = read.name_now(was) {
                 conn.execute(
                     "UPDATE pending_actions
                      SET payload = json_set(payload, '$.occurrence', ?2) WHERE id = ?1",

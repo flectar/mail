@@ -2216,4 +2216,91 @@ mod tests {
             ))
         );
     }
+
+    #[test]
+    fn a_date_left_out_never_changes_places_with_its_neighbour() {
+        let mut conn = before_windows_times();
+        // Twice or three times a day, an hour apart, or once.
+        let rule = |name: &str| match name {
+            "once in summer" => "FREQ=DAILY;COUNT=400",
+            "between two" => "FREQ=DAILY;BYHOUR=9,10,11;COUNT=400",
+            _ => "FREQ=DAILY;BYHOUR=9,10;COUNT=400",
+        };
+        let series = |name: &str, more: &str| {
+            calendar_with(&[(
+                name,
+                &format!(
+                    "DTSTART;TZID=Pacific Standard Time:20270105T090000\r\n\
+                     DTEND;TZID=Pacific Standard Time:20270105T093000\r\n\
+                     RRULE:{}{more}",
+                    rule(name)
+                ),
+            )])
+        };
+        let right = at("20270105T170000Z");
+        let here = at("20270105T090000");
+        let elsewhere = at("20270105T080000Z");
+        let utc = |ms: i64| {
+            chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .format("%Y%m%dT%H%M%SZ")
+                .to_string()
+        };
+        let left_out = "\r\nEXDATE;TZID=Pacific Standard Time:20270105T100000";
+        let cancelled = "\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:cancelled\r\nSTATUS:CANCELLED\r\n\
+             RECURRENCE-ID;TZID=Pacific Standard Time:20270105T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270105T100000";
+        // As the version before wrote it, and one between the two.
+        let by_this_clock = format!("\r\nEXDATE:{}", utc(at("20270105T100000")));
+        let between = format!("\r\nEXDATE:{}", utc(at("20270105T093000")));
+        let rows = [
+            // Read on a clock an hour ahead of the one it names.
+            ("between two", left_out.to_owned(), at("20270105T160000Z")),
+            ("left out", left_out.to_owned(), right),
+            ("left out here", left_out.to_owned(), here),
+            ("cancelled", cancelled.to_owned(), right),
+            ("by this clock", by_this_clock.clone(), here),
+            ("between", between, here),
+            // Read on a clock an hour ahead of UTC in January, two in July.
+            (
+                "between elsewhere",
+                "\r\nEXDATE:20270105T083000Z".to_owned(),
+                elsewhere,
+            ),
+            (
+                "summer",
+                "\r\nEXDATE:20270706T080000Z".to_owned(),
+                elsewhere,
+            ),
+            (
+                "once in summer",
+                "\r\nEXDATE:20270706T070000Z".to_owned(),
+                elsewhere,
+            ),
+        ];
+        for (name, more, stored) in &rows {
+            store(
+                &conn,
+                name,
+                &series(name, more),
+                &format!("starts_at = {stored}, rrule = '{}'", rule(name)),
+            );
+        }
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let copies: Vec<String> = conn
+            .prepare("SELECT ical_raw FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for ((name, more, _), copy) in rows.iter().zip(copies) {
+            let more = match *name {
+                "by this clock" => "\r\nEXDATE:20270105T180000Z",
+                "once in summer" => "\r\nEXDATE:20270706T160000Z",
+                _ => more,
+            };
+            assert_eq!(copy, series(name, more));
+        }
+    }
 }

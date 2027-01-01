@@ -9,7 +9,6 @@ use super::{
     property_is, repetition, split_value, windows_zones,
 };
 use crate::caldav::rrule::expand;
-use chrono::DateTime;
 use std::collections::HashMap;
 
 const SAME_MS: u64 = 60_000;
@@ -35,9 +34,13 @@ struct Series {
     rule: String,
     starts_at: i64,
     length: i64,
+    /// The calendar with the series alone, without the dates it leaves out.
+    /// They and the cancelled ones have a name as well.
+    all_dates: String,
     clock: SeriesClock,
-    /// How far the clock it was read on was from UTC at its start.
-    ahead: i64,
+    /// How far the clock it was read on was from UTC at its start. None for
+    /// this device's.
+    ahead: Option<i64>,
 }
 
 /// Whether `line` is in a zone known by its Windows name alone.
@@ -106,10 +109,13 @@ impl StoredTimes {
         if !times_by_windows_name(component, &zones) {
             return None;
         }
+        let here = read_here(component, event);
         let series = event
             .rrule
             .clone()
-            .filter(|_| !event.all_day)
+            // Stored right on another clock than this device's, its dates are
+            // right as well.
+            .filter(|_| !event.all_day && (here || event.starts_at_ms != stored))
             .and_then(|rule| {
                 let clock = SeriesClock::of(component, &zones);
                 let wall = clock.wall(event.starts_at_ms)?;
@@ -117,14 +123,15 @@ impl StoredTimes {
                     rule,
                     starts_at: event.starts_at_ms,
                     length: event.ends_at_ms.map_or(0, |end| end - event.starts_at_ms),
-                    ahead: wall.and_utc().timestamp_millis() - stored,
+                    all_dates: all_dates(&parts, component),
+                    ahead: (!here).then(|| wall.and_utc().timestamp_millis() - stored),
                     clock,
                 })
             });
         Some(Self {
             starts_at: event.starts_at_ms,
             ends_at: event.ends_at_ms,
-            read_here: read_here(component, event),
+            read_here: here,
             sequence: event.sequence,
             dtstamp_ms: event.dtstamp_ms,
             series,
@@ -147,10 +154,10 @@ impl StoredTimes {
         }
     }
 
-    /// The name now of the occurrence of the series in `raw` that was named
-    /// `was`. None for one that is named right, or not known.
-    pub(crate) fn name_now(&self, raw: &str, was: i64) -> Option<i64> {
-        self.series.as_ref()?.name_now(raw, was)
+    /// The name now of the occurrence of the series that was named `was`.
+    /// None for one that is named right, or not known with certainty.
+    pub(crate) fn name_now(&self, was: i64) -> Option<i64> {
+        self.series.as_ref()?.name_now(was)
     }
 
     /// `raw` with each occurrence of the series `uid` changed or left out
@@ -163,28 +170,36 @@ impl StoredTimes {
             .filter(|event| event.uid == uid)
             .filter_map(|event| event.recurrence_id_ms);
         let mut names = repetition(raw).1.into_iter().chain(changed);
-        names
-            .any(|was| series.name_now(raw, was).is_some())
-            .then(|| {
-                renamed_occurrences(raw, uid, |was| {
-                    series.name_now(raw, was).map_or(0, |now| was - now)
-                })
-            })?
+        names.any(|was| series.name_now(was).is_some()).then(|| {
+            renamed_occurrences(raw, uid, |was| {
+                series.name_now(was).map_or(0, |now| was - now)
+            })
+        })?
     }
 }
 
+/// The calendar with `series` alone, without the dates it leaves out.
+fn all_dates(parts: &CalendarParts, series: &Component) -> String {
+    let mut series = series.clone();
+    series.lines.retain(|line| !property_is(line, &["EXDATE"]));
+    let zones = parts.components.iter().filter(|it| it.kind == "VTIMEZONE");
+    CalendarParts {
+        properties: Vec::new(),
+        components: zones.cloned().chain([series]).collect(),
+    }
+    .render()
+}
+
 impl Series {
-    fn name_now(&self, raw: &str, was: i64) -> Option<i64> {
-        let read = DateTime::from_timestamp_millis(was + self.ahead)?.naive_utc();
-        let about = self.clock.instant(read)?;
-        let mut names: Vec<i64> = expand(
+    fn name_now(&self, was: i64) -> Option<i64> {
+        let names: Vec<i64> = expand(
             &self.rule,
             self.starts_at,
             self.length,
             false,
-            Some(raw),
-            about - 2 * DAY_MS,
-            about + 2 * DAY_MS,
+            Some(&self.all_dates),
+            was - 2 * DAY_MS,
+            was + 2 * DAY_MS,
         )?
         .into_iter()
         .map(|occurrence| occurrence.original)
@@ -192,15 +207,22 @@ impl Series {
         if names.iter().any(|name| name.abs_diff(was) < SAME_MS) {
             return None;
         }
-        // The clock it was read on may have changed on other days.
-        names.retain(|name| {
-            self.clock
-                .wall(*name)
-                .is_some_and(|wall| (wall - read).num_milliseconds().unsigned_abs() <= HOUR_MS)
-        });
-        match names[..] {
-            [name] => Some(name),
-            _ => None,
-        }
+        // When the clock it was read on had the one named so now.
+        let then = |name: i64| {
+            let wall = self.clock.wall(name)?;
+            match self.ahead {
+                Some(ahead) => Some(wall.and_utc().timestamp_millis() - ahead),
+                None => SeriesClock::device().instant(wall),
+            }
+        };
+        // Another clock than this device's may have changed on other days. So
+        // one that had that very time there isn't certain when another comes
+        // within an hour.
+        let most = if self.ahead.is_some() { HOUR_MS } else { 0 };
+        let mut near = names
+            .iter()
+            .copied()
+            .filter(|name| then(*name).is_some_and(|then| then.abs_diff(was) <= most));
+        near.next().filter(|_| near.next().is_none())
     }
 }
