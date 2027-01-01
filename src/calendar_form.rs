@@ -2021,7 +2021,10 @@ mod tests {
             let global = app.global::<CalendarDescription>();
             assert_eq!(global.get_scroll_y(), 0.0);
             assert_eq!(global.get_viewport_height(), viewport.geometry().height());
-            assert_eq!(global.get_editor_width(), viewport.geometry().width());
+            // The box's bar takes room beside the text.
+            let text = description_input(&app).geometry().width();
+            assert_eq!(global.get_editor_width(), text);
+            assert!(text < viewport.geometry().width());
 
             let scroll = viewport.downcast::<Flickable>().unwrap();
             scroll.content_y.set(LogicalLength::new(-400.0));

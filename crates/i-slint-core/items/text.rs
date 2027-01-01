@@ -1818,11 +1818,6 @@ impl TextCursorAffinity {
     pub(crate) fn is_before(self) -> bool {
         matches!(self, Self::PreviousCharacter | Self::LineEnd)
     }
-
-    /// The side of the letter there, also at the end of a line.
-    fn beside_a_letter(self) -> Self {
-        if self.is_before() { Self::PreviousCharacter } else { Self::NextCharacter }
-    }
 }
 
 #[derive(PartialEq)]
@@ -2141,6 +2136,31 @@ impl TextInput {
         )
     }
 
+    /// The side of `position` the cursor shows on once the text has changed there, if letters that
+    /// go from right to left are in its paragraph.
+    #[cfg(feature = "shared-parley")]
+    fn side_after_change(
+        self: Pin<&Self>,
+        position: i32,
+        window_adapter: &Rc<dyn WindowAdapter>,
+        self_rc: &ItemRc,
+    ) -> Option<TextCursorAffinity> {
+        // As in `place_in_bidi_text`
+        if self.is_password() || !self.preedit_text().is_empty() {
+            return None;
+        }
+        // A selection that starts at the cursor is behind it
+        if position < self.anchor_position_byte_offset() {
+            return None;
+        }
+        crate::textlayout::sharedparley::text_input_side_after_change(
+            window_adapter.renderer(),
+            self,
+            self_rc,
+            safe_byte_offset(position, &self.text()),
+        )
+    }
+
     /// Set `text` from an internal edit, keeping the `internal_text` mirror in sync so the
     /// change handler doesn't mistake this edit for an external assignment.
     fn set_text_internal(self: Pin<&Self>, text: SharedString) {
@@ -2194,9 +2214,13 @@ impl TextInput {
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) {
+        let affinity = TextCursorAffinity::NextCharacter;
+        #[cfg(feature = "shared-parley")]
+        let affinity =
+            self.side_after_change(new_position, window_adapter, self_rc).unwrap_or(affinity);
         self.set_cursor_position_with_affinity(
             new_position,
-            TextCursorAffinity::NextCharacter,
+            affinity,
             reset_preferred_x_pos,
             trigger_callbacks,
             window_adapter,
@@ -2653,9 +2677,7 @@ impl TextInput {
     pub fn visual_representation(self: Pin<&Self>) -> TextInputVisualRepresentation {
         let (text, composition) = self.text_with_preedit();
 
-        let mut cursor_affinity = self.cursor_affinity.get();
         let (preedit_range, selection_range, cursor_position) = if !composition.is_empty() {
-            cursor_affinity = cursor_affinity.beside_a_letter();
             // Where the composition was inserted, i.e. the cursor within the pre-composition text.
             let cursor_position = composition.start;
 
@@ -2698,7 +2720,7 @@ impl TextInput {
             preedit_range,
             selection_range,
             cursor_position,
-            cursor_affinity,
+            cursor_affinity: self.cursor_affinity.get(),
             text_without_password: None,
             text_color,
             cursor_color,
@@ -2728,9 +2750,15 @@ impl TextInput {
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) -> LogicalRect {
+        let affinity = if self.preedit_text().is_empty() {
+            self.cursor_affinity.get()
+        } else {
+            // The word that an input method is at starts there
+            TextCursorAffinity::NextCharacter
+        };
         self.cursor_rect_for_byte_offset(
             self.cursor_position(&self.text()),
-            self.cursor_affinity.get(),
+            affinity,
             window_adapter,
             self_rc,
         )

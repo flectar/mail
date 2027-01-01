@@ -1,0 +1,216 @@
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 813058db..17618bb5 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1818,11 +1818,6 @@ impl TextCursorAffinity {
+     pub(crate) fn is_before(self) -> bool {
+         matches!(self, Self::PreviousCharacter | Self::LineEnd)
+     }
+-
+-    /// The side of the letter there, also at the end of a line.
+-    fn beside_a_letter(self) -> Self {
+-        if self.is_before() { Self::PreviousCharacter } else { Self::NextCharacter }
+-    }
+ }
+ 
+ #[derive(PartialEq)]
+@@ -2141,6 +2136,31 @@ impl TextInput {
+         )
+     }
+ 
++    /// The side of `position` the cursor shows on once the text has changed there, if letters that
++    /// go from right to left are in its paragraph.
++    #[cfg(feature = "shared-parley")]
++    fn side_after_change(
++        self: Pin<&Self>,
++        position: i32,
++        window_adapter: &Rc<dyn WindowAdapter>,
++        self_rc: &ItemRc,
++    ) -> Option<TextCursorAffinity> {
++        // As in `place_in_bidi_text`
++        if self.is_password() || !self.preedit_text().is_empty() {
++            return None;
++        }
++        // A selection that starts at the cursor is behind it
++        if position < self.anchor_position_byte_offset() {
++            return None;
++        }
++        crate::textlayout::sharedparley::text_input_side_after_change(
++            window_adapter.renderer(),
++            self,
++            self_rc,
++            safe_byte_offset(position, &self.text()),
++        )
++    }
++
+     /// Set `text` from an internal edit, keeping the `internal_text` mirror in sync so the
+     /// change handler doesn't mistake this edit for an external assignment.
+     fn set_text_internal(self: Pin<&Self>, text: SharedString) {
+@@ -2194,9 +2214,13 @@ impl TextInput {
+         window_adapter: &Rc<dyn WindowAdapter>,
+         self_rc: &ItemRc,
+     ) {
++        let affinity = TextCursorAffinity::NextCharacter;
++        #[cfg(feature = "shared-parley")]
++        let affinity =
++            self.side_after_change(new_position, window_adapter, self_rc).unwrap_or(affinity);
+         self.set_cursor_position_with_affinity(
+             new_position,
+-            TextCursorAffinity::NextCharacter,
++            affinity,
+             reset_preferred_x_pos,
+             trigger_callbacks,
+             window_adapter,
+@@ -2653,9 +2677,7 @@ impl TextInput {
+     pub fn visual_representation(self: Pin<&Self>) -> TextInputVisualRepresentation {
+         let (text, composition) = self.text_with_preedit();
+ 
+-        let mut cursor_affinity = self.cursor_affinity.get();
+         let (preedit_range, selection_range, cursor_position) = if !composition.is_empty() {
+-            cursor_affinity = cursor_affinity.beside_a_letter();
+             // Where the composition was inserted, i.e. the cursor within the pre-composition text.
+             let cursor_position = composition.start;
+ 
+@@ -2698,7 +2720,7 @@ impl TextInput {
+             preedit_range,
+             selection_range,
+             cursor_position,
+-            cursor_affinity,
++            cursor_affinity: self.cursor_affinity.get(),
+             text_without_password: None,
+             text_color,
+             cursor_color,
+@@ -2728,9 +2750,15 @@ impl TextInput {
+         window_adapter: &Rc<dyn WindowAdapter>,
+         self_rc: &ItemRc,
+     ) -> LogicalRect {
++        let affinity = if self.preedit_text().is_empty() {
++            self.cursor_affinity.get()
++        } else {
++            // The word that an input method is at starts there
++            TextCursorAffinity::NextCharacter
++        };
+         self.cursor_rect_for_byte_offset(
+             self.cursor_position(&self.text()),
+-            self.cursor_affinity.get(),
++            affinity,
+             window_adapter,
+             self_rc,
+         )
+diff --git a/crates/i-slint-core/textlayout/sharedparley.rs b/crates/i-slint-core/textlayout/sharedparley.rs
+index 38a080cd..5eb8f9f3 100644
+--- a/crates/i-slint-core/textlayout/sharedparley.rs
++++ b/crates/i-slint-core/textlayout/sharedparley.rs
+@@ -556,9 +556,16 @@ pub fn draw_text_input(
+                 );
+ 
+                 if let Some((cursor_pos, cursor_width)) = cursor {
++                    // Behind the part of a word that an input method has so far
++                    let composed = &visual_representation.preedit_range;
++                    let side = if composed.start < cursor_pos && cursor_pos <= composed.end {
++                        layout.side_after_change(cursor_pos)
++                    } else {
++                        None
++                    };
+                     let mut cursor_rect = layout.cursor_rect_for_byte_offset(
+                         cursor_pos,
+-                        visual_representation.cursor_affinity,
++                        side.unwrap_or(visual_representation.cursor_affinity),
+                         cursor_width,
+                     );
+                     // A text from right to left starts at the edge it is clipped at
+@@ -924,6 +931,22 @@ pub(crate) fn text_input_cursor_after_key(
+     .unwrap_or(next)
+ }
+ 
++/// The side of `place` the cursor shows on once the text in front of it has changed. In a paragraph
++/// with letters that go from right to left it stays beside the letter that was typed, as the next
++/// letter of the text can begin at the far side of a word. Anywhere else this is `None`.
++pub(crate) fn text_input_side_after_change(
++    renderer: &(impl RendererSealed + ?Sized),
++    text_input: Pin<&crate::items::TextInput>,
++    item_rc: &crate::item_tree::ItemRc,
++    place: usize,
++) -> Option<crate::items::TextCursorAffinity> {
++    let size = LogicalSize::from_lengths(text_input.width(), text_input.height());
++    with_text_input_layout(renderer, text_input, item_rc, size, |text| {
++        text.layout.side_after_change(place)
++    })
++    .flatten()
++}
++
+ /// A `TextInput`'s laid-out text, lent to [`with_text_input_layout`]'s callback for one call.
+ #[allow(dead_code)]
+ pub struct TextInputLayout<'a> {
+diff --git a/crates/i-slint-core/textlayout/sharedparley/bidi_cursor.rs b/crates/i-slint-core/textlayout/sharedparley/bidi_cursor.rs
+index 88cbf8d6..b987fa2e 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/bidi_cursor.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/bidi_cursor.rs
+@@ -183,6 +183,20 @@ impl Layout {
+         gap.unwrap_or(cursor)
+     }
+ 
++    /// The side of `place` the cursor shows on once the text in front of it has changed, if letters
++    /// from right to left are in the paragraph. It stays beside the letter that was typed, which is
++    /// where the next one goes.
++    pub(super) fn side_after_change(&self, place: usize) -> Option<TextCursorAffinity> {
++        let paragraph = &self.paragraphs[self.paragraph_at(place)?];
++        let (_, line) = paragraph.bidi_line((place, TextCursorAffinity::NextCharacter))?;
++        let follows_a_letter = line.letters.iter().any(|letter| letter.range.start < place);
++        Some(if follows_a_letter {
++            TextCursorAffinity::PreviousCharacter
++        } else {
++            line.cursor(line.start).1
++        })
++    }
++
+     /// The cursor in the gap that is next on that side.
+     fn cursor_beside(&self, cursor: TextCursor, left: bool) -> Option<TextCursor> {
+         let index = self.paragraph_at(cursor.0)?;
+diff --git a/crates/i-slint-core/textlayout/sharedparley/tests.rs b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+index 3f115f74..1600b2f9 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/tests.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/tests.rs
+@@ -388,6 +388,32 @@ fn an_arrow_key_comes_by_every_place_of_a_mixed_text() {
+     }
+ }
+ 
++#[test]
++fn the_next_letter_goes_where_the_cursor_is() {
++    for text in &mixed_texts(4) {
++        let layout = layout_text(text);
++        for (at, letter) in text.char_indices().filter(|(_, letter)| letter.is_alphabetic()) {
++            // The same letter again, behind the first one
++            let typed = at + letter.len_utf8()..at + 2 * letter.len_utf8();
++            let longer = [&text[..typed.start], &text[at..]].concat();
++            let from_start = |layout: &Layout, text: &str, cursor| {
++                let start = after_key(layout, text, START, &TextCursorDirection::StartOfLine);
++                (drawn_at(layout, cursor).x - drawn_at(layout, start).x).abs()
++            };
++            let side = layout.side_after_change(typed.start).unwrap();
++            let shown = from_start(&layout, text, (typed.start, side));
++            let longer_layout = layout_text(&longer);
++            let [start, end] = [
++                (typed.start, TextCursorAffinity::NextCharacter),
++                (typed.end, TextCursorAffinity::PreviousCharacter),
++            ]
++            .map(|cursor| from_start(&longer_layout, &longer, cursor));
++            assert!((start.min(end) - shown).abs() < 1., "{letter:?} at {at} of {text:?}");
++        }
++    }
++    assert_eq!(layout_text("ab").side_after_change(1), None);
++}
++
+ #[test]
+ fn a_line_has_its_ends_where_another_direction_begins() {
+     // Only the last word goes below. The first line starts with digits, whose letters begin at
+@@ -414,6 +440,9 @@ fn a_line_has_its_ends_where_another_direction_begins() {
+     let start = after_key(&layout, text, START, &TextCursorDirection::StartOfLine);
+     assert_eq!(start, (0, TextCursorAffinity::LineStart));
+     assert!(drawn_at(&layout, START).x < drawn_at(&layout, start).x);
++    // That is where the cursor is with nothing in front of it. At a line break it goes on below
++    assert_eq!(layout.side_after_change(0), Some(start.1));
++    assert_eq!(layout.side_after_change(word), Some(TextCursorAffinity::NextCharacter));
+     // A press beside a line goes to its ends as well
+     let pressed = |x| layout.byte_offset_from_point(PhysicalPoint::new(x, 1.));
+     assert_eq!(pressed(1000.), start);

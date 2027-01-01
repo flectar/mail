@@ -337,19 +337,25 @@ fn an_arrow_key_moves_the_cursor_to_its_own_side() {
     }
 }
 
-#[test]
-fn an_arrow_key_comes_by_every_place_of_a_mixed_text() {
+/// Every text of up to that many letters, one of which goes from right to left at least.
+fn mixed_texts(length: usize) -> Vec<String> {
     let mut texts = vec![String::new()];
     let mut longest = 0..1;
-    for _ in 0..5 {
+    for _ in 0..length {
         for index in longest.clone() {
             let text = texts[index].clone();
             texts.extend(['a', '1', ' ', '\u{5d0}'].map(|letter| format!("{text}{letter}")));
         }
         longest = longest.end..texts.len();
     }
+    texts.retain(|text| text.contains('\u{5d0}'));
+    texts
+}
+
+#[test]
+fn an_arrow_key_comes_by_every_place_of_a_mixed_text() {
     let narrow = PhysicalLength::new(layout_text("aaa").paragraphs[0].layout.width());
-    for text in texts.iter().filter(|text| text.contains('\u{5d0}')) {
+    for text in &mixed_texts(5) {
         for layout in [layout_text(text), layout_wrapped_text(text, narrow)] {
             let goes_left = layout.paragraphs[0].goes_left;
             let (forward, back) = if goes_left {
@@ -383,6 +389,32 @@ fn an_arrow_key_comes_by_every_place_of_a_mixed_text() {
 }
 
 #[test]
+fn the_next_letter_goes_where_the_cursor_is() {
+    for text in &mixed_texts(4) {
+        let layout = layout_text(text);
+        for (at, letter) in text.char_indices().filter(|(_, letter)| letter.is_alphabetic()) {
+            // The same letter again, behind the first one
+            let typed = at + letter.len_utf8()..at + 2 * letter.len_utf8();
+            let longer = [&text[..typed.start], &text[at..]].concat();
+            let from_start = |layout: &Layout, text: &str, cursor| {
+                let start = after_key(layout, text, START, &TextCursorDirection::StartOfLine);
+                (drawn_at(layout, cursor).x - drawn_at(layout, start).x).abs()
+            };
+            let side = layout.side_after_change(typed.start).unwrap();
+            let shown = from_start(&layout, text, (typed.start, side));
+            let longer_layout = layout_text(&longer);
+            let [start, end] = [
+                (typed.start, TextCursorAffinity::NextCharacter),
+                (typed.end, TextCursorAffinity::PreviousCharacter),
+            ]
+            .map(|cursor| from_start(&longer_layout, &longer, cursor));
+            assert!((start.min(end) - shown).abs() < 1., "{letter:?} at {at} of {text:?}");
+        }
+    }
+    assert_eq!(layout_text("ab").side_after_change(1), None);
+}
+
+#[test]
 fn a_line_has_its_ends_where_another_direction_begins() {
     // Only the last word goes below. The first line starts with digits, whose letters begin at
     // the other side than the line does
@@ -408,6 +440,9 @@ fn a_line_has_its_ends_where_another_direction_begins() {
     let start = after_key(&layout, text, START, &TextCursorDirection::StartOfLine);
     assert_eq!(start, (0, TextCursorAffinity::LineStart));
     assert!(drawn_at(&layout, START).x < drawn_at(&layout, start).x);
+    // That is where the cursor is with nothing in front of it. At a line break it goes on below
+    assert_eq!(layout.side_after_change(0), Some(start.1));
+    assert_eq!(layout.side_after_change(word), Some(TextCursorAffinity::NextCharacter));
     // A press beside a line goes to its ends as well
     let pressed = |x| layout.byte_offset_from_point(PhysicalPoint::new(x, 1.));
     assert_eq!(pressed(1000.), start);

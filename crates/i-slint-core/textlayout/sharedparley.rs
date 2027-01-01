@@ -556,9 +556,16 @@ pub fn draw_text_input(
                 );
 
                 if let Some((cursor_pos, cursor_width)) = cursor {
+                    // Behind the part of a word that an input method has so far
+                    let composed = &visual_representation.preedit_range;
+                    let side = if composed.start < cursor_pos && cursor_pos <= composed.end {
+                        layout.side_after_change(cursor_pos)
+                    } else {
+                        None
+                    };
                     let mut cursor_rect = layout.cursor_rect_for_byte_offset(
                         cursor_pos,
-                        visual_representation.cursor_affinity,
+                        side.unwrap_or(visual_representation.cursor_affinity),
                         cursor_width,
                     );
                     // A text from right to left starts at the edge it is clipped at
@@ -922,6 +929,22 @@ pub(crate) fn text_input_cursor_after_key(
         text.layout.cursor_after_key(text.text, cursor, start..end, direction, extends, next)
     })
     .unwrap_or(next)
+}
+
+/// The side of `place` the cursor shows on once the text in front of it has changed. In a paragraph
+/// with letters that go from right to left it stays beside the letter that was typed, as the next
+/// letter of the text can begin at the far side of a word. Anywhere else this is `None`.
+pub(crate) fn text_input_side_after_change(
+    renderer: &(impl RendererSealed + ?Sized),
+    text_input: Pin<&crate::items::TextInput>,
+    item_rc: &crate::item_tree::ItemRc,
+    place: usize,
+) -> Option<crate::items::TextCursorAffinity> {
+    let size = LogicalSize::from_lengths(text_input.width(), text_input.height());
+    with_text_input_layout(renderer, text_input, item_rc, size, |text| {
+        text.layout.side_after_change(place)
+    })
+    .flatten()
 }
 
 /// A `TextInput`'s laid-out text, lent to [`with_text_input_layout`]'s callback for one call.

@@ -644,7 +644,7 @@ index 14903095..ce82ee4b 100644
 +    pub(super) goes_left: bool,
  }
 diff --git a/crates/i-slint-core/textlayout/sharedparley/tests.rs b/crates/i-slint-core/textlayout/sharedparley/tests.rs
-index eeb621d3..35f7a467 100644
+index 4dfad716..3f115f74 100644
 --- a/crates/i-slint-core/textlayout/sharedparley/tests.rs
 +++ b/crates/i-slint-core/textlayout/sharedparley/tests.rs
 @@ -5,6 +5,8 @@
@@ -656,7 +656,7 @@ index eeb621d3..35f7a467 100644
  
  fn paragraphs(text: &str) -> Vec<&str> {
      paragraph_ranges(text).map(|r| &text[r]).collect()
-@@ -204,6 +206,214 @@ fn test_cursor_affinity_at_soft_line_break() {
+@@ -204,6 +206,220 @@ fn test_cursor_affinity_at_soft_line_break() {
      assert!(upstream.origin.x > downstream.origin.x);
  }
  
@@ -791,19 +791,25 @@ index eeb621d3..35f7a467 100644
 +    }
 +}
 +
-+#[test]
-+fn an_arrow_key_comes_by_every_place_of_a_mixed_text() {
++/// Every text of up to that many letters, one of which goes from right to left at least.
++fn mixed_texts(length: usize) -> Vec<String> {
 +    let mut texts = vec![String::new()];
 +    let mut longest = 0..1;
-+    for _ in 0..5 {
++    for _ in 0..length {
 +        for index in longest.clone() {
 +            let text = texts[index].clone();
 +            texts.extend(['a', '1', ' ', '\u{5d0}'].map(|letter| format!("{text}{letter}")));
 +        }
 +        longest = longest.end..texts.len();
 +    }
++    texts.retain(|text| text.contains('\u{5d0}'));
++    texts
++}
++
++#[test]
++fn an_arrow_key_comes_by_every_place_of_a_mixed_text() {
 +    let narrow = PhysicalLength::new(layout_text("aaa").paragraphs[0].layout.width());
-+    for text in texts.iter().filter(|text| text.contains('\u{5d0}')) {
++    for text in &mixed_texts(5) {
 +        for layout in [layout_text(text), layout_wrapped_text(text, narrow)] {
 +            let goes_left = layout.paragraphs[0].goes_left;
 +            let (forward, back) = if goes_left {

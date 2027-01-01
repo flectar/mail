@@ -122,19 +122,25 @@ fn type_keys(ui: &FieldsHarness, text: &str) {
 /// that part is.
 fn caret(ui: &FieldsHarness, field: &ItemRc) -> (f32, f32) {
     let input = field.downcast::<TextInput>().unwrap();
-    let offset = input.as_pin_ref().cursor_position_byte_offset();
-    caret_at(ui, field, offset as usize)
+    let input = input.as_pin_ref();
+    let offset = input.cursor_position_byte_offset() as usize;
+    caret_at(ui, field, offset, input.cursor_position_affinity())
 }
 
-/// The same for a caret at `offset` in the text.
-fn caret_at(ui: &FieldsHarness, field: &ItemRc, offset: usize) -> (f32, f32) {
+/// The same for a caret at `offset` in the text, on that side of it.
+fn caret_at(
+    ui: &FieldsHarness,
+    field: &ItemRc,
+    offset: usize,
+    side: TextCursorAffinity,
+) -> (f32, f32) {
     let input = field.downcast::<TextInput>().unwrap();
     let adapter = WindowInner::from_pub(ui.window()).window_adapter();
     let rect = adapter.renderer().text_input_cursor_rect_for_byte_offset(
         input.as_pin_ref(),
         field,
         offset,
-        TextCursorAffinity::NextCharacter,
+        side,
     );
     let view = field
         .parent_item(ParentItemTraversalMode::StopAtPopups)
@@ -217,13 +223,35 @@ fn a_long_password_is_shown_to_its_end() {
 
 /// Shows a word that an input method is still at, as it does.
 fn compose(ui: &FieldsHarness, word: &str) {
+    compose_with_caret(ui, word, false);
+}
+
+fn compose_with_caret(ui: &FieldsHarness, word: &str, shows_caret: bool) {
+    let end = word.len() as i32;
     let event = InternalKeyEvent {
         event_type: KeyEventType::UpdateComposition,
         preedit_text: word.into(),
+        preedit_selection: shows_caret.then_some(end..end),
         ..InternalKeyEvent::default()
     };
     ui.window().dispatch_event(WindowEvent::internal(event));
     slint::platform::update_timers_and_animations();
+}
+
+/// Where the caret behind a word that an input method is at is drawn across
+/// the part of the field that shows, if it is. Slint tells nobody.
+fn composing_caret(ui: &FieldsHarness, field: &ItemRc, word: &str) -> Option<f32> {
+    let [with_caret, without] = [true, false].map(|shows_caret| {
+        compose_with_caret(ui, word, shows_caret);
+        ui.window().take_snapshot().unwrap()
+    });
+    let pixels = with_caret.as_slice().iter().zip(without.as_slice());
+    let first = pixels.into_iter().position(|(one, other)| one != other)?;
+    let view = field
+        .parent_item(ParentItemTraversalMode::StopAtPopups)
+        .unwrap();
+    let left = view.map_to_window(view.geometry().origin).x;
+    Some(first as f32 % with_caret.width() as f32 - left)
 }
 
 /// Phones compose each word, which the text has only once the word ends.
@@ -322,7 +350,7 @@ fn is_hebrew(text: &str) -> bool {
 /// just inside the edge that the text starts at.
 #[track_caller]
 fn assert_shows(ui: &FieldsHarness, field: &ItemRc, offset: usize, shows: bool) {
-    let (caret, view) = caret_at(ui, field, offset);
+    let (caret, view) = caret_at(ui, field, offset, TextCursorAffinity::NextCharacter);
     assert_eq!(
         (-1. ..=view).contains(&caret),
         shows,
@@ -408,13 +436,43 @@ fn a_word_being_composed_counts_where_it_stands() {
         for _ in after.chars() {
             press(&ui, Key::LeftArrow);
         }
-        compose(&ui, word.trim_end());
+        let drawn = composing_caret(&ui, &field, word.trim_end());
         let end = "Re: ".len() + word.trim_end().len();
-        assert_shows(&ui, &field, end, true);
+        let (caret, _) = caret_at(&ui, &field, end, TextCursorAffinity::PreviousCharacter);
+        assert!(
+            drawn.is_some_and(|drawn| (drawn - caret).abs() < 2.),
+            "from right to left {right_to_left}, in front of {after:?}, \
+             the caret is drawn at {drawn:?} and the word ends at {caret}"
+        );
         assert_shows(&ui, &field, 0, false);
         compose(&ui, "");
     }
     turn(&ui, false);
+}
+
+/// The next letter of the text can be at the far side of a word that runs the
+/// other way. The caret stays with what is typed.
+#[test]
+fn the_caret_stays_beside_what_is_typed() {
+    let (ui, _) = shown_harness();
+    for (text, letter) in [("ab אבג", "c"), ("ab cde", "א")] {
+        ui.set_subject("".into());
+        let field = focused(&ui, "Subject");
+        type_keys(&ui, text);
+        press(&ui, Key::Home);
+        for _ in 0.."ab ".len() {
+            press(&ui, Key::RightArrow);
+        }
+        let side = |offset, side| caret_at(&ui, &field, offset, side);
+        let behind = "ab ".len() + letter.len();
+        press(&ui, letter);
+        let typed = caret(&ui, &field);
+        assert_eq!(typed, side(behind, TextCursorAffinity::PreviousCharacter));
+        assert!(typed.0 < side(behind, TextCursorAffinity::NextCharacter).0);
+        press(&ui, Key::Backspace);
+        let deleted = side("ab ".len(), TextCursorAffinity::PreviousCharacter);
+        assert_eq!(caret(&ui, &field), deleted);
+    }
 }
 
 /// Another window comes to the front, or this one returns.

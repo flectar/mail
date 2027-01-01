@@ -556,6 +556,14 @@ the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
 
+`0078-the-cursor-beside-what-is-typed.patch` keeps the cursor of a `TextInput`
+beside the letter that was typed last, as Firefox does, also while an input
+method is at a word. After Backspace it is beside the letter that the next one
+deletes. Slint puts the cursor in front of the next letter of the text, which is
+at the far side of a word that goes the other way. This only acts on a paragraph
+with letters that go from right to left. Where a line wraps, the cursor still
+goes on below.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

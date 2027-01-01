@@ -183,6 +183,20 @@ impl Layout {
         gap.unwrap_or(cursor)
     }
 
+    /// The side of `place` the cursor shows on once the text in front of it has changed, if letters
+    /// from right to left are in the paragraph. It stays beside the letter that was typed, which is
+    /// where the next one goes.
+    pub(super) fn side_after_change(&self, place: usize) -> Option<TextCursorAffinity> {
+        let paragraph = &self.paragraphs[self.paragraph_at(place)?];
+        let (_, line) = paragraph.bidi_line((place, TextCursorAffinity::NextCharacter))?;
+        let follows_a_letter = line.letters.iter().any(|letter| letter.range.start < place);
+        Some(if follows_a_letter {
+            TextCursorAffinity::PreviousCharacter
+        } else {
+            line.cursor(line.start).1
+        })
+    }
+
     /// The cursor in the gap that is next on that side.
     fn cursor_beside(&self, cursor: TextCursor, left: bool) -> Option<TextCursor> {
         let index = self.paragraph_at(cursor.0)?;
