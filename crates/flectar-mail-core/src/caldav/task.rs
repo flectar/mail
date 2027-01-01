@@ -3772,6 +3772,9 @@ mod tests {
         TakenOut,
         /// The organizer has the answer by mail.
         TakenOutAndMailed,
+        /// The server is asked for the event and something else answers, with
+        /// this status and text.
+        NotTold(u16, &'static str),
         /// The server has the date again since the last sync.
         BackAgain,
         /// As the last, and the copy here lacked it already as the user
@@ -3832,21 +3835,34 @@ mod tests {
         };
         let event_id = served.db.write(answer).await.unwrap();
         let mut events = served.bus.subscribe();
+        let due = |conn: &mut rusqlite::Connection| {
+            conn.execute("UPDATE pending_actions SET not_before = NULL", [])?;
+            Ok(())
+        };
+        if let NotTold(status, text) = case {
+            *server.reads.lock().unwrap() = Some((status, text));
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+            *server.reads.lock().unwrap() = None;
+            while let Ok(event) = events.try_recv() {
+                let gone = matches!(event, CoreEvent::AnsweredDateGone { .. });
+                assert!(!gone, "{case:?}");
+            }
+            served.db.write(due).await.unwrap();
+        }
         if matches!(case, BackAgain | InvitedAgain) {
             server.rewrite(RULE, HAS_IT);
-            *server.refuses.lock().unwrap() = Some((412, ""));
-            // Answers go before the pull, which brings the date here.
+            // Answers go before the pull, which brings the date here. The
+            // server takes none over an older version.
             cycle.run(&mut lists, Check::Asked).await.unwrap();
-            *server.refuses.lock().unwrap() = None;
-            let due = |conn: &mut rusqlite::Connection| {
-                conn.execute("UPDATE pending_actions SET not_before = NULL", [])?;
-                Ok(())
-            };
+            assert!(server.puts.lock().unwrap().is_empty(), "{case:?}");
             served.db.write(due).await.unwrap();
         }
         cycle.run(&mut lists, Check::Asked).await.unwrap();
 
-        let ended = matches!(case, TakenOut | TakenOutAndMailed | DeletionFailed);
+        let ended = matches!(
+            case,
+            TakenOut | TakenOutAndMailed | DeletionFailed | NotTold(..)
+        );
         let puts = server.puts.lock().unwrap().clone();
         assert_eq!(puts.len(), usize::from(!ended), "{case:?} {puts:?}");
         for put in &puts {
@@ -3878,7 +3894,7 @@ mod tests {
                 told.push(event_id);
             }
         }
-        let expected = if matches!(case, TakenOut | DeletionFailed) {
+        let expected = if matches!(case, TakenOut | DeletionFailed | NotTold(..)) {
             vec![event_id]
         } else {
             Vec::new()
@@ -3891,6 +3907,22 @@ mod tests {
         answers_the_second_date(Case::Stands).await;
         answers_the_second_date(Case::TakenOut).await;
         answers_the_second_date(Case::DeletionFailed).await;
+    }
+
+    /// An answer that doesn't bring the event says nothing of its dates.
+    #[tokio::test]
+    async fn an_answer_ends_only_once_its_server_gave_the_event() {
+        const OTHER: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:other\r\n\
+            DTSTART:20270801T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        for (status, text) in [
+            (200, "<html>Sign in to this network</html>"),
+            (200, OTHER),
+            (200, ""),
+            (204, ""),
+            (404, ""),
+        ] {
+            answers_the_second_date(Case::NotTold(status, text)).await;
+        }
     }
 
     #[tokio::test]

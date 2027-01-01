@@ -52,6 +52,8 @@ pub(crate) struct Server {
     pub(crate) loses: Mutex<Option<&'static str>>,
     /// Someone deleted the events of all its calendars.
     pub(crate) emptied: Mutex<bool>,
+    /// What it answers instead to a GET, as a network in between may.
+    pub(crate) reads: Mutex<Option<(u16, &'static str)>>,
 }
 
 impl Server {
@@ -198,7 +200,15 @@ impl Server {
         )
     }
 
-    pub(crate) fn answer(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+    /// Its answer. It takes a change only over the version that `over`
+    /// names, the If-Match of the request.
+    pub(crate) fn answer(
+        &self,
+        method: &str,
+        path: &str,
+        over: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
         self.seen.lock().unwrap().push(format!("{method} {path}"));
         if method == "PROPFIND" {
             if let Some(instead) = self.instead.lock().unwrap().get(path) {
@@ -237,6 +247,9 @@ impl Server {
         };
         match method {
             "PROPFIND" => (207, multistatus(&self.calendar(calendar, name, false))),
+            "GET" if let Some((status, body)) = *self.reads.lock().unwrap() => {
+                (status, body.to_owned())
+            }
             "GET" if !emptied => (200, text()),
             "PUT" | "DELETE" if emptied => (404, String::new()),
             "REPORT" if emptied && body.contains("sync-collection") => (
@@ -256,6 +269,9 @@ impl Server {
             "PUT" | "DELETE" => {
                 if let Some((status, body)) = *self.refuses.lock().unwrap() {
                     return (status, body.to_owned());
+                }
+                if over.is_some_and(|over| over != format!("\"{version}\"")) {
+                    return (412, String::new());
                 }
                 if method == "PUT" {
                     self.puts.lock().unwrap().push(body.to_owned());
@@ -326,12 +342,16 @@ impl Transport for Server {
         method: &str,
         url: &str,
         _depth: Option<&str>,
-        _extra: &[(&str, &str)],
+        extra: &[(&str, &str)],
         body: Option<String>,
     ) -> Result<DavResponse> {
         let url = url::Url::parse(url).unwrap();
         let path = percent_encoding::percent_decode_str(url.path()).decode_utf8_lossy();
-        let (status, body) = self.answer(method, &path, &body.unwrap_or_default());
+        let over = extra
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("if-match"))
+            .map(|(_, version)| *version);
+        let (status, body) = self.answer(method, &path, over, &body.unwrap_or_default());
         match status {
             401 => Err(CoreError::NeedsReauth),
             0 => Err(CoreError::Offline),
@@ -2075,7 +2095,12 @@ pub(crate) fn serve_on(listener: tokio::net::TcpListener, server: Arc<Server>) -
             let mut words = head.split(' ');
             let (method, path) = (words.next().unwrap(), words.next().unwrap());
             let sent = String::from_utf8_lossy(&request[body..]);
-            let (mut status, body) = server.answer(method, path, &sent);
+            let over = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("if-match"))
+                .map(|(_, version)| version.trim());
+            let (mut status, body) = server.answer(method, path, over, &sent);
             let takes = *server.takes.lock().unwrap();
             tokio::time::sleep(takes).await;
             while server

@@ -2478,6 +2478,78 @@ async fn save_all_queues_the_date_again_while_its_first_change_goes_up() {
     }
 }
 
+/// As the last, up to the server. Whether it takes the first change, refuses
+/// it or its answer is lost, it has in the end what was saved last.
+#[tokio::test]
+async fn save_all_leaves_the_server_with_what_was_saved_last() {
+    use crate::caldav::listing::tests::{Server, connected, serve};
+    use std::sync::Arc;
+    for first in ["taken", "refused", "lost"] {
+        let temp = tempfile::tempdir().unwrap();
+        let secrets = temp.path().join("credentials.json");
+        let secrets = crate::credentials::DevelopmentFileCredentialStore::new(secrets);
+        let core =
+            Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), Arc::new(secrets))
+                .await
+                .unwrap();
+        core.db
+            .write(|conn| {
+                crate::db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let server = Arc::new(Server::with(&["work"]));
+        connected(&core.calendar_db, &serve(server.clone()).await).await;
+        let ctx = core.sync_ctx();
+        let slot = crate::accounts::credentials::Slot::CaldavPassword(1);
+        ctx.credentials.store(1, slot, "secret").unwrap();
+        caldav::task::run_cycle(&ctx).await;
+
+        let before = core.list_events(0, 2_000_000_000_000).await.unwrap()[1].clone();
+        let mut args = unchanged_edit(&before);
+        args.occurrence = before.recurrence_id;
+        args.summary = "First".into();
+        args.location = Some("Room 1".into());
+        core.update_event(args.clone()).await.unwrap();
+        *server.holds.lock().unwrap() = Some("PUT");
+        *server.refuses.lock().unwrap() = (first == "refused").then_some((500, ""));
+        *server.loses.lock().unwrap() = (first == "lost").then_some("PUT");
+        server.seen();
+        let again = async {
+            while !server.seen().iter().any(|seen| seen.starts_with("PUT")) {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            args.series = true;
+            args.summary = "Final".into();
+            core.update_event(args).await.unwrap();
+            *server.refuses.lock().unwrap() = None;
+            *server.holds.lock().unwrap() = None;
+        };
+        tokio::join!(caldav::task::run_cycle(&ctx), again);
+        for _ in 0..3 {
+            let due = |conn: &mut rusqlite::Connection| {
+                conn.execute("UPDATE pending_actions SET not_before = NULL", [])?;
+                Ok(())
+            };
+            core.calendar_db.write(due).await.unwrap();
+            caldav::task::run_cycle(&ctx).await;
+        }
+
+        let puts = server.puts.lock().unwrap().clone();
+        let last = puts.last().unwrap();
+        assert!(!last.contains("SUMMARY:First"), "{first} {last}");
+        assert_eq!(last.matches("SUMMARY:Final").count(), 2, "{first} {last}");
+        assert!(last.contains("LOCATION:Room 1"), "{first} {last}");
+        let waiting = core
+            .calendar_db
+            .read(|conn| repo::actions::waiting_occurrences(conn, 1))
+            .await
+            .unwrap();
+        assert!(waiting.is_empty(), "{first} {waiting:?}");
+    }
+}
+
 #[tokio::test]
 async fn series_move_retargets_other_pending_edits_and_deletions() {
     let raw = EVENT.replace(
