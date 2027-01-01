@@ -515,8 +515,7 @@ export component IconButton inherits Rectangle {
             // A menu that opens on the press leaves the cursor where it is.
             if !(ControlMetrics.menus-on-press && root.opens-menu) {
                 if root.leaves-keys && FormFocus.page-has-keys {
-                    // As taking the focus does.
-                    FormFocus.finish-word();
+                    FormFocus.leave-keys();
                 } else if root.focus-on-click {
                     keyboard.focus();
                 }

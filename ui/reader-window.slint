@@ -103,6 +103,7 @@ export component ReaderWindow inherits Window {
         }
 
         pane := BoundReadingPane {
+            got-keys => { self.focus-content(); }
             x: 0px;
             y: 0px;
             width: parent.width;

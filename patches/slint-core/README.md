@@ -430,6 +430,13 @@ the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
 
+`0073-ask-who-gets-a-key-without-a-focus.patch` lets the application say who
+gets a key that is pressed while nothing has the focus. A control that goes
+away takes the focus with it, and no key reached a shortcut then until a click.
+The application gets the items that were around the control, as the control
+itself can't be asked any more. It is asked at the key and not as the control
+goes, so nothing moves while a screen reader still speaks.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 

@@ -606,6 +606,9 @@ struct WindowPinnedFields {
     popups_generation: Property<u32>,
 }
 
+/// See [`WindowInner::ask_when_focus_is_lost()`].
+pub type FocusLostHandler = Rc<dyn Fn(&crate::input::KeyEvent, &[ItemWeak])>;
+
 /// The outcome of dispatching a [`MouseEvent`] through [`WindowInner::process_mouse_input`].
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct MouseDispatchResult {
@@ -733,6 +736,9 @@ pub struct WindowInner {
     pub focus_item: RefCell<crate::item_tree::ItemWeak>,
     focus_item_visibility_tracker: ChangeTracker,
     focus_item_position_tracker: ChangeTracker,
+    /// The items around the one that had the focus last, the closest first
+    around_focus_item: RefCell<Vec<ItemWeak>>,
+    focus_lost_handler: RefCell<Option<FocusLostHandler>>,
     /// The last text that was sent to the input method
     pub(crate) last_ime_text: RefCell<SharedString>,
     /// Don't let ComponentContainers's instantiation change the focus.
@@ -833,6 +839,8 @@ impl WindowInner {
             focus_item: Default::default(),
             focus_item_visibility_tracker: Default::default(),
             focus_item_position_tracker: Default::default(),
+            around_focus_item: Default::default(),
+            focus_lost_handler: Default::default(),
             last_ime_text: Default::default(),
             cursor_blinker: Default::default(),
             active_popups: Default::default(),
@@ -859,6 +867,7 @@ impl WindowInner {
         self.focus_item_visibility_tracker.clear();
         self.focus_item_position_tracker.clear();
         self.focus_item.replace(Default::default());
+        self.around_focus_item.take();
         self.mouse_input_state.replace(Default::default());
         self.buttons_blocked_by_menu.set(0);
         self.touch_state.replace(Default::default());
@@ -1657,6 +1666,17 @@ impl WindowInner {
             item = None;
         }
 
+        // The control that had the focus is gone. The application can say who gets this key.
+        if item.is_none() && internal_key_event.event_type == KeyEventType::KeyPressed {
+            let handler = self.focus_lost_handler.borrow().clone();
+            if let Some(handler) = handler {
+                let around = self.around_focus_item.borrow().clone();
+                handler(&internal_key_event.key_event, &around);
+                self.ensure_tree_instantiated();
+                item = self.focus_item.borrow().upgrade();
+            }
+        }
+
         let item_list = {
             let mut tmp = Vec::new();
             let mut item = item.clone();
@@ -1931,7 +1951,23 @@ impl WindowInner {
         }
     }
 
+    /// Calls `handler` when a key is pressed while nothing has the focus, before the key is
+    /// delivered. It gets the items around the one that had the focus last, the closest first,
+    /// some of which can be gone too. The key goes to the item it gives the focus to.
+    pub fn ask_when_focus_is_lost(&self, handler: FocusLostHandler) {
+        self.focus_lost_handler.replace(Some(handler));
+    }
+
     fn track_focus_item(&self, item: &ItemRc) {
+        // What is around the item can't be found once it is gone
+        let mut around = Vec::new();
+        let mut parent = item.parent_item(ParentItemTraversalMode::FindAllParents);
+        while let Some(item) = parent {
+            around.push(item.downgrade());
+            parent = item.parent_item(ParentItemTraversalMode::FindAllParents);
+        }
+        self.around_focus_item.replace(around);
+
         // Track visibility
         let visibility_clips = item.visibility_clips();
         self.focus_item_visibility_tracker.init(

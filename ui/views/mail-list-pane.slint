@@ -478,7 +478,15 @@ component EarlierMailRow inherits Rectangle {
 
 // A focus scope only so message shortcuts work from anywhere in the pane.
 export component MailListPane inherits FocusScope {
-    enabled: false;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    // A control of the pane went away with the focus (src/form_focus.rs).
+    callback got-keys();
+    changed has-focus => {
+        if self.has-focus { root.got-keys(); }
+        // Something lies over it.
+        if self.has-focus { self.clear-focus(); }
+    }
     in property <bool> compact: false;
     // Phones check mail by pulling the list down.
     private property <bool> pull-refreshes: root.compact && PullRefresh.native;

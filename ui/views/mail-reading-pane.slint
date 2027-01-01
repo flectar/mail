@@ -1156,7 +1156,15 @@ component ThreadMessageHeader inherits Rectangle {
 
 // A focus scope only so message shortcuts work from anywhere in the reader.
 export component MailReadingPane inherits FocusScope {
-    enabled: false;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    // A control of the pane went away with the focus (src/form_focus.rs).
+    callback got-keys();
+    changed has-focus => {
+        if self.has-focus { root.got-keys(); }
+        // Something lies over it.
+        if self.has-focus { self.clear-focus(); }
+    }
     in property <bool> compact: false;
     in property <bool> full-width: false;
     // Whether this pane is on screen, not behind the list of a single pane.

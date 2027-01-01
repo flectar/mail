@@ -3,7 +3,7 @@ use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, accessible_descendents,
     accessible_focus_delegate_position, nearest_accessible_item,
 };
-use i_slint_core::input::TouchPhase;
+use i_slint_core::input::{FocusReason, TouchPhase};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
@@ -41,6 +41,9 @@ slint::slint! {
     export { ReaderUi, ReaderWindows }
     export { LocalMailUi } from "../ui/local-mail.slint";
     export { QuickReply } from "../ui/quick-reply.slint";
+    import { Notice } from "../ui/notice.slint";
+    export { Notice }
+    import { NoticeToast } from "../ui/components/notice-toast.slint";
 
     export component MailKeyboardHarness inherits Window {
         preferred-width: 500px;
@@ -198,6 +201,11 @@ slint::slint! {
             background: AppTheme.surface;
         }
         text := TextInput { visible: root.covered || root.writing; x: 0px; y: 0px; width: 100px; height: 20px; text <=> root.written; }
+        if Notice.shown : NoticeToast {
+            text: "Conversation archived";
+            y: parent.height - self.height - 20px;
+            width: 400px;
+        }
     }
 
     // The app makes a new mail view when it comes back to mail.
@@ -2739,7 +2747,35 @@ fn a_begun_reply_stays_in_another_layout() {
     assert!(!card(), "under another message");
 }
 
+/// How a button is pressed.
+#[derive(Clone, Copy, Debug)]
+enum By {
+    Mouse,
+    Keyboard,
+}
+
 impl Mail {
+    fn named(&self, label: &str) -> Option<ItemRc> {
+        find(self.ui.window(), AccessibleStringProperty::Label, label)
+    }
+
+    fn press_button(&self, label: &str, by: By) {
+        match by {
+            By::Mouse => self.click(label),
+            By::Keyboard => {
+                let item = self.named(label).unwrap_or_else(|| panic!("no {label}"));
+                WindowInner::from_pub(self.ui.window()).set_focus_item(
+                    &item,
+                    true,
+                    FocusReason::TabNavigation,
+                );
+                self.settle();
+                key(self.ui.window(), slint::platform::Key::Return);
+                self.settle();
+            }
+        }
+    }
+
     fn start_in(&self, message: bool) {
         self.ui.invoke_focus_list();
         self.settle();
@@ -2781,4 +2817,135 @@ fn a_click_above_the_message_leaves_the_keys() {
             mail.key_goes_to(message, label);
         }
     }
+}
+
+/// Tab and Return press a button without leaving it, until it goes away with
+/// the message. The list has the keys then.
+#[test]
+fn a_button_pressed_by_keyboard_keeps_the_keys_while_it_is_there() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    mail.start_in(false);
+    mail.press_button("Archive message", By::Keyboard);
+    key(ui.window(), slint::platform::Key::Return);
+    assert_eq!(mail.done(), ["archive the open one"; 2]);
+    ui.set_reader_empty(true);
+    mail.settle();
+    mail.key_goes_to(false, "without a message");
+}
+
+/// A click above the message takes the keys from a button that still has them
+/// from before, and a field keeps them (#2154).
+#[test]
+fn a_click_above_the_message_frees_the_keys_of_a_button() {
+    let mail = Mail::new();
+    let window = WindowInner::from_pub(mail.ui.window());
+    for message in [false, true] {
+        mail.start_in(message);
+        let other = mail.named("Move to trash").unwrap();
+        window.set_focus_item(&other, true, FocusReason::TabNavigation);
+        mail.settle();
+        mail.click("Archive message");
+        assert_eq!(mail.done().len(), 1);
+        mail.key_goes_to(message, &format!("message: {message}"));
+    }
+    key(mail.ui.window(), "/");
+    mail.settle();
+    mail.click("Archive message");
+    assert_eq!(mail.done().len(), 1);
+    mail.type_in("a");
+    assert_eq!(mail.ui.get_query(), "a");
+}
+
+/// What had the keys before a notice has them after it (#2159).
+#[test]
+fn a_closed_notice_leaves_the_keys() {
+    let mail = Mail::new();
+    let notice = mail.ui.global::<Notice>();
+    let weak = mail.ui.as_weak();
+    notice.on_dismiss(move || {
+        weak.unwrap().global::<Notice>().set_shown(false);
+    });
+    for message in [false, true] {
+        for by in [By::Mouse, By::Keyboard] {
+            mail.start_in(message);
+            notice.set_shown(true);
+            mail.settle();
+            mail.press_button("Close", by);
+            assert!(!notice.get_shown());
+            mail.key_goes_to(message, &format!("{by:?}, message: {message}"));
+        }
+    }
+}
+
+/// The message has the keys once its source or its text is closed (#1445).
+#[test]
+fn the_message_has_the_keys_after_its_source() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    for by in [By::Mouse, By::Keyboard] {
+        mail.start_in(false);
+        ui.set_source_mode(true);
+        mail.settle();
+        key(ui.window(), slint::platform::Key::F6);
+        mail.press_button("Show email", by);
+        assert!(!ui.get_source_mode());
+        mail.key_goes_to(true, &format!("source, {by:?}"));
+
+        mail.start_in(false);
+        ui.set_text_mode(true);
+        mail.settle();
+        key(ui.window(), slint::platform::Key::F6);
+        mail.press_button("Show rendered email", by);
+        assert!(!ui.get_text_mode());
+        mail.key_goes_to(true, &format!("text, {by:?}"));
+    }
+}
+
+/// The find bar's own button closes it, and the message has the keys (#1304).
+#[test]
+fn the_message_has_the_keys_after_find() {
+    let mail = Mail::new();
+    let reader = mail.ui.global::<EmailReader>();
+    reader.set_available(true);
+    for by in [By::Mouse, By::Keyboard] {
+        mail.start_in(false);
+        mail.click("Find in message");
+        assert!(reader.get_find_open());
+        mail.press_button("Close find", by);
+        assert!(!reader.get_find_open());
+        mail.key_goes_to(true, &format!("{by:?}"));
+    }
+}
+
+/// A key still held from pressing a button that went away does nothing, and
+/// neither does a modifier alone. The next key acts.
+#[test]
+fn a_held_key_goes_nowhere_after_its_button() {
+    let mail = Mail::new();
+    let ui = &mail.ui;
+    let opened = Rc::new(Cell::new(0));
+    let count = opened.clone();
+    ui.on_selected(move |_| count.set(count.get() + 1));
+    mail.start_in(false);
+    let notice = ui.global::<Notice>();
+    let weak = ui.as_weak();
+    notice.on_dismiss(move || {
+        weak.unwrap().global::<Notice>().set_shown(false);
+    });
+    notice.set_shown(true);
+    mail.settle();
+    mail.press_button("Close", By::Keyboard);
+    let text: slint::SharedString = slint::platform::Key::Return.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressRepeated { text });
+    key(ui.window(), slint::platform::Key::Shift);
+    mail.settle();
+    assert_eq!(opened.get(), 0);
+    let focus = WindowInner::from_pub(ui.window())
+        .focus_item
+        .borrow()
+        .upgrade();
+    assert!(focus.is_none(), "nothing moved");
+    mail.key_goes_to(false, "the next key");
 }

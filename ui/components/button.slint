@@ -144,7 +144,7 @@ export component Button inherits Rectangle {
             if root.focus-on-click && !(ControlMetrics.menus-on-press && root.opens-menu) {
                 keyboard.focus();
             } else if !root.focus-on-click {
-                FormFocus.finish-word();
+                FormFocus.leave-keys();
             }
             keyboard.pointer-activated();
             root.clicked();
