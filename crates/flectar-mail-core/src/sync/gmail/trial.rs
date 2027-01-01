@@ -86,7 +86,33 @@ struct Comparison {
     same: usize,
     gone: usize,
     differ: BTreeMap<String, usize>,
+    /// How they differ, by the column and the kind.
+    kinds: BTreeMap<(String, String), usize>,
 }
+
+/// A value of the store, in an order.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Held {
+    Nothing,
+    Number(i64),
+    Words(String),
+    Bytes(Vec<u8>),
+}
+
+impl From<Sql> for Held {
+    fn from(value: Sql) -> Self {
+        match value {
+            Sql::Null => Self::Nothing,
+            Sql::Integer(number) => Self::Number(number),
+            Sql::Real(number) => Self::Words(number.to_string()),
+            Sql::Text(words) => Self::Words(words),
+            Sql::Blob(bytes) => Self::Bytes(bytes),
+        }
+    }
+}
+
+/// What the store has of a message, by the table and the column.
+type Fields = BTreeMap<String, Vec<Held>>;
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
@@ -398,6 +424,11 @@ fn written(state: &State) -> String {
         ));
         for (field, count) in &compared.differ {
             line(format!("  {field} differs in {count}"));
+            for ((of, kind), count) in &compared.kinds {
+                if of == field {
+                    line(format!("    {count} x {kind}"));
+                }
+            }
         }
     }
     line(String::new());
@@ -622,11 +653,15 @@ async fn compare_in(
             let (one, two) = (id.clone(), id.clone());
             let here = ctx.db.read(move |conn| fields(conn, account_id, &one));
             let there = other.db.read(move |conn| fields(conn, account_id, &two));
-            let differ = different(&here.await?, &there.await?);
+            let (here, there) = (here.await?, there.await?);
+            let differ = different(&here, &there);
             if let Some(compared) = &mut state().compared {
                 compared.messages += 1;
                 compared.same += usize::from(differ.is_empty());
                 for field in differ {
+                    for kind in kinds(&field, &here, &there) {
+                        *compared.kinds.entry((field.clone(), kind)).or_default() += 1;
+                    }
                     *compared.differ.entry(field).or_default() += 1;
                 }
             }
@@ -734,12 +769,8 @@ const OWN: [&str; 17] = [
 ];
 
 /// All that a store has of the message `id`, by the table and the column.
-fn fields(
-    conn: &mut Connection,
-    account_id: i64,
-    id: &str,
-) -> Result<BTreeMap<String, Vec<String>>> {
-    let mut found = BTreeMap::<String, Vec<String>>::new();
+fn fields(conn: &mut Connection, account_id: i64, id: &str) -> Result<Fields> {
+    let mut found = Fields::new();
     let local: Option<i64> = conn
         .query_row(
             "SELECT id FROM messages WHERE account_id = ?1 AND gm_msgid = ?2",
@@ -765,13 +796,8 @@ fn fields(
                 if OWN.contains(&name.as_str()) && !(table == "messages" && name == "message_id") {
                     continue;
                 }
-                let value = match row.get::<_, Sql>(at)? {
-                    // IMAP tells the time of arrival in whole seconds.
-                    Sql::Integer(time) if name == "internal_date" => format!("{}", time / 1000),
-                    value => format!("{value:?}"),
-                };
                 let field = found.entry(format!("{table}.{name}")).or_default();
-                field.push(value);
+                field.push(row.get::<_, Sql>(at)?.into());
             }
         }
     }
@@ -790,33 +816,137 @@ fn fields(
         ),
     ] {
         let mut names = conn.prepare(sql)?;
-        let names = names.query_map([local], |row| row.get::<_, String>(0))?;
+        let names = names.query_map([local], |row| Ok(Held::Words(row.get(0)?)))?;
         found.insert(what.into(), names.collect::<rusqlite::Result<_>>()?);
     }
     Ok(found)
 }
 
-fn different(
-    here: &BTreeMap<String, Vec<String>>,
-    there: &BTreeMap<String, Vec<String>>,
-) -> Vec<String> {
-    let sorted = |fields: &BTreeMap<String, Vec<String>>, name: &str| {
-        let mut values = fields.get(name).cloned().unwrap_or_default();
-        values.sort_unstable();
-        values
-    };
+const ARRIVED: &str = "messages.internal_date";
+
+/// The values of a column, in an order that doesn't depend on the rows'.
+fn sorted(fields: &Fields, name: &str) -> Vec<Held> {
+    let mut values = fields.get(name).cloned().unwrap_or_default();
+    if name == ARRIVED {
+        // IMAP tells the time of arrival in whole seconds.
+        for value in &mut values {
+            if let Held::Number(time) = value {
+                *time = time.div_euclid(1000);
+            }
+        }
+    }
+    values.sort_unstable();
+    values
+}
+
+/// The columns in which the message over IMAP, `here`, isn't as the API has
+/// it.
+fn different(here: &Fields, there: &Fields) -> Vec<String> {
+    let by_part = |value: &Held| matches!(value, Held::Words(name) if name.contains(crate::mime::as_gmail::PART_NAME));
     here.keys()
         .chain(there.keys().filter(|name| !here.contains_key(*name)))
         .filter(|name| {
             let here = sorted(here, name);
             // A file is named by its part here, and loads by that name.
-            let mut named = here.iter().filter(|value| *value != "Null").peekable();
-            let by_part = named.peek().is_some()
-                && named.all(|value| value.contains(crate::mime::as_gmail::PART_NAME));
+            let mut named = here
+                .iter()
+                .filter(|value| **value != Held::Nothing)
+                .peekable();
+            let by_part = named.peek().is_some() && named.all(by_part);
             !by_part && here != sorted(there, name)
         })
         .cloned()
         .collect()
+}
+
+/// How the column `name` differs, without what it says.
+fn kinds(name: &str, here: &Fields, there: &Fields) -> Vec<String> {
+    if name == ARRIVED {
+        return vec![apart(here, there)];
+    }
+    let (one, two) = (sorted(here, name), sorted(there, name));
+    if one.len() != two.len() {
+        let (one, two) = (one.len(), two.len());
+        return vec![format!("IMAP has {one} of them, the API {two}")];
+    }
+    let pairs = one.iter().zip(&two).filter(|(one, two)| one != two);
+    pairs.map(|(one, two)| kind(one, two)).collect()
+}
+
+/// How far the times of arrival are apart, and whether one of them is the
+/// time the message names itself.
+fn apart(here: &Fields, there: &Fields) -> String {
+    let time = |fields: &Fields, name: &str| match fields.get(name).map(Vec::as_slice) {
+        Some([Held::Number(time)]) => Some(*time),
+        _ => None,
+    };
+    let (Some(one), Some(two)) = (time(here, ARRIVED), time(there, ARRIVED)) else {
+        return "one of them has no time".into();
+    };
+    let by = one.abs_diff(two);
+    let steps = [
+        (1_000, "a second"),
+        (2_000, "2 seconds"),
+        (10_000, "10 seconds"),
+        (60_000, "a minute"),
+        (3_600_000, "an hour"),
+        (86_400_000, "a day"),
+        (31 * 86_400_000, "31 days"),
+    ];
+    let step = steps.iter().find(|(most, _)| by <= *most);
+    let by = step.map_or("by more than 31 days".into(), |(_, most)| {
+        format!("by up to {most}")
+    });
+    let order = if one > two { "later" } else { "earlier" };
+    let sent = time(there, "messages.date").map(|sent| sent.div_euclid(1000));
+    let own = match sent {
+        Some(sent) if sent == two.div_euclid(1000) => ", the API has the time the message names",
+        Some(sent) if sent == one.div_euclid(1000) => ", IMAP has the time the message names",
+        _ => "",
+    };
+    format!("IMAP {order} {by}{own}")
+}
+
+fn kind(one: &Held, two: &Held) -> String {
+    let folded = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lost = |text: &str| text.matches('\u{fffd}').count();
+    match (one, two) {
+        (Held::Nothing, _) => "only the API has it".into(),
+        (_, Held::Nothing) => "only IMAP has it".into(),
+        (Held::Number(one), Held::Number(two)) if one > two => {
+            format!("IMAP has {} more", one.abs_diff(*two))
+        }
+        (Held::Number(one), Held::Number(two)) => {
+            format!("IMAP has {} less", one.abs_diff(*two))
+        }
+        (Held::Words(one), Held::Words(two)) => {
+            let (lost_one, lost_two) = (lost(one), lost(two));
+            let why = if one.trim().is_empty() {
+                "empty over IMAP".into()
+            } else if two.trim().is_empty() {
+                "empty from the API".into()
+            } else if folded(one) == folded(two) {
+                "only the spaces differ".into()
+            } else if folded(one).replace(' ', "") == folded(two).replace(' ', "") {
+                "only where spaces are differs".into()
+            } else if lost_one != lost_two {
+                format!("letters lost, {lost_one} over IMAP and {lost_two} from the API")
+            } else if two.starts_with(one.as_str()) {
+                "IMAP has the start of it".into()
+            } else if one.starts_with(two.as_str()) {
+                "the API has the start of it".into()
+            } else {
+                "other text".to_owned()
+            };
+            let (one, two) = (one.chars().count(), two.chars().count());
+            format!("{why}, {one} letters over IMAP and {two} from the API")
+        }
+        (Held::Bytes(one), Held::Bytes(two)) => {
+            let (one, two) = (one.len(), two.len());
+            format!("other bytes, {one} over IMAP and {two} from the API")
+        }
+        _ => "another kind of value".into(),
+    }
 }
 
 #[cfg(test)]
@@ -842,11 +972,67 @@ mod tests {
 
     #[test]
     fn a_file_by_its_part_is_no_difference() {
-        let one = |name: &str, value: &str| BTreeMap::from([(name.to_owned(), vec![value.into()])]);
+        let one = |name: &str, value: &str| {
+            Fields::from([(name.to_owned(), vec![Held::Words(value.into())])])
+        };
         assert!(different(&one("a", "x"), &one("a", "x")).is_empty());
         assert_eq!(different(&one("a", "x"), &one("a", "y")), ["a"]);
         assert_eq!(different(&one("a", "x"), &one("b", "x")), ["a", "b"]);
         let part = format!("{}1", crate::mime::as_gmail::PART_NAME);
         assert!(different(&one("a", &part), &one("a", "y")).is_empty());
+    }
+
+    #[test]
+    fn a_difference_is_told_by_its_kind() {
+        let arrived = |time: i64, sent: i64| {
+            Fields::from([
+                (ARRIVED.to_owned(), vec![Held::Number(time)]),
+                ("messages.date".into(), vec![Held::Number(sent)]),
+            ])
+        };
+        let (here, there) = (arrived(5_000, 0), arrived(5_999, 0));
+        assert!(different(&here, &there).is_empty());
+        for (one, two, told) in [
+            (5_000, 4_200, "IMAP later by up to a second"),
+            (5_000, 6_500, "IMAP earlier by up to 2 seconds"),
+            (90_000_000, 0, "IMAP later by up to 31 days"),
+            (-3_000_000_000, 5_000, "IMAP earlier by more than 31 days"),
+            (
+                80_000,
+                7_300,
+                "IMAP later by up to an hour, the API has the time the message names",
+            ),
+        ] {
+            let (here, there) = (arrived(one, 7_000), arrived(two, 7_000));
+            assert_eq!(different(&here, &there), [ARRIVED]);
+            assert_eq!(kinds(ARRIVED, &here, &there), [told]);
+        }
+
+        let held = |values: &[Held]| Fields::from([("a".to_owned(), values.to_vec())]);
+        let words = |text: &str| held(&[Held::Words(text.into())]);
+        for (one, two, told) in [
+            ("Secret plan", "Secret  plan", "only the spaces differ"),
+            ("Secret plan", "Secretplan", "only where spaces are differs"),
+            ("Secret pl\u{fffd}n", "Secret plan", "letters lost, 1 over"),
+            ("Secret", "Secret plan", "IMAP has the start of it"),
+            ("Secret plan", " ", "empty from the API"),
+            ("Secret plan", "Another", "other text"),
+        ] {
+            let told_of = kinds("a", &words(one), &words(two));
+            assert!(told_of[0].starts_with(told), "{told_of:?}");
+            assert!(!told_of[0].contains("Secret"), "{told_of:?}");
+        }
+        let sizes = |sizes: &[i64]| {
+            let sizes: Vec<_> = sizes.iter().copied().map(Held::Number).collect();
+            held(&sizes)
+        };
+        assert_eq!(
+            kinds("a", &sizes(&[40, 12]), &sizes(&[14, 40])),
+            ["IMAP has 2 less"]
+        );
+        assert_eq!(
+            kinds("a", &sizes(&[]), &sizes(&[14])),
+            ["IMAP has 0 of them, the API 1"]
+        );
     }
 }
