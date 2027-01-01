@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Build resources/test-fonts/Hinting.ttf, a font that is hinted like those of Windows.
 
-Its hyphen is a horizontal stroke, 60 of 1000 units thick. The glyph's program asks whether edges are smoothed from top to bottom. If they
-aren't, it makes the stroke two pixels thick, as Calibri does from 20 pixels
-up. The `gasp` table asks for that smoothing above 19 pixels, as Segoe UI's.
+Its hyphen is a horizontal stroke, 60 of 1000 units thick. The glyph's program
+asks whether edges are smoothed from top to bottom. If they aren't, it makes the
+stroke two pixels thick, as Calibri does from 20 pixels up. The `gasp` table asks
+for that smoothing above 19 pixels, and for no grid fitting up to 9, as Segoe
+UI's does at similar sizes.
 
 Its bar is an upright stroke that opts out of the older ClearType's rules, as
-the letters of SimSun do. Its program rounds the stroke's place and then moves it
-half a pixel to the right.
+the letters of SimSun do. Its program rounds the stroke's place and then moves
+it half a pixel to the right.
 
 Generated with FontTools 4.69.1. Run from the repository root:
 
@@ -96,7 +98,7 @@ def main():
     tables["prep"].program.fromAssembly(["PUSHW[] 511", "SCANCTRL[]"])
     tables["gasp"] = newTable("gasp")
     tables["gasp"].version = 1
-    tables["gasp"].gaspRange = {19: 7, 65535: 15}
+    tables["gasp"].gaspRange = {9: 10, 19: 7, 65535: 15}
     limits = tables["maxp"]
     limits.maxStackElements = 16
     limits.maxSizeOfInstructions = 64

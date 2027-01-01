@@ -135,5 +135,5 @@ python3 -m fontTools.subset NotoSansKR-Regular.otf --text-file=letters.txt \
 `scripts/make-hinting-test-font.py`, under the repository's license. Its
 hyphen is a stroke with a program like those of Windows' fonts, which makes it
 two pixels thick unless edges are smoothed from top to bottom. Its `gasp` table
-asks for that smoothing above 19 pixels. Its bar opts out of backward
+asks for that smoothing above 19 pixels, and for no grid fitting up to 9. Its bar opts out of backward
 compatibility, as SimSun does, and moves sideways by half a pixel (issue #2172).

@@ -73,3 +73,10 @@ fn a_font_that_opts_out_moves_its_strokes_sideways_by_parts_of_a_pixel() {
         assert!((high - low - 1.2).abs() < 0.05, "{windows}: {high}");
     }
 }
+
+#[test]
+fn a_font_isnt_moved_to_whole_rows_where_it_asks_for_no_grid_fitting() {
+    let (low, high) = rows(&outline('-', 9.0, true));
+    assert!(low == 0.0 && (high - 0.54).abs() < 0.05, "{high}");
+    assert_eq!(rows(&outline('-', 9.0, false)), (0.0, 2.0));
+}

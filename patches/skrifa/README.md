@@ -39,6 +39,14 @@ ClearType has sixteen places in each. The patch takes over how skrifa 0.50's
 `ScalerFont` leaves these distances unrounded. Fonts that don't opt out stay as
 they are, and letters keep the distances the layout gives them.
 
+## Fonts that want no grid fitting
+
+The `gasp` table also says at which sizes letters are moved to whole pixels at
+all. Microsoft YaHei Bold and JhengHei Bold ask for none above 16 pixels, and
+Windows leaves them as they are drawn.
+`0003-no-grid-fitting-where-the-font-asks-for-none.patch` does the same for
+fonts with the newer version of the table, as skrifa 0.50's `ScalerFont` does.
+
 ## Verification and removal
 
 ```sh

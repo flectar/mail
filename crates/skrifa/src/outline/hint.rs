@@ -371,7 +371,11 @@ impl HintingInstance {
                         + 32)
                         >> 6;
                     let target = if windows {
-                        self.target.on_windows(glyf, rounded_ppem)
+                        let Some(target) = self.target.on_windows(glyf, rounded_ppem) else {
+                            // Without an instance the glyphs are drawn unhinted.
+                            return Ok(());
+                        };
+                        target
                     } else {
                         self.target
                     };
@@ -567,10 +571,12 @@ impl Target {
     /// where it hears that they aren't smoothed from top to bottom, and
     /// doubles the ones that are wider than a row.
     ///
+    /// Returns `None` where the font asks for no grid fitting at this size.
+    ///
     /// See <https://learn.microsoft.com/en-us/typography/opentype/spec/gasp>.
-    fn on_windows(self, glyf: &super::glyf::Outlines, ppem: i32) -> Self {
+    fn on_windows(self, glyf: &super::glyf::Outlines, ppem: i32) -> Option<Self> {
         let Self::Smooth { mode, .. } = self else {
-            return self;
+            return Some(self);
         };
         let range = glyf.font.gasp().ok().filter(|gasp| gasp.version() >= 1);
         let range = range.and_then(|gasp| {
@@ -579,19 +585,20 @@ impl Target {
                 .copied()
                 .find(|range| ppem <= i32::from(range.range_max_ppem()))
         });
-        let symmetric_rendering = match range {
-            Some(range) => range
-                .range_gasp_behavior()
-                .contains(GaspRangeBehavior::GASP_SYMMETRIC_SMOOTHING),
+        let symmetric_rendering = match range.map(|range| range.range_gasp_behavior()) {
+            Some(behavior) if !behavior.contains(GaspRangeBehavior::GASP_SYMMETRIC_GRIDFIT) => {
+                return None;
+            }
+            Some(behavior) => behavior.contains(GaspRangeBehavior::GASP_SYMMETRIC_SMOOTHING),
             None => ppem > 20,
         };
-        Self::Smooth {
+        Some(Self::Smooth {
             mode,
             symmetric_rendering,
             // Only a font that opts out moves points horizontally. Its
             // program may count on that when it places them vertically.
             preserve_linear_metrics: false,
-        }
+        })
     }
 
     pub(crate) fn preserve_linear_metrics(&self) -> bool {
