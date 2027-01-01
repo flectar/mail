@@ -961,6 +961,7 @@ fn finds_the_browsers_of_a_computer() {
 fn an_organizations_policy_is_followed() {
     let chrome = "etc/opt/chrome/policies/managed/it.json";
     let edge = "etc/opt/edge/policies/managed/it.json";
+    let mut wrong = Vec::new();
     for (file, policy, allowed) in [
         (chrome, r#"{ "RemoteDebuggingAllowed": false }"#, false),
         (chrome, r#"{ "HeadlessMode": 2 }"#, false),
@@ -975,6 +976,27 @@ fn an_organizations_policy_is_followed() {
         ),
         (chrome, r#"{ "DeveloperToolsAvailability": 2 }"#, false),
         (chrome, r#"{ "DeveloperToolsAvailability": 0 }"#, true),
+        (chrome, r#"{ "DeveloperToolsDisabled": true }"#, false),
+        (chrome, r#"{ "DeveloperToolsDisabled": false }"#, true),
+        (
+            edge,
+            r#"{ "DeveloperToolsAvailabilityBlocklist": ["*"] }"#,
+            false,
+        ),
+        (
+            chrome,
+            r#"{ "DeveloperToolsAvailabilityAllowlist": ["example.com"] }"#,
+            false,
+        ),
+        (
+            chrome,
+            r#"{ "DeveloperToolsAvailabilityAllowlist": [], "DeveloperToolsAvailabilityBlocklist": [] }"#,
+            true,
+        ),
+        // One that this app can't make anything of.
+        (chrome, r#"{ "HeadlessMode": "off" }"#, false),
+        // A file that only holds the folder says nothing.
+        ("etc/opt/chrome/policies/managed/.keep", "", true),
         // The browser reads these, and this app doesn't.
         (chrome, r#"{ "RemoteDebuggingAllowed": false, }"#, false),
         (chrome, "// By IT\n{}", false),
@@ -996,8 +1018,11 @@ fn an_organizations_policy_is_followed() {
             true => Ok(vec![Kind::Chrome]),
             false => Err(BrowserMissing::Policy),
         };
-        assert_eq!(made.kinds(), expected, "{file}: {policy}");
+        if made.kinds() != expected {
+            wrong.push(format!("{file}: {policy}"));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -1017,6 +1042,14 @@ fn a_browser_managed_from_the_cloud_is_left_alone_on_a_mac() {
         "token",
     );
     assert_eq!(computer().browsers(), Err(BrowserMissing::Policy));
+    // The token is gone, and what Chrome got for it isn't.
+    std::fs::remove_dir_all(made.0.path().join("Library")).unwrap();
+    assert!(computer().browsers().is_ok());
+    made.file(
+        "home/ana/Library/Application Support/Google/Chrome Cloud Enrollment/abc",
+        "token",
+    );
+    assert_eq!(computer().browsers(), Err(BrowserMissing::Policy));
 }
 
 #[test]
@@ -1027,12 +1060,25 @@ fn reads_the_policies_of_a_property_list() {
         <key>RemoteDebuggingAllowed</key>\n<true/>
         <key>HeadlessModeEnabled</key>\n<false/>
         <key>UserDataDir</key>\n<string>/srv</string>
+        <key>DeveloperToolsAvailabilityBlocklist</key>\n<array/>
+        <key>DeveloperToolsAvailabilityAllowlist</key>
+        <array>\n<string>example.com</string>\n</array>
         </dict>\n</plist>";
     let expected = json!({
         "HeadlessMode": 2, "RemoteDebuggingAllowed": true, "HeadlessModeEnabled": false,
-        "UserDataDir": "/srv",
+        "UserDataDir": "/srv", "DeveloperToolsAvailabilityBlocklist": [],
+        "DeveloperToolsAvailabilityAllowlist": null,
     });
     assert_eq!(super::installed::policies_in(list), expected);
+    // One that can't be read closes the browser.
+    let only = |kind: &str| format!("<key>DeveloperToolsAvailabilityAllowlist</key>\n{kind}");
+    for (kind, closed) in [
+        ("<array>\n<string>x</string></array>", true),
+        ("<array/>", false),
+    ] {
+        let policies = super::installed::policies_in(&only(kind));
+        assert_eq!(super::installed::rules_out(&policies), closed, "{kind}");
+    }
 }
 
 /// The browser in `FLECTAR_TEST_BROWSER` with a page of this test's own.

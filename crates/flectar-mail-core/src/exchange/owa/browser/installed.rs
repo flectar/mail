@@ -219,15 +219,28 @@ impl Computer {
                 )
             }
         };
+        // On a Mac, Chrome keeps what it got for the token for each user, also
+        // once the token is gone.
+        let got =
+            self.home.as_ref().filter(|_| self.mac).map(|home| {
+                home.join("Library/Application Support/Google/Chrome Cloud Enrollment")
+            });
+        let kept = got.is_some_and(|folder| match std::fs::read_dir(folder) {
+            Ok(mut files) => files.next().is_some(),
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        });
         // One that can't be looked at may be there.
-        self.root.join(token).try_exists().unwrap_or(true)
+        kept || self.root.join(token).try_exists().unwrap_or(true)
     }
 }
 
 /// The policies that decide whether this app can use a browser.
-const POLICIES: [&str; 7] = [
+const POLICIES: [&str; 10] = [
     "RemoteDebuggingAllowed",
     "DeveloperToolsAvailability",
+    "DeveloperToolsAvailabilityAllowlist",
+    "DeveloperToolsAvailabilityBlocklist",
+    "DeveloperToolsDisabled",
     "HeadlessModeEnabled",
     "HeadlessMode",
     "UserDataDir",
@@ -238,27 +251,41 @@ const POLICIES: [&str; 7] = [
 /// Whether `policy` closes the way this app uses a browser: remote debugging,
 /// a browser without a window, or a folder of the app's own for its profile.
 /// One that enrolls the browser for policies from the cloud may do so.
-fn rules_out(policy: &serde_json::Value) -> bool {
-    let off = |name: &str| {
-        let value = &policy[name];
-        value.as_bool() == Some(false) || value.as_i64() == Some(0)
-    };
-    // 2 is "Disallow usage of the Developer Tools" and "Do not allow use of
-    // the Headless Mode".
-    let is_2 = |name: &str| policy[name].as_i64() == Some(2);
-    let named = |name: &str| policy[name].as_str().is_some_and(|text| !text.is_empty());
-    off("RemoteDebuggingAllowed")
-        || is_2("DeveloperToolsAvailability")
-        || off("HeadlessModeEnabled")
-        || is_2("HeadlessMode")
-        || named("UserDataDir")
-        || named("CloudManagementEnrollmentToken")
-        || named("EdgeManagementEnrollmentToken")
+pub(super) fn rules_out(policy: &serde_json::Value) -> bool {
+    POLICIES.into_iter().any(|name| {
+        policy
+            .get(name)
+            .is_some_and(|value| !leaves_open(name, value))
+    })
+}
+
+/// Whether the policy `name` with `value` lets this app use the browser. A
+/// value this app doesn't know may mean anything.
+fn leaves_open(name: &str, value: &serde_json::Value) -> bool {
+    let is = |on: bool| value.as_bool() == Some(on) || value.as_i64() == Some(on.into());
+    match name {
+        "RemoteDebuggingAllowed" | "HeadlessModeEnabled" => is(true),
+        "DeveloperToolsDisabled" => is(false),
+        // 2 is "Disallow usage of the Developer Tools" and "Do not allow use
+        // of the Headless Mode".
+        "DeveloperToolsAvailability" => matches!(value.as_i64(), Some(0 | 1)),
+        "HeadlessMode" => value.as_i64() == Some(1),
+        // The lists name addresses whose pages may be looked into or not.
+        // Nobody knows those of the page to sign in at beforehand.
+        _ => {
+            value.as_array().is_some_and(Vec::is_empty) || value.as_str().is_some_and(str::is_empty)
+        }
+    }
 }
 
 /// The policies in `file`, if this app understands it.
 fn policy(file: &Path) -> Option<serde_json::Value> {
-    let policy: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let text = std::fs::read(file).ok()?;
+    if text.trim_ascii().is_empty() {
+        // As a package leaves one to hold the folder.
+        return Some(serde_json::json!({}));
+    }
+    let policy: serde_json::Value = serde_json::from_slice(&text).ok()?;
     policy.is_object().then_some(policy)
 }
 
@@ -274,11 +301,10 @@ fn property_list(file: &Path) -> Option<serde_json::Value> {
     Some(policies_in(&String::from_utf8(xml).ok()?))
 }
 
-/// The values of [`POLICIES`] in a property list's XML.
+/// The values of [`POLICIES`] in a property list's XML, null for one of
+/// another kind.
 pub(super) fn policies_in(xml: &str) -> serde_json::Value {
-    let value = |name: &str| {
-        let (_, rest) = xml.split_once(&format!("<key>{name}</key>"))?;
-        let rest = rest.trim_start();
+    let read = |rest: &str| {
         let text = |tag: &str| {
             let inner = rest.strip_prefix(&format!("<{tag}>"))?;
             Some(inner.split_once(&format!("</{tag}>"))?.0)
@@ -287,11 +313,17 @@ pub(super) fn policies_in(xml: &str) -> serde_json::Value {
             true.into()
         } else if rest.starts_with("<false/>") {
             false.into()
+        } else if rest.starts_with("<array/>") {
+            serde_json::json!([])
         } else if let Some(number) = text("integer") {
             number.trim().parse::<i64>().ok()?.into()
         } else {
             text("string")?.into()
         })
+    };
+    let value = |name: &str| {
+        let (_, rest) = xml.split_once(&format!("<key>{name}</key>"))?;
+        Some(read(rest.trim_start()).unwrap_or_default())
     };
     let found = POLICIES
         .into_iter()
