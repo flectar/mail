@@ -6,6 +6,8 @@
 //! composition root independent of platform window policy.
 
 use super::*;
+#[cfg(desktop)]
+use crate::autostart::Occasion;
 use crate::tray_ui::FlectarTray;
 use flectar_mail_core::models::BackgroundSettings;
 
@@ -743,12 +745,13 @@ pub(super) fn register_window_preference_callbacks(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
+    #[cfg(desktop)] cache_dir: &std::path::Path,
 ) {
     // Spelling languages, the startup entry and the default email app can also
     // change in the system's own settings, so read them again whenever
     // Settings appears: from the rail, a tab or a shortcut into a settings page.
     #[cfg(desktop)]
-    let launch_at_login = LaunchAtLogin::register(app, runtime);
+    let launch_at_login = LaunchAtLogin::register(app, state, runtime, cache_dir);
     #[cfg(desktop)]
     let default_email_app = crate::default_email_app::DefaultEmailAppRow::register(app, runtime);
     let app_weak = app.as_weak();
@@ -761,7 +764,7 @@ pub(super) fn register_window_preference_callbacks(
             });
             #[cfg(desktop)]
             {
-                launch_at_login.refresh(&app, false);
+                launch_at_login.settings_shown(&app);
                 if let Some(default_email_app) = &default_email_app {
                     default_email_app.refresh(&app);
                 }
@@ -983,22 +986,47 @@ struct LaunchAtLogin {
     runtime: tokio::runtime::Handle,
     lock: Arc<Mutex<()>>,
     requests: Arc<std::sync::atomic::AtomicU64>,
+    /// Where macOS's last answer is kept.
+    cache_dir: Arc<std::path::Path>,
+    /// Whether the switch shows an answer, be it the last one.
+    #[cfg(target_os = "macos")]
+    filled: Rc<Cell<bool>>,
 }
+
+/// How long after a start the entry is read on macOS, and only by a copy of
+/// the app that hasn't yet. The system then checks the whole app, which must
+/// not hold up the start.
+#[cfg(target_os = "macos")]
+const ASK_AFTER: Duration = Duration::from_secs(10);
 
 #[cfg(desktop)]
 impl LaunchAtLogin {
-    fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) -> Self {
+    fn register(
+        app: &AppWindow,
+        state: &Rc<RefCell<InboxState>>,
+        runtime: &tokio::runtime::Handle,
+        cache_dir: &std::path::Path,
+    ) -> Self {
         let this = Self {
             supported: crate::autostart::supported(),
             runtime: runtime.clone(),
             lock: Arc::default(),
             requests: Arc::default(),
+            cache_dir: cache_dir.into(),
+            #[cfg(target_os = "macos")]
+            filled: Rc::default(),
         };
         app.set_launch_at_login_available(this.supported);
         if !this.supported {
             return this;
         }
-        this.refresh(app, true);
+        #[cfg(target_os = "macos")]
+        this.clone().refresh_later(app.as_weak(), Rc::clone(state));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = state;
+            this.refresh(app, Occasion::Start);
+        }
         let toggle = this.clone();
         let app_weak = app.as_weak();
         app.on_set_launch_at_login(move |enabled| {
@@ -1009,27 +1037,52 @@ impl LaunchAtLogin {
         this
     }
 
+    /// Read the entry once the start is over and the mail is there.
+    #[cfg(target_os = "macos")]
+    fn refresh_later(self, app: slint::Weak<AppWindow>, state: Rc<RefCell<InboxState>>) {
+        Timer::single_shot(ASK_AFTER, move || {
+            let Some(window) = app.upgrade() else {
+                return;
+            };
+            if state.borrow().core.is_none() || window.get_mail_page_loading() {
+                self.refresh_later(app, state);
+            } else {
+                self.refresh(&window, Occasion::Start);
+            }
+        });
+    }
+
+    /// Settings opens. On macOS the answer takes a moment, so the switch shows
+    /// the last one until then.
+    fn settings_shown(&self, app: &AppWindow) {
+        #[cfg(target_os = "macos")]
+        if self.supported
+            && !self.filled.replace(true)
+            && let Some(enabled) = crate::autostart::last_answer(&self.cache_dir)
+        {
+            app.set_launch_at_login(enabled);
+        }
+        self.refresh(app, Occasion::Settings);
+    }
+
     /// Read the entry into the switch. At startup, also re-point an entry
     /// whose executable was moved or replaced.
-    fn refresh(&self, app: &AppWindow, repair: bool) {
+    fn refresh(&self, app: &AppWindow, occasion: Occasion) {
         if !self.supported {
             return;
         }
+        use std::sync::atomic::Ordering;
+        let requests = self.requests.load(Ordering::SeqCst);
         let this = self.clone();
         let app = app.as_weak();
         self.runtime.spawn_blocking(move || {
-            use std::sync::atomic::Ordering;
             let _guard = this
                 .lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let requests = this.requests.load(Ordering::SeqCst);
-            if repair && let Err(error) = crate::autostart::repair() {
-                eprintln!("could not update the sign-in entry: {error}");
-            }
-            match crate::autostart::is_enabled() {
+            match crate::autostart::read(occasion, &this.cache_dir) {
                 // A toggle requested meanwhile reports its own result.
-                Ok(enabled) if this.requests.load(Ordering::SeqCst) == requests => {
+                Ok(Some(enabled)) if this.requests.load(Ordering::SeqCst) == requests => {
                     let _ = app.upgrade_in_event_loop(move |app| app.set_launch_at_login(enabled));
                 }
                 Ok(_) => {}
@@ -1053,7 +1106,9 @@ impl LaunchAtLogin {
             }
             use crate::autostart::Applied;
             let result = crate::autostart::set_enabled(enabled).map_err(|error| error.to_string());
-            let actual = crate::autostart::is_enabled()
+            let actual = crate::autostart::read(Occasion::Changed, &this.cache_dir)
+                .ok()
+                .flatten()
                 .unwrap_or(enabled == matches!(result, Ok(Applied::Done)));
             let _ = app.upgrade_in_event_loop(move |app| {
                 app.set_launch_at_login(actual);
