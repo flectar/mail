@@ -665,6 +665,41 @@ pub struct MailPage {
     /// rows: see [`CoreMailSource::refresh_page`]. In a box, since a row is
     /// several times the size of the rest of a page and few pages have one.
     pub open_row: Option<Box<OpenRow>>,
+    /// The messages of the conversations opened in the list, by their rows:
+    /// see [`CoreMailSource::read_opened_along`].
+    pub opened: Vec<(i32, Vec<MailMessage>)>,
+}
+
+/// A conversation opened in the list, with what its messages have of its row.
+#[derive(Clone, Debug)]
+pub struct OpenedRow {
+    id: i32,
+    thread_id: i64,
+    account: String,
+    account_uses_labels: bool,
+    folder: String,
+    from_trash: bool,
+    archive_list: ArchiveList,
+}
+
+impl OpenedRow {
+    /// None for a row that has no messages to show: a single message, or the
+    /// drafts of a conversation.
+    pub fn of(row: &MailMessage) -> Option<Self> {
+        let opens = row.message_count > 1
+            && row.message_id.is_none()
+            && !row.in_drafts
+            && !row.in_scheduled;
+        Some(Self {
+            id: row.id,
+            thread_id: row.thread_id.filter(|_| opens)?,
+            account: row.account.clone(),
+            account_uses_labels: row.account_uses_labels,
+            folder: row.folder.clone(),
+            from_trash: row.from_trash,
+            archive_list: row.archive_list,
+        })
+    }
 }
 
 /// The reader's conversation as a refresh found it, when the rows it read
@@ -1849,6 +1884,7 @@ impl CoreMailSource {
                 .map(|metadata| metadata.unified_mailboxes)
                 .unwrap_or_default(),
             open_row,
+            opened: Vec::new(),
         })
     }
 
@@ -2307,47 +2343,48 @@ impl CoreMailSource {
             .ok_or_else(|| "message body is unavailable".to_owned())
     }
 
-    /// Loads the lightweight outline messages of a conversation without
-    /// fetching bodies, for inline thread expansion in the message list.
-    pub async fn load_thread_outline_messages(
-        &self,
-        row: &MailMessage,
-    ) -> Result<Vec<MailMessage>, String> {
-        let thread_id = row
-            .thread_id
-            .ok_or_else(|| "message is not backed by a core thread".to_owned())?;
-        let thread = self
+    /// The messages of a conversation opened in the list, oldest first, as rows
+    /// of their own with no text read.
+    pub async fn read_opened(&self, row: &OpenedRow) -> Result<Vec<MailMessage>, String> {
+        let messages = self
             .core
-            .get_thread_outline(thread_id)
+            .list_thread_messages(row.thread_id)
             .await
             .map_err(|error| error.to_string())?;
-        let sends = self.sends_for(&thread.messages, None).await?;
-        let mut messages = thread
-            .messages
-            .iter()
-            .filter_map(|message| {
-                let mut projected = detail_to_conversation_message(row, message, &sends, false)?;
-                projected.starred = message.is_starred;
-                projected.has_replied = false;
-                projected.labels.clear();
-                projected.first_attachment = None;
-                projected.attachment_total = 0;
-                projected.verification_code = None;
-                projected.reply_reminder_due = false;
-                projected.reply_reminder_at = None;
-                projected.rights = thread.thread.rights;
-                projected.in_trash = thread.thread.in_trash;
-                projected.archivable = thread.thread.archivable;
-                Some(projected)
+        let sends = if messages.iter().any(|message| message.is_draft) {
+            self.core
+                .scheduled_sends()
+                .await
+                .map_err(|error| error.to_string())?
+        } else {
+            Vec::new()
+        };
+        let messages = messages.into_iter().filter_map(|message| {
+            let message = message_summary_to_message(message, &[], &row.folder)?;
+            let send = sends
+                .iter()
+                .find(|send| Some(send.draft_id) == message.message_id);
+            Some(MailMessage {
+                id: crate::opened_threads::row_id(message.id),
+                account: row.account.clone(),
+                account_uses_labels: row.account_uses_labels,
+                from_trash: row.from_trash,
+                archive_list: row.archive_list,
+                snoozed_until: None,
+                ..with_send(message, send)
             })
-            .collect::<Vec<_>>();
-        if messages.is_empty() {
-            return Err("thread has no messages".to_owned());
+        });
+        Ok(messages.collect())
+    }
+
+    /// Reads the conversations opened in the list along with a refresh of it.
+    /// One that can't be read keeps the messages it shows.
+    pub async fn read_opened_along(&self, page: &mut MailPage, opened: Vec<OpenedRow>) {
+        for row in opened {
+            if let Ok(messages) = self.read_opened(&row).await {
+                page.opened.push((row.id, messages));
+            }
         }
-        // Keep chronological order from the store; list projection orders
-        // children to match the list's sort order.
-        messages.sort_by_key(|message| (message.date_ms, message.id));
-        Ok(messages)
     }
 
     /// The conversation of a window of its own, and the window's row as the

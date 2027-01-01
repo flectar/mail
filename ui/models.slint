@@ -255,6 +255,7 @@ export struct ListAttachment {
 }
 
 export struct EmailRow {
+    // An opened message's is below -1: see `opened_threads::row_id`.
     id: int,
     account_id: int,
     account: string,
@@ -332,25 +333,26 @@ export struct MailListEntry {
     is_thread_child: bool,
     // Parent conversation row id (`EmailRow.id`) for a child row, or -1.
     parent_thread_id: int,
-    // Individual message id inside the conversation for a child row, or -1.
-    thread_message_id: int,
+    // A child row's place among the messages of its conversation as the list
+    // shows them, from 1, and how many they are.
+    thread_message_index: int,
+    thread_message_count: int,
     // True on a multi-message conversation row while its messages are unrolled.
     thread_expanded: bool,
-    // True on the final child row of an expanded conversation.
-    is_last_thread_child: bool,
 }
 
 // Resolve keyboard movement against the entire model, including messages
 // outside the virtualized viewport. Geometry stays in the Slint component.
 export struct MailNavigationTarget {
     id: int,
-    child_message_id: int,
     entry_index: int,
     checked: bool,
 }
 
 export global MailListNavigation {
-    pure callback target([MailListEntry], int, int, string, int) -> MailNavigationTarget;
+    // How many messages of opened conversations the list has.
+    in property <int> opened-messages;
+    pure callback target([MailListEntry], int, string, int) -> MailNavigationTarget;
 }
 
 export struct MailProfileRow {

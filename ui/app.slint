@@ -989,7 +989,6 @@ export global I18n {
         if (key == "Email resource render failed: {}") { return @tr("Email resource render failed: {}", argument); }
         if (key == "Message refresh failed: {}") { return @tr("Message refresh failed: {}", argument); }
         if (key == "Message load failed: {}") { return @tr("Message load failed: {}", argument); }
-        if (key == "Could not expand conversation: {}") { return @tr("Could not expand conversation: {}", argument); }
         if (key == "Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support.") { return @tr("Your local mailbox could not be opened. No account operation was started. Retry, or copy the diagnostics for support."); }
         if (key == "The mail database on this device is damaged. Mail on your mail servers is not affected. A repair keeps everything the database holds.") { return @tr("The mail database on this device is damaged. Mail on your mail servers is not affected. A repair keeps everything the database holds."); }
         if (key == "Local storage startup failed.") { return @tr("Local storage startup failed."); }
@@ -1577,7 +1576,6 @@ export component AppWindow inherits Window {
     callback bulk_message_action(string);
     callback toggle_mail_group(string);
     callback toggle_thread_expanded(int);
-    callback select_thread_child(int, int);
     callback empty_trash(int);
     // Mark everything a mailbox lists as read, by its scope key (#234).
     callback mark_all_read(string);
@@ -1780,6 +1778,8 @@ export component AppWindow inherits Window {
     callback drain-message-load-updates();
     callback drain-read-updates();
     callback drain-navigation-updates();
+    // Conversations opened in the list were read.
+    callback drain-opened-threads();
     callback drain-action-updates();
     callback drain-favicon-updates();
     callback drain-profile-avatar-updates();
@@ -3337,7 +3337,6 @@ export component AppWindow inherits Window {
             }
             toggle_mail_group(key) => { root.toggle_mail_group(key); }
             toggle_thread_expanded(id) => { root.toggle_thread_expanded(id); }
-            select_thread_child(parent-id, message-id) => { root.select_thread_child(parent-id, message-id); }
             request_empty_trash(account-id) => { root.confirm-trash-deletion("empty", account-id); }
             request_mark_all_read(scope, name) => { root.ask-to-mark-all-read(scope, name); }
             set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
@@ -4222,6 +4221,8 @@ export component AppWindow inherits Window {
                 : @tr("Permanently delete all messages in this account’s Trash?")
             : root.trash-delete-kind == "bulk"
                 ? @tr("Permanently delete the selected conversations from Trash?")
+            : root.trash-delete-id < -1 || (root.trash-delete-kind == "selected" && MailLimitsUi.selected-one-message)
+                ? @tr("Permanently delete this message from Trash?")
                 : @tr("Permanently delete this conversation from Trash?");
         detail: @tr("This action cannot be undone.");
         confirm-label: root.trash-delete-kind == "empty" ? @tr("Empty Trash") : @tr("Delete permanently");

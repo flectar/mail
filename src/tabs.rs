@@ -167,7 +167,7 @@ impl Place {
 }
 
 /// List rows an inactive mail tab returns to, without message bodies, and
-/// the date groups it had collapsed.
+/// the date groups it had collapsed and the conversations it had opened.
 struct CachedRows {
     messages: Vec<MailMessage>,
     next_cursor: Option<MailCursor>,
@@ -176,6 +176,8 @@ struct CachedRows {
     /// Where `messages` start when the list's earlier rows aren't loaded.
     window_start: Option<MailCursor>,
     collapsed: HashSet<String>,
+    /// The conversations it had opened, and the message marked in one.
+    opened: crate::opened_threads::OpenedThreads,
 }
 
 struct Tab {
@@ -1025,13 +1027,13 @@ impl Tabs {
         id: i32,
     ) -> Option<(Place, MailTitle, CachedRows)> {
         let state = self.context.state.borrow();
-        let row = state.messages.iter().find(|row| row.id == id)?;
+        let row = state.conversation_row(id)?;
         let place = Place {
             location: Location::Mail {
                 scope: state.scope,
                 query: state.query.clone(),
                 filter: state.search_filter.clone(),
-                conversation: Some(id),
+                conversation: Some(row.id),
             },
             account: Some(row.account_id),
             // The new tab's list starts where this one is.
@@ -1449,8 +1451,7 @@ impl Tabs {
             };
             let rows = rows.filter(|rows| !lacks_details(rows));
             state.mail_groups.clear();
-            state.expanded_threads.clear();
-            state.selected_thread_child = None;
+            state.opened_threads.clear();
             state.page = 1;
             state.clear_checks();
             state.preview_closed = conversation.is_none();
@@ -1468,6 +1469,7 @@ impl Tabs {
                     state.list_order = rows.order;
                     state.window_start = rows.window_start;
                     state.mail_groups.collapsed = rows.collapsed;
+                    state.opened_threads = rows.opened;
                     state.selected_id = conversation;
                     state.pending_selection = None;
                     state.pending_selection_opens = false;
@@ -2054,6 +2056,7 @@ fn cached_rows(state: &InboxState) -> CachedRows {
         order: state.list_order,
         window_start: state.window_start,
         collapsed: state.mail_groups.collapsed.clone(),
+        opened: state.opened_threads.clone(),
     }
 }
 

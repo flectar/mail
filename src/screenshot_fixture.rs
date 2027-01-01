@@ -258,9 +258,9 @@ fixture_row!(MailListEntry {
     email,
     is_thread_child,
     parent_thread_id,
-    thread_message_id,
-    thread_expanded,
-    is_last_thread_child
+    thread_message_index,
+    thread_message_count,
+    thread_expanded
 });
 fixture_row!(AccountRow {
     id,

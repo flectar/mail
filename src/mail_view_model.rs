@@ -54,8 +54,7 @@ pub(super) fn choose_mailbox(
         state.pending_selection_opens = state.pending_selection.is_some();
         state.restore_thread_message = None;
         state.mail_groups.clear();
-        state.expanded_threads.clear();
-        state.selected_thread_child = None;
+        state.opened_threads.clear();
         state.page = 1;
         state.next_cursor = None;
         state.selected_id = None;
@@ -206,10 +205,12 @@ pub(super) fn apply_background_mail_page(
         order,
         start,
         open_row,
+        opened,
         ..
     } = page;
     let end_out_of_sight = end_out_of_sight(app);
     let mut beside = (None, None);
+    let taken = opened_threads::taken(&state.borrow(), acted_on_ids);
     let selection_removed = {
         let mut state = state.borrow_mut();
         state.labels = labels;
@@ -226,16 +227,6 @@ pub(super) fn apply_background_mail_page(
         .filter(|message| !message.detached)
         .map(|message| message.id)
         .collect::<Vec<_>>();
-        let expanded_ids = state.expanded_threads.expanded_ids();
-        let old_expanded_meta: HashMap<i32, (i64, i64, bool, bool)> = expanded_ids
-            .iter()
-            .filter_map(|id| {
-                old_messages
-                    .iter()
-                    .find(|row| row.id == *id)
-                    .map(|row| (*id, (row.message_count, row.date_ms, row.unread, row.starred)))
-            })
-            .collect();
         carry_selected_detail(&mut old_messages, &mut messages, state.selected_id);
 
         let old_counts = state
@@ -295,39 +286,6 @@ pub(super) fn apply_background_mail_page(
             }
         }
         state.messages = merged;
-        if !state.expanded_threads.is_empty() {
-            let surviving = state
-                .messages
-                .iter()
-                .filter(|row| row.message_count > 1)
-                .map(|row| row.id)
-                .collect::<HashSet<_>>();
-            state.expanded_threads.retain_visible(&surviving);
-            if state
-                .selected_thread_child
-                .is_some_and(|(parent, _)| !state.expanded_threads.is_expanded(parent))
-            {
-                state.selected_thread_child = None;
-            }
-            if let Some(core) = state.core.clone() {
-                let to_reload = state
-                    .expanded_threads
-                    .expanded_ids()
-                    .into_iter()
-                    .filter_map(|id| {
-                        let row = state.messages.iter().find(|row| row.id == id)?;
-                        let meta = (row.message_count, row.date_ms, row.unread, row.starred);
-                        (old_expanded_meta.get(&id) != Some(&meta)).then(|| row.clone())
-                    })
-                    .collect::<Vec<_>>();
-                for row in to_reload {
-                    if let Ok(children) = runtime.block_on(core.load_thread_outline_messages(&row))
-                    {
-                        state.expanded_threads.expand(row.id, children);
-                    }
-                }
-            }
-        }
         state.set_mailboxes(mailboxes);
         state.next_cursor = next;
         // Mail that arrives pushes the reader's conversation down the list,
@@ -373,6 +331,13 @@ pub(super) fn apply_background_mail_page(
                 }
             }
         }
+        let InboxState {
+            opened_threads,
+            messages,
+            ..
+        } = &mut *state;
+        opened_threads.refresh(opened, messages);
+        state.keep_marked();
         // Check against `rendered_id` (what the reading pane actually shows),
         // not `selected_id`: callers are free to clear or redirect the latter
         // before refreshing, and doing so must not be able to make this look
@@ -430,7 +395,10 @@ pub(super) fn apply_background_mail_page(
             // What opens because the user took away the message before it is
             // read like one they chose. What opens because another device did
             // stays unread, and so does what opens behind another page.
-            Some(id) if acted_on_ids.contains(&removed_id) && mail_shows(app) => {
+            Some(id)
+                if (acted_on_ids.contains(&removed_id) || taken.from(removed_id))
+                    && mail_shows(app) =>
+            {
                 // The next unread one can be far from where the list is.
                 if app.global::<AfterRemoval>().get_choice() == "nextUnread" {
                     app.invoke_reveal_open_row();
@@ -442,6 +410,7 @@ pub(super) fn apply_background_mail_page(
         }
     } else {
         refresh_rows_only(app, state, runtime);
+        taken.go_on(app, state, runtime);
         refresh_list_metadata(app, state);
     }
     // A live refresh may change both the list height and its continuation
@@ -673,10 +642,11 @@ pub(super) fn select_message(
             state.restore_thread_message = None;
         }
         if state
-            .selected_thread_child
-            .is_some_and(|(parent, _)| parent != id)
+            .opened_threads
+            .marked
+            .is_some_and(|(row, _)| row != id)
         {
-            state.selected_thread_child = None;
+            state.opened_threads.marked = None;
         }
         state.selected_id = Some(id);
         state.preview_closed = false;
@@ -684,166 +654,6 @@ pub(super) fn select_message(
     let result = render_current(app, state, runtime);
     prefetch_neighbours(app, state, runtime);
     result
-}
-
-/// Expands or collapses a multi-message conversation row inline in the list.
-pub(super) fn toggle_thread_expanded(
-    app: &AppWindow,
-    state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Handle,
-    row_id: i32,
-) -> Result<(), String> {
-    let action = {
-        let mut state = state.borrow_mut();
-        if state.expanded_threads.collapse(row_id) {
-            if state
-                .selected_thread_child
-                .is_some_and(|(parent, _)| parent == row_id)
-            {
-                state.selected_thread_child = None;
-            }
-            None
-        } else {
-            let row = state
-                .messages
-                .iter()
-                .find(|row| row.id == row_id && row.message_count > 1 && row.message_id.is_none())
-                .cloned();
-            let Some(row) = row else {
-                return Ok(());
-            };
-            if state.conversation_owner_id == Some(row_id) && state.conversation_messages.len() > 1
-            {
-                let mut children = state
-                    .conversation_messages
-                    .iter()
-                    .map(strip_for_thread_child)
-                    .collect::<Vec<_>>();
-                children.sort_by_key(|message| (message.date_ms, message.id));
-                state.expanded_threads.expand(row_id, children);
-                None
-            } else {
-                Some((state.core.clone(), row))
-            }
-        }
-    };
-    if let Some((Some(core), row)) = action {
-        let children = runtime.block_on(core.load_thread_outline_messages(&row))?;
-        let mut state = state.borrow_mut();
-        if children.len() > 1 {
-            state.expanded_threads.expand(row_id, children);
-        }
-    }
-    refresh_rows_only(app, state, runtime);
-    Ok(())
-}
-
-/// Selects a specific individual message shown beneath an expanded conversation
-/// row in the mail list, opening the conversation focused on that message.
-pub(super) fn select_thread_child(
-    app: &AppWindow,
-    state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Handle,
-    parent_id: i32,
-    message_id: i32,
-) -> Result<(), String> {
-    let existing_index = {
-        let mut state = state.borrow_mut();
-        if !state.messages.iter().any(|row| row.id == parent_id) {
-            return Ok(());
-        }
-        state.selected_thread_child = Some((parent_id, message_id));
-        if state.conversation_owner_id == Some(parent_id)
-            && !state.conversation_messages.is_empty()
-        {
-            state
-                .conversation_messages
-                .iter()
-                .position(|message| message.id == message_id)
-        } else {
-            state.restore_thread_message = Some((parent_id, message_id));
-            None
-        }
-    };
-    if let Some(index) = existing_index {
-        let already_active = {
-            let mut state = state.borrow_mut();
-            let same = state.selected_id == Some(parent_id)
-                && !state.preview_closed
-                && state.conversation_selected_index == index;
-            state.selected_id = Some(parent_id);
-            state.preview_closed = false;
-            same
-        };
-        if already_active {
-            refresh_rows_only(app, state, runtime);
-            return Ok(());
-        }
-        let idx = i32::try_from(index).unwrap_or(i32::MAX);
-        return select_thread_message(app, state, runtime, idx);
-    }
-    select_message(app, state, runtime, parent_id)
-}
-
-fn strip_for_thread_child(message: &MailMessage) -> MailMessage {
-    let mut child = message.clone();
-    child.html = None;
-    child.text = None;
-    child.attachments.clear();
-    child.has_replied = false;
-    child.labels.clear();
-    child.first_attachment = None;
-    child.attachment_total = 0;
-    child.verification_code = None;
-    child.reply_reminder_due = false;
-    child.reply_reminder_at = None;
-    child
-}
-
-fn build_expanded_children(
-    state: &InboxState,
-    visible: &[&MailMessage],
-) -> (HashMap<i32, Vec<EmailRow>>, Vec<String>) {
-    if state.expanded_threads.is_empty() {
-        return (HashMap::new(), Vec::new());
-    }
-    let empty_checked = HashSet::new();
-    let mut map = HashMap::new();
-    let mut domains = Vec::new();
-    for parent in visible {
-        if parent.message_count <= 1 {
-            continue;
-        }
-        let Some(children) = state.expanded_threads.messages(parent.id) else {
-            continue;
-        };
-        if children.len() <= 1 {
-            continue;
-        }
-        let ordered: Vec<&MailMessage> = match state.list_order {
-            ListOrder::NewestFirst => children.iter().rev().collect(),
-            ListOrder::OldestFirst => children.iter().collect(),
-        };
-        for child in &ordered {
-            if !child.domain.is_empty() {
-                domains.push(child.domain.clone());
-            }
-        }
-        let mut rows = make_rows(
-            &ordered,
-            None,
-            &empty_checked,
-            &state.favicon_icons,
-            &state.labels,
-            &state.account_presentation,
-        );
-        for row in &mut rows {
-            row.show_account_marker = false;
-            row.message_count = 1;
-        }
-        map.insert(parent.id, rows);
-    }
-    (map, domains)
 }
 
 /// Reads ahead the stored conversations of the rows above and below the
@@ -1176,11 +986,10 @@ pub(super) fn render_current(
             Local::now(),
             date_format::current().first_weekday(),
         );
-        let (expanded_children, child_domains) = build_expanded_children(&state, visible);
-        let mut list_projection = expand_thread_entries(
+        let mut list_projection = add_opened_messages(
             list_projection,
-            &expanded_children,
-            state.selected_thread_child,
+            opened_threads::rows(&state, visible),
+            state.opened_threads.marked,
         );
         add_server_only_note(
             &mut list_projection,
@@ -1191,7 +1000,7 @@ pub(super) fn render_current(
         add_earlier_row(&mut list_projection, state.window_start);
         let (previous_email_id, next_email_id) = adjacent_message_ids(visible, selected_id);
         let mut domains = icon_domains(visible.iter().copied());
-        domains.extend(child_domains);
+        domains.extend(icon_domains(opened_threads::messages(&state, visible)));
         (
             selected_email,
             projected_rows,
@@ -1217,6 +1026,7 @@ pub(super) fn render_current(
     );
     server_search::show(app, &state.borrow());
     crate::whole_list::show(app, state, visible_ids.len());
+    opened_threads::show(app, &state.borrow());
     refresh_sidebar(state);
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
@@ -1484,8 +1294,10 @@ fn show_selected_labels(
             state.local_mail.map(|local| local.account_id) == Some(email.account_id)
         }));
     let reader = ReaderRef::main(app);
-    crate::mail_limits::show_selected(&reader, selected);
-    apply_label_rows(&reader, labels, selected, &state.label_search);
+    let marked = state.marked_message().or(selected);
+    crate::mail_limits::show_selected(&reader, marked);
+    apply_label_rows(&reader, labels, marked, &state.label_search);
+    opened_threads::show(app, state);
 }
 
 /// Shows the selected message in the main reader.
@@ -1630,6 +1442,7 @@ fn show_selected(
         use_wgpu,
         allow_remote_images,
     );
+    opened_threads::show(app, &state.borrow());
     crate::reader_host::shown_again(state, &ReaderRef::main(app));
     // Messages kept open show their messages as they are now.
     let mut state = state.borrow_mut();
@@ -1767,9 +1580,7 @@ pub(super) fn conversation_loaded(
     if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
         row.body_pending = any_body_pending;
     }
-    state
-        .expanded_threads
-        .sync_from_conversation(id, &state.conversation_messages);
+    state.keep_marked();
 }
 
 /// Whether row `id` is listed for the draft of its conversation.
@@ -1822,13 +1633,11 @@ pub(super) fn select_thread_message(
             return Ok(());
         }
         state.conversation_selected_index = index;
-        if let Some(owner) = state.conversation_owner_id
-            && state
-                .selected_thread_child
-                .is_some_and(|(parent, _)| parent == owner)
-            && let Some(msg) = state.conversation_messages.get(index)
+        if let Some((row, _)) = state.opened_threads.marked
+            && state.conversation_owner_id == Some(row)
         {
-            state.selected_thread_child = Some((owner, msg.id));
+            let message = state.conversation_messages[index].id;
+            state.opened_threads.marked = Some((row, message));
         }
     }
     app.global::<ReaderUi>().set_text_mode(false);
@@ -2644,11 +2453,10 @@ pub(super) fn refresh_rows_only(
             Local::now(),
             date_format::current().first_weekday(),
         );
-        let (expanded_children, child_domains) = build_expanded_children(&state, visible);
-        let mut list_projection = expand_thread_entries(
+        let mut list_projection = add_opened_messages(
             list_projection,
-            &expanded_children,
-            state.selected_thread_child,
+            opened_threads::rows(&state, visible),
+            state.opened_threads.marked,
         );
         add_server_only_note(
             &mut list_projection,
@@ -2658,7 +2466,7 @@ pub(super) fn refresh_rows_only(
         server_search::add_row(&mut list_projection, &state);
         add_earlier_row(&mut list_projection, state.window_start);
         let mut domains = icon_domains(visible.iter().copied());
-        domains.extend(child_domains);
+        domains.extend(icon_domains(opened_threads::messages(&state, visible)));
         (
             selected_id,
             checked_ids,
@@ -2693,6 +2501,7 @@ pub(super) fn refresh_rows_only(
     );
     server_search::show(app, &state.borrow());
     crate::whole_list::show(app, state, shown);
+    opened_threads::show(app, &state.borrow());
     // The rows next to the open one change with the list.
     app.set_previous_email_id(neighbors.0);
     app.set_next_email_id(neighbors.1);

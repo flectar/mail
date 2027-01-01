@@ -5,140 +5,56 @@ use chrono::{DateTime, Datelike, Duration, Local, Utc, Weekday};
 use flectar_mail_core::models::ListOrder;
 use std::collections::{HashMap, HashSet};
 
-/// Conversations whose individual messages are unrolled inline beneath their
-/// summary row in the mail list.
-#[derive(Default)]
-pub(super) struct ExpandedThreads {
-    /// Parent conversation row id -> lightweight child messages (chronological).
-    threads: HashMap<i32, Vec<MailMessage>>,
-}
-
-impl ExpandedThreads {
-    pub fn clear(&mut self) {
-        self.threads.clear();
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.threads.is_empty()
-    }
-
-    pub fn is_expanded(&self, thread_row_id: i32) -> bool {
-        self.threads.contains_key(&thread_row_id)
-    }
-
-    pub fn expand(&mut self, thread_row_id: i32, messages: Vec<MailMessage>) {
-        self.threads.insert(thread_row_id, messages);
-    }
-
-    pub fn collapse(&mut self, thread_row_id: i32) -> bool {
-        self.threads.remove(&thread_row_id).is_some()
-    }
-
-    pub fn expanded_ids(&self) -> Vec<i32> {
-        self.threads.keys().copied().collect()
-    }
-
-    pub fn retain_visible(&mut self, visible_ids: &HashSet<i32>) {
-        self.threads.retain(|id, _| visible_ids.contains(id));
-    }
-
-    pub fn messages(&self, thread_row_id: i32) -> Option<&[MailMessage]> {
-        self.threads.get(&thread_row_id).map(Vec::as_slice)
-    }
-
-    /// Updates cached child rows when the active conversation reloads or
-    /// changes read/draft state.
-    pub fn sync_from_conversation(&mut self, owner_id: i32, conversation_messages: &[MailMessage]) {
-        if !self.threads.contains_key(&owner_id) {
-            return;
-        }
-        if conversation_messages.len() <= 1 {
-            self.threads.remove(&owner_id);
-            return;
-        }
-        let mut updated = conversation_messages
-            .iter()
-            .map(|message| {
-                let mut child = message.clone();
-                child.html = None;
-                child.text = None;
-                child.attachments.clear();
-                child.has_replied = false;
-                child.labels.clear();
-                child.first_attachment = None;
-                child.attachment_total = 0;
-                child.verification_code = None;
-                child.reply_reminder_due = false;
-                child.reply_reminder_at = None;
-                child
-            })
-            .collect::<Vec<_>>();
-        updated.sort_by_key(|message| (message.date_ms, message.id));
-        self.threads.insert(owner_id, updated);
-    }
-}
-
-/// Inserts unrolled child message entries directly after each expanded
-/// conversation row, keeping monotonic `email_index` values and ensuring only
-/// one row (either parent or chosen child) is marked selected.
-pub(super) fn expand_thread_entries(
+/// Puts the opened messages of each conversation in `opened`, by its row, below
+/// that row. Of a conversation and its messages only one row is selected, the
+/// one of `marked`, a conversation's row and a message of it.
+pub(super) fn add_opened_messages(
     entries: Vec<MailListEntry>,
-    expanded_children: &HashMap<i32, Vec<EmailRow>>,
-    selected_child: Option<(i32, i32)>,
+    mut opened: HashMap<i32, Vec<EmailRow>>,
+    marked: Option<(i32, i32)>,
 ) -> Vec<MailListEntry> {
-    if expanded_children.is_empty() {
+    if opened.is_empty() {
         return entries;
     }
-    let extra: usize = expanded_children.values().map(Vec::len).sum();
-    let mut out = Vec::with_capacity(entries.len() + extra);
-    let mut display_index = 0usize;
+    let more: usize = opened.values().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(entries.len() + more);
+    let mut added = 0;
     for mut entry in entries {
         if entry.is_header {
             out.push(entry);
             continue;
         }
-        let parent_id = entry.email.id;
-        let group_key = entry.group_key.clone();
-        entry.email_index = i32::try_from(display_index).unwrap_or(i32::MAX);
-        display_index += 1;
-
-        let Some(children) = expanded_children
-            .get(&parent_id)
-            .filter(|children| entry.email.message_count > 1 && !children.is_empty())
-        else {
+        let conversation = entry.email.id;
+        entry.email_index += added;
+        let Some(messages) = opened.remove(&conversation) else {
             out.push(entry);
             continue;
         };
-
+        let marked = marked
+            .filter(|(row, _)| *row == conversation)
+            .map(|(_, message)| crate::opened_threads::row_id(message))
+            .filter(|marked| messages.iter().any(|message| message.id == *marked));
         entry.thread_expanded = true;
-        if selected_child.is_some_and(|(parent, _)| parent == parent_id) {
-            entry.email.selected = false;
-        }
+        entry.email.selected &= marked.is_none();
+        let (group, mut at) = (entry.group_key.clone(), entry.email_index);
         out.push(entry);
-
-        let last = children.len() - 1;
-        for (idx, child) in children.iter().enumerate() {
-            let child_message_id = child.id;
-            let mut row = child.clone();
-            row.id = parent_id;
-            row.selected = selected_child == Some((parent_id, child_message_id));
-            row.checked = false;
+        let count = i32::try_from(messages.len()).unwrap_or(i32::MAX);
+        for (index, mut message) in (1..).zip(messages) {
+            at += 1;
+            message.selected = marked == Some(message.id);
+            message.show_account_marker = false;
             out.push(MailListEntry {
-                is_header: false,
-                group_key: group_key.clone(),
-                group_kind: "".into(),
-                group_count: 0,
-                expanded: false,
-                email_index: i32::try_from(display_index).unwrap_or(i32::MAX),
-                email: row,
+                group_key: group.clone(),
+                email_index: at,
+                email: message,
                 is_thread_child: true,
-                parent_thread_id: parent_id,
-                thread_message_id: child_message_id,
-                thread_expanded: false,
-                is_last_thread_child: idx == last,
+                parent_thread_id: conversation,
+                thread_message_index: index,
+                thread_message_count: count,
+                ..Default::default()
             });
-            display_index += 1;
         }
+        added += count;
     }
     out
 }
@@ -297,11 +213,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
             expanded: !collapsed,
             email_index: -1,
             email: EmailRow::default(),
-            is_thread_child: false,
-            parent_thread_id: -1,
-            thread_message_id: -1,
-            thread_expanded: false,
-            is_last_thread_child: false,
+            ..Default::default()
         });
         if collapsed {
             display_index += group_rows.len();
@@ -335,11 +247,7 @@ pub(super) fn earlier_entry() -> MailListEntry {
         expanded: false,
         email_index: -1,
         email: EmailRow::default(),
-        is_thread_child: false,
-        parent_thread_id: -1,
-        thread_message_id: -1,
-        thread_expanded: false,
-        is_last_thread_child: false,
+        ..Default::default()
     }
 }
 
@@ -355,11 +263,7 @@ pub(super) fn server_only_entry(count: u32) -> MailListEntry {
         expanded: false,
         email_index: -1,
         email: EmailRow::default(),
-        is_thread_child: false,
-        parent_thread_id: -1,
-        thread_message_id: -1,
-        thread_expanded: false,
-        is_last_thread_child: false,
+        ..Default::default()
     }
 }
 
@@ -374,11 +278,7 @@ pub(super) fn server_search_entry() -> MailListEntry {
         expanded: false,
         email_index: -1,
         email: EmailRow::default(),
-        is_thread_child: false,
-        parent_thread_id: -1,
-        thread_message_id: -1,
-        thread_expanded: false,
-        is_last_thread_child: false,
+        ..Default::default()
     }
 }
 
@@ -391,11 +291,7 @@ fn message_entry(row: &EmailRow, index: usize, group_key: &str) -> MailListEntry
         expanded: false,
         email_index: i32::try_from(index).unwrap_or(i32::MAX),
         email: row.clone(),
-        is_thread_child: false,
-        parent_thread_id: -1,
-        thread_message_id: -1,
-        thread_expanded: false,
-        is_last_thread_child: false,
+        ..Default::default()
     }
 }
 
@@ -408,9 +304,9 @@ pub(super) fn same_mail_list_entry(a: &MailListEntry, b: &MailListEntry) -> bool
         && a.email_index == b.email_index
         && a.is_thread_child == b.is_thread_child
         && a.parent_thread_id == b.parent_thread_id
-        && a.thread_message_id == b.thread_message_id
+        && a.thread_message_index == b.thread_message_index
+        && a.thread_message_count == b.thread_message_count
         && a.thread_expanded == b.thread_expanded
-        && a.is_last_thread_child == b.is_last_thread_child
         && (a.is_header || same_email_row(&a.email, &b.email))
 }
 
@@ -418,14 +314,11 @@ pub(super) fn same_mail_list_entry(a: &MailListEntry, b: &MailListEntry) -> bool
 pub(super) enum MailListEntryKey {
     Section(slint::SharedString),
     Message(i32),
-    ThreadChild(i32, i32),
 }
 
 pub(super) fn mail_list_entry_key(entry: &MailListEntry) -> MailListEntryKey {
     if entry.is_header {
         MailListEntryKey::Section(entry.group_key.clone())
-    } else if entry.is_thread_child {
-        MailListEntryKey::ThreadChild(entry.parent_thread_id, entry.thread_message_id)
     } else {
         MailListEntryKey::Message(entry.email.id)
     }
@@ -724,63 +617,47 @@ mod tests {
     }
 
     #[test]
-    fn expanding_a_thread_inserts_children_and_moves_selection_highlight() {
-        let parent_a = EmailRow {
-            id: 10,
+    fn opened_messages_come_below_their_conversation_and_take_the_mark() {
+        let conversation = |id, selected| EmailRow {
+            id,
+            selected,
             message_count: 2,
-            selected: true,
             ..Default::default()
         };
-        let parent_b = EmailRow {
-            id: 20,
-            message_count: 1,
-            ..Default::default()
-        };
-        let base = vec![
-            message_entry(&parent_a, 0, "day:2026-01-05"),
-            message_entry(&parent_b, 1, "day:2026-01-05"),
+        let list = [
+            message_entry(&conversation(10, true), 4, "day:2026-01-05"),
+            earlier_entry(),
+            message_entry(&conversation(20, false), 9, "day:2026-01-05"),
         ];
-        // Child message id 20 intentionally matches parent_b's thread id to
-        // verify list entry keys remain distinct.
-        let mut expanded = HashMap::new();
-        expanded.insert(
-            10,
-            vec![
-                EmailRow {
-                    id: 20,
-                    sender: "Alice".into(),
-                    ..Default::default()
-                },
-                EmailRow {
-                    id: 21,
-                    sender: "Bob".into(),
-                    ..Default::default()
-                },
-            ],
+        // The number of a message can be that of another conversation.
+        let messages = [20, 21].map(|id| EmailRow {
+            id: crate::opened_threads::row_id(id),
+            ..Default::default()
+        });
+        let opened = HashMap::from([(10, messages.to_vec())]);
+        let out = add_opened_messages(list.to_vec(), opened.clone(), Some((10, 21)));
+
+        let ids: Vec<_> = out.iter().map(|entry| entry.email.id).collect();
+        assert_eq!(ids, [10, -21, -22, 0, 20]);
+        let marked = |out: &[MailListEntry]| {
+            let marked = out.iter().filter(|entry| entry.email.selected);
+            marked.map(|entry| entry.email.id).collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&out), [-22]);
+        // What a closed section holds before them counts.
+        let places = [0, 1, 2, 4].map(|index| out[index].email_index);
+        assert_eq!(places, [4, 5, 6, 11]);
+        let of = |entry: &MailListEntry| (entry.thread_message_index, entry.thread_message_count);
+        assert_eq!([of(&out[1]), of(&out[2])], [(1, 2), (2, 2)]);
+        assert!(out[0].thread_expanded && !out[4].thread_expanded);
+        assert!(out[1].is_thread_child && !out[4].is_thread_child);
+        let keys: HashSet<_> = out.iter().map(|e| format!("{:?}", e.email.id)).collect();
+        assert_eq!(keys.len(), out.len());
+
+        // Nobody chose one of the messages.
+        assert_eq!(
+            marked(&add_opened_messages(list.to_vec(), opened, None)),
+            [10]
         );
-        let out = expand_thread_entries(base, &expanded, Some((10, 21)));
-        assert_eq!(out.len(), 4);
-        assert!(out[0].thread_expanded);
-        assert!(!out[0].email.selected);
-        assert_eq!(out[0].email_index, 0);
-
-        assert!(out[1].is_thread_child);
-        assert_eq!(out[1].parent_thread_id, 10);
-        assert_eq!(out[1].thread_message_id, 20);
-        assert!(!out[1].is_last_thread_child);
-        assert!(!out[1].email.selected);
-        assert_eq!(out[1].email_index, 1);
-
-        assert!(out[2].is_thread_child);
-        assert_eq!(out[2].parent_thread_id, 10);
-        assert_eq!(out[2].thread_message_id, 21);
-        assert!(out[2].is_last_thread_child);
-        assert!(out[2].email.selected);
-        assert_eq!(out[2].email_index, 2);
-
-        assert!(!out[3].is_thread_child);
-        assert_eq!(out[3].email.id, 20);
-        assert_eq!(out[3].email_index, 3);
-        assert_ne!(mail_list_entry_key(&out[1]), mail_list_entry_key(&out[3]));
     }
 }

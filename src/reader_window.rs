@@ -260,7 +260,7 @@ fn open(row_id: i32) {
     }
     let (row, listed_in) = {
         let state = windows.state.borrow();
-        let Some(row) = state.messages.iter().find(|row| row.id == row_id).cloned() else {
+        let Some(row) = state.conversation_row(row_id).cloned() else {
             return;
         };
         (row, state.listed_in())
