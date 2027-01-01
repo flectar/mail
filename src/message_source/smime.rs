@@ -43,7 +43,7 @@ pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Box<Signature>, Failu
     let report = match checked {
         Ok(mut signature) => {
             let preview = signature.preview.take();
-            let mut report = describe(*signature, chrono::Utc::now().timestamp());
+            let mut report = describe(&signature, chrono::Utc::now().timestamp());
             if let Some(preview) = preview {
                 ui.set_text(preview.text.into());
                 ui.set_partial(preview.partial);
@@ -75,7 +75,25 @@ pub(super) fn show(ui: &MessageSource<'_>, checked: Result<Box<Signature>, Failu
     ui.set_report(report);
 }
 
-fn describe(signature: Signature, now: i64) -> SmimeReport {
+pub(super) fn certificate_status(status: CertificateStatus) -> SharedString {
+    match status {
+        CertificateStatus::NotChecked => "",
+        CertificateStatus::Unavailable => "unavailable",
+        CertificateStatus::Incomplete => "incomplete",
+        CertificateStatus::UnknownIssuer => "unknown-issuer",
+        CertificateStatus::OutsideDates => "outside-dates",
+        CertificateStatus::Rejected => "rejected",
+        CertificateStatus::Revoked => "revoked",
+        CertificateStatus::RevocationUnknown => "unknown",
+        CertificateStatus::Unbound => "unbound",
+        CertificateStatus::Accepted => "accepted",
+    }
+    .into()
+}
+
+pub(super) fn describe(signature: &Signature, now: i64) -> SmimeReport {
+    use flectar_mail_core::link_safety::shown_email;
+
     let formats = date_format::current();
     let local = |seconds| {
         chrono::DateTime::from_timestamp(seconds, 0).map(|d| d.with_timezone(&chrono::Local))
@@ -88,29 +106,22 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
     let (raw, raw_partial) = shown_text(&signature.signed);
     let from_unsupported = signature.from == Address::Unsupported;
     let sender_unsupported = signature.sender == Address::Unsupported;
-    let address = |field| match field {
-        Address::Single { email, listed } => (SharedString::from(email), listed),
+    let address = |field: &Address| match field {
+        Address::Single { email, listed } => (SharedString::from(shown_email(email)), *listed),
         _ => Default::default(),
     };
     let has_sender = signature.sender != Address::Missing;
-    let (from_address, from_listed) = address(signature.from);
-    let (sender_address, sender_listed) = address(signature.sender);
+    let (from_address, from_listed) = address(&signature.from);
+    let (sender_address, sender_listed) = address(&signature.sender);
+    let addresses: Vec<_> = signature
+        .addresses
+        .iter()
+        .map(|email| shown_email(email))
+        .collect();
     let validity = signature.not_before..=signature.not_after;
     SmimeReport {
         result: "match".into(),
-        certificate_status: match signature.certificate_status {
-            CertificateStatus::NotChecked => "",
-            CertificateStatus::Unavailable => "unavailable",
-            CertificateStatus::Incomplete => "incomplete",
-            CertificateStatus::UnknownIssuer => "unknown-issuer",
-            CertificateStatus::OutsideDates => "outside-dates",
-            CertificateStatus::Rejected => "rejected",
-            CertificateStatus::Revoked => "revoked",
-            CertificateStatus::RevocationUnknown => "unknown",
-            CertificateStatus::Unbound => "unbound",
-            CertificateStatus::Accepted => "accepted",
-        }
-        .into(),
+        certificate_status: certificate_status(signature.certificate_status),
         raw: flectar_mail_core::mime::without_bidi_controls(&raw)
             .as_ref()
             .into(),
@@ -123,7 +134,11 @@ fn describe(signature: Signature, now: i64) -> SmimeReport {
         has_sender,
         sender_address,
         sender_listed,
-        addresses: signature.addresses.join(", ").into(),
+        first_address: addresses
+            .first()
+            .map(|email| email.as_str().into())
+            .unwrap_or_default(),
+        addresses: addresses.join(", ").into(),
         valid_from: date(signature.not_before),
         valid_until: date(signature.not_after),
         expired: now > signature.not_after,
@@ -230,7 +245,11 @@ mod tests {
         view.invoke_check_smime();
         until(&inbox, &events, || true);
         assert!(view.get_loading());
-        assert!(source(ReaderKey::Main).fetch.is_none());
+        assert!(
+            with_source(ReaderKey::Main, |s| s.fetch.clone())
+                .flatten()
+                .is_none()
+        );
 
         // Showing the source supersedes the queued check and doesn't need
         // the slot. A new check should read the original only once admitted.
@@ -284,10 +303,16 @@ mod tests {
         waiting.recv_timeout(Duration::from_secs(5)).unwrap();
         let start = || {
             view.invoke_check_smime();
-            until(&inbox, &events, || source(ReaderKey::Main).fetch.is_some());
+            until(&inbox, &events, || {
+                with_source(ReaderKey::Main, |s| s.fetch.clone())
+                    .flatten()
+                    .is_some()
+            });
             assert_eq!(CHECK_SLOT.available_permits(), 0);
             assert!(view.get_loading());
-            source(ReaderKey::Main).fetch.unwrap()
+            with_source(ReaderKey::Main, |s| s.fetch.clone())
+                .flatten()
+                .unwrap()
         };
         let cancelled = |fetch: tokio::task::AbortHandle| {
             until(&inbox, &events, || {
@@ -380,10 +405,37 @@ mod tests {
     }
 
     #[test]
+    fn a_matched_international_domain_reads_as_it_does_in_the_header() {
+        let address = "pat@xn--mller-kva.de";
+        let report = describe(
+            &Signature {
+                certificate_status: CertificateStatus::Accepted,
+                from: Address::Single {
+                    email: address.into(),
+                    listed: true,
+                },
+                sender: Address::Missing,
+                addresses: vec![address.into(), "team@example.test".into()],
+                international_address: false,
+                preview: None,
+                fingerprint: String::new(),
+                not_before: 1_000,
+                not_after: 2_000,
+                signing_time: None,
+                signed: vec![],
+            },
+            1_500,
+        );
+        assert_eq!(report.from_address, "pat@müller.de");
+        assert_eq!(report.first_address, report.from_address);
+        assert_eq!(report.addresses, "pat@müller.de, team@example.test");
+    }
+
+    #[test]
     fn expiry_today_is_separate_from_the_date_claimed_by_the_signer() {
         let report = |signing_time| {
             describe(
-                Signature {
+                &Signature {
                     certificate_status: CertificateStatus::NotChecked,
                     from: Address::Missing,
                     sender: Address::Missing,

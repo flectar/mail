@@ -102,8 +102,33 @@ pub(super) fn preview(signed: &[u8]) -> Result<Option<Preview>> {
     let Some(parsed) = parse(signed)? else {
         return Ok(None);
     };
+    Ok(render(&parsed, false))
+}
+
+pub(super) fn render(message: &Message<'_>, encrypted: bool) -> Option<Preview> {
     let mut preview = Preview::default();
-    Ok(preview.read(&parsed, 0).map(|()| preview))
+    preview.read(message, 0, encrypted)?;
+    Some(preview)
+}
+
+// RFC 9788 §4.5.3. A compatibility copy of protected headers is
+// decorative only in a marked text part inside encryption.
+fn legacy_display(part: &MessagePart<'_>) -> bool {
+    (part.is_content_type("text", "plain") || part.is_content_type("text", "html"))
+        && part
+            .content_type()
+            .and_then(|kind| kind.attribute("hp-legacy-display"))
+            == Some("1")
+}
+
+fn after_headers(mut text: &str) -> Option<&str> {
+    while let Some((line, rest)) = text.split_once('\n') {
+        if line.is_empty() || line == "\r" {
+            return Some(rest);
+        }
+        text = rest;
+    }
+    None
 }
 
 impl Preview {
@@ -126,7 +151,7 @@ impl Preview {
         self.partial = end < text.len();
     }
 
-    fn read(&mut self, message: &Message<'_>, depth: usize) -> Option<()> {
+    fn read(&mut self, message: &Message<'_>, depth: usize, encrypted: bool) -> Option<()> {
         for part in message.text_bodies() {
             if part.is_encoding_problem {
                 return None;
@@ -134,8 +159,14 @@ impl Preview {
             if self.partial {
                 continue;
             }
+            let legacy = encrypted && legacy_display(part);
             match &part.body {
                 PartType::Text(text) => {
+                    let text = if legacy {
+                        after_headers(text).unwrap_or(text)
+                    } else {
+                        text
+                    };
                     let end = text.floor_char_boundary(PREVIEW_BYTES - self.text.len());
                     let format = mime::flowed::Format::of(part.content_type());
                     self.append(&format.read(&text[..end]));
@@ -143,7 +174,7 @@ impl Preview {
                 }
                 PartType::Html(html) => {
                     let left = PREVIEW_BYTES - self.text.len();
-                    self.append(&mime::html_description_prefix(html, left));
+                    self.append(&mime::html_description_prefix(html, left, legacy));
                 }
                 _ => (),
             }
@@ -186,7 +217,8 @@ impl Preview {
                         ..Default::default()
                     }));
                 }
-                self.read(inner, depth + 1)?;
+                // A forwarded message has its own protection.
+                self.read(inner, depth + 1, false)?;
             }
         }
         Some(())

@@ -236,6 +236,7 @@ msgstr ""
 #: ui/components/account-status.slint
 #: ui/components/composer-actions.slint
 #: ui/components/email-composer.slint
+#: ui/components/encrypted-message.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/folder-refusals.slint
 #: ui/translation.slint
@@ -8475,6 +8476,206 @@ msgstr ""
 msgid "Delete this template from this device?"
 msgstr ""
 
+#: ui/components/encrypted-message.slint
+msgid "Looking for personal certificates…"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid ""
+"Choose a certificate to open this message. An expired certificate can still "
+"open older mail."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Opening the encrypted message…"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "This message or account has changed. Open it again."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid ""
+"Flectar Mail couldn't read the original message. Check your connection and "
+"try again."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid ""
+"No usable personal certificate for this message was found on this device."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid ""
+"A certificate matches this message, but it doesn't list an address on this "
+"account."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid ""
+"Windows is still using a key. Wait for it to finish. If it doesn't finish, "
+"restart Flectar Mail."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid ""
+"The key isn't available. If it's on a card, insert it and try again. Keys "
+"that ask for a PIN can't be used yet."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "This message is too large or complex to open."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid ""
+"This message isn't encrypted. Choose “Check S/MIME signature” to check "
+"it."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "This message isn't encrypted."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Flectar Mail can't open this kind of encryption yet."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "There's another encrypted message inside. Flectar Mail can't open it."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Opening the message took too long. Try again."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Flectar Mail couldn't open this message."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Encrypted message"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Open encrypted S/MIME message"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Show email"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "The From addresses inside and outside this message differ."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "From outside the message: {}"
+msgstr ""
+
+#. The first {} is the start date and the second is the end date.
+#: ui/components/encrypted-message.slint
+#: ui/message-source.slint
+msgid "Certificate dates: {} to {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+#: ui/message-source.slint
+msgid "The certificate has expired."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Issuer: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Serial number: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+#: ui/message-source.slint
+msgid "Certificate fingerprint (SHA-256)"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+#: ui/shortcuts.slint
+msgid "Open message"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+#: ui/message-source.slint
+msgid "Anyone can make a certificate with any address in it."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "The certificate lists the From address in the signed part."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "The From address in the signed part couldn't be confirmed."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Hide certificate details"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Show certificate details"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Sender inside the message: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "The Sender address inside this message couldn't be compared."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "From in the signed part: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "From in the encrypted message: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "To: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+#: ui/dialogs/import-dialog.slint
+msgid "Cc: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Some addresses couldn't be displayed."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "{n} more address in To or Cc"
+msgid_plural "{n} more addresses in To or Cc"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/encrypted-message.slint
+msgid "Date: {}"
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Only the start of this message is shown."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "This message has no text."
+msgstr ""
+
+#: ui/components/encrypted-message.slint
+msgid "Attachments (names only)"
+msgstr ""
+
 #: ui/components/event-reminder-settings.slint
 msgid "Default reminder"
 msgstr ""
@@ -12085,10 +12286,6 @@ msgstr ""
 
 #: ui/dialogs/import-dialog.slint
 msgid "Copies when sending from {}"
-msgstr ""
-
-#: ui/dialogs/import-dialog.slint
-msgid "Cc: {}"
 msgstr ""
 
 #: ui/dialogs/import-dialog.slint
@@ -16936,13 +17133,37 @@ msgid "Certificate trust and revocation not checked."
 msgstr ""
 
 #: ui/message-source.slint
+msgid "The signature couldn't be confirmed, so the sender isn't confirmed."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "This message isn't signed, so the sender isn't confirmed."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Signed by {}."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Signed by {}, not by the sender shown above."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "The certificate is for {}, not for the sender shown above."
+msgstr ""
+
+#: ui/message-source.slint
 msgid ""
 "A part inside this message may be signed. Flectar Mail can't check that part "
 "yet."
 msgstr ""
 
 #: ui/message-source.slint
-msgid "Flectar Mail can't decrypt S/MIME yet."
+msgid "Choose “Open encrypted S/MIME message” to check the contents."
+msgstr ""
+
+#: ui/message-source.slint
+msgid "Flectar Mail can't open encrypted S/MIME mail on this device."
 msgstr ""
 
 #: ui/message-source.slint
@@ -16955,12 +17176,13 @@ msgid ""
 "servers change messages on the way."
 msgstr ""
 
+#. The signed part is the content covered by the signature.
 #: ui/message-source.slint
-msgid "The certificate has expired since."
+msgid "The signed part matches its signature."
 msgstr ""
 
 #: ui/message-source.slint
-msgid "The certificate has expired."
+msgid "The certificate has expired since."
 msgstr ""
 
 #: ui/message-source.slint
@@ -16974,24 +17196,6 @@ msgstr ""
 
 #: ui/message-source.slint
 msgid "This time is outside the certificate's validity period."
-msgstr ""
-
-#. The signed part is the content covered by the signature.
-#: ui/message-source.slint
-msgid "The signed part matches its signature."
-msgstr ""
-
-#: ui/message-source.slint
-msgid "Anyone can make a certificate with any address in it."
-msgstr ""
-
-#. The first {} is the start date and the second is the end date.
-#: ui/message-source.slint
-msgid "Certificate dates: {} to {}"
-msgstr ""
-
-#: ui/message-source.slint
-msgid "Certificate fingerprint (SHA-256)"
 msgstr ""
 
 #. {} is one or more email addresses, separated by commas.
@@ -17437,10 +17641,6 @@ msgstr ""
 
 #: ui/shortcuts.slint
 msgid "Next message"
-msgstr ""
-
-#: ui/shortcuts.slint
-msgid "Open message"
 msgstr ""
 
 #: ui/shortcuts.slint
@@ -18869,10 +19069,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Copy this HTML into your GitHub rendering issue."
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
-msgid "Show email"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

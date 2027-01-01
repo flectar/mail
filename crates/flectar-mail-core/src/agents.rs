@@ -467,18 +467,21 @@ pub fn is_end_to_end_encrypted(message: &MessageDetail) -> bool {
     let armored = |body: &Option<String>| body.as_deref().is_some_and(|body| body.contains(ARMOR));
     armored(&message.text_body)
         || armored(&message.html_body)
+        || crate::mime::smime_parts(
+            &message.attachments,
+            [&message.text_body, &message.html_body]
+                .into_iter()
+                .flatten()
+                .any(|body| !body.trim().is_empty()),
+        )
+        .encrypted
         || message.attachments.iter().any(|attachment| {
             let name = attachment.filename.as_deref().unwrap_or_default();
-            let mime = attachment
-                .mime_type
-                .as_deref()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
             name.eq_ignore_ascii_case("encrypted.asc")
-                || name.eq_ignore_ascii_case("smime.p7m")
-                || mime == "application/pgp-encrypted"
-                || mime.starts_with("application/pkcs7-mime")
-                || mime.starts_with("application/x-pkcs7-mime")
+                || attachment
+                    .mime_type
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("application/pgp-encrypted"))
         })
 }
 
@@ -1253,6 +1256,45 @@ mod tests {
     }
 
     #[test]
+    fn smime_parts_scope_the_reader_actions_to_this_message() {
+        use crate::mime::{SmimeParts, smime_parts};
+        for (name, kind, signed, encrypted) in [
+            ("", "application/pkcs7-signature", true, false),
+            (
+                "smime.p7m",
+                "APPLICATION/X-PKCS7-MIME; Smime-Type=\"signed-data\"",
+                true,
+                false,
+            ),
+            ("smime.p7m", "application/pkcs7-mime", true, true),
+            ("", "application/x-pkcs7-mime", true, true),
+            (
+                "",
+                "application/pkcs7-mime; smime-type=enveloped-data",
+                false,
+                true,
+            ),
+            ("contract.pdf.p7m", "application/pkcs7-mime", false, false),
+            (
+                "",
+                "application/pkcs7-mime; smime-type=authEnveloped-data",
+                false,
+                true,
+            ),
+            ("SMIME.P7M", "application/octet-stream", true, true),
+            ("schedule", "text/calendar", false, false),
+        ] {
+            let mut file = attachment(name, kind);
+            assert_eq!(
+                smime_parts(std::slice::from_ref(&file), true),
+                SmimeParts { signed, encrypted }
+            );
+            file.inside_message = true;
+            assert_eq!(smime_parts(&[file], true), SmimeParts::default());
+        }
+    }
+
+    #[test]
     fn encrypted_mail_is_recognized_without_decrypting_it() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
@@ -1274,6 +1316,16 @@ mod tests {
             message.attachments = vec![attachment(filename, mime_type)];
             assert!(is_end_to_end_encrypted(&message), "{filename} {mime_type}");
         }
+        message.attachments = vec![attachment(
+            "smime.p7m",
+            "application/pkcs7-mime; smime-type=signed-data",
+        )];
+        assert!(!is_end_to_end_encrypted(&message));
+        message.attachments = vec![attachment("contract.pdf.p7m", "application/pkcs7-mime")];
+        assert!(!is_end_to_end_encrypted(&message));
+        message.text_body = None;
+        message.html_body = None;
+        assert!(is_end_to_end_encrypted(&message));
         message.attachments = vec![attachment("signature.asc", "application/pgp-signature")];
         assert!(!is_end_to_end_encrypted(&message));
     }

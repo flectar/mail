@@ -109,8 +109,8 @@ fn no_signature_on_an_unsigned_or_wrapping_message() {
         check(wrapped.as_bytes()).unwrap_err(),
         Failure::NestedSignature
     );
-    let encrypted = b"Content-Type: application/pkcs7-mime; smime-type=enveloped-data\n\n...";
-    assert_eq!(check(encrypted).unwrap_err(), Failure::Encrypted);
+    let encrypted = decrypt::tests::encrypted_mail();
+    assert_eq!(check(&encrypted).unwrap_err(), Failure::Encrypted);
 }
 
 fn altered(change: impl FnOnce(&mut SignedData)) -> Failure {
@@ -251,6 +251,22 @@ fn the_two_parts_must_be_the_entire_signed_envelope() {
     assert_eq!(check(changed.as_bytes()).unwrap_err(), Failure::Malformed);
     let duplicate = DETACHED.replace("; boundary=", "; boundary=other; boundary=");
     assert_eq!(check(duplicate.as_bytes()).unwrap_err(), Failure::Malformed);
+}
+
+#[test]
+fn a_large_digest_set_withholds_the_signature_but_preserves_the_entity() {
+    let mut outer = ContentInfo::from_der(&envelope::read(OPAQUE).unwrap().cms).unwrap();
+    let mut data = outer.content.decode_as::<SignedData>().unwrap();
+    let mut algorithm = data.digest_algorithms.as_slice()[0].clone();
+    algorithm.parameters = Some(Any::new(Tag::OctetString, vec![0; 129]).unwrap());
+    data.digest_algorithms = SetOfVec::from_iter([algorithm]).unwrap();
+    outer.content = Any::encode_from(&data).unwrap();
+    let encoded = outer.to_der().unwrap();
+    assert!(matches!(
+        signature::check(&encoded, None),
+        Err(Failure::Limit)
+    ));
+    assert_eq!(signature::attached(&encoded).unwrap(), ENTITY);
 }
 
 #[test]

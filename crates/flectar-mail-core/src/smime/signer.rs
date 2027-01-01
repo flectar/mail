@@ -19,6 +19,7 @@ use cms::{
 };
 use mail_parser::{HeaderName, Message};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 // RFC 8550 §4.4. The operation must also be allowed by keyUsage.
 pub(super) fn mail_usage(cert: &Certificate) -> Result<Option<KeyUsage>> {
@@ -52,6 +53,7 @@ pub(super) fn describe(
     headers: &Message<'_>,
     checked: Checked,
     policy: impl FnOnce(&[u8], &[Vec<u8>]) -> CertificateStatus,
+    preview: impl FnOnce(&[u8]) -> Result<Option<super::Preview>>,
 ) -> Result<Signature> {
     let tbs = checked.certificate.tbs_certificate();
     let usage = mail_usage(&checked.certificate)?;
@@ -63,7 +65,7 @@ pub(super) fn describe(
     }
     let (addresses, international_address) = addresses(&checked.certificate)?;
     let validity = tbs.validity();
-    let preview = super::content::preview(&checked.signed)?;
+    let preview = preview(&checked.signed)?;
     let leaf = checked.certificate.to_der()?;
     let certificate_status = trust::evaluate(
         checked.binding,
@@ -136,7 +138,49 @@ fn add(addresses: &mut Vec<String>, email: &str) -> Result<()> {
     Ok(())
 }
 
-fn compare(headers: &Message<'_>, name: HeaderName<'static>, addresses: &[String]) -> Address {
+// RFC 9598 §§3–5. An ASCII local part uses rfc822Name even with an
+// international domain. Compare A-labels before any display formatting.
+// Reject other mappings (including characters UTS #46 would drop).
+pub(super) fn ascii_domain(domain: &str) -> Option<Cow<'_, str>> {
+    if domain.is_empty() || domain.ends_with('.') || domain.len() > 255 {
+        return None;
+    }
+    // Plain ASCII mailboxes keep the usual address validation. In particular,
+    // two hyphens in positions 3 and 4 don't by themselves make an A-label.
+    if domain.is_ascii()
+        && !domain.split('.').any(|label| {
+            label
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("xn--"))
+        })
+    {
+        return Some(Cow::Borrowed(domain));
+    }
+    let ascii = idna::domain_to_ascii_strict(domain).ok()?;
+    for label in domain.split('.').filter(|label| !label.is_ascii()) {
+        let (unicode, valid) = idna::domain_to_unicode(label);
+        if valid.is_err() || !unicode.eq_ignore_ascii_case(label) {
+            return None;
+        }
+    }
+    Some(Cow::Owned(ascii))
+}
+
+fn header_mailbox(value: &str) -> Option<String> {
+    let (local, domain) = value.rsplit_once('@')?;
+    if value.len() > 255 || !local.is_ascii() {
+        return None;
+    }
+    let domain = ascii_domain(domain)?;
+    let email = format!("{local}@{domain}");
+    mailbox(&email).then_some(email)
+}
+
+pub(super) fn compare(
+    headers: &Message<'_>,
+    name: HeaderName<'static>,
+    addresses: &[String],
+) -> Address {
     let mut values = headers.header_values(name);
     let Some(value) = values.next() else {
         return Address::Missing;
@@ -147,11 +191,11 @@ fn compare(headers: &Message<'_>, name: HeaderName<'static>, addresses: &[String
     if values.next().is_some() {
         return Address::Ambiguous;
     }
-    let Some(email) = one.address().filter(|s| mailbox(s)) else {
+    let Some(email) = one.address().and_then(header_mailbox) else {
         return Address::Unsupported;
     };
     Address::Single {
-        email: email.to_owned(),
-        listed: addresses.iter().any(|a| a.eq_ignore_ascii_case(email)),
+        listed: addresses.iter().any(|a| a.eq_ignore_ascii_case(&email)),
+        email,
     }
 }

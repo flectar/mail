@@ -235,7 +235,13 @@ pub(crate) fn shown_in(message: &mail_parser::Message, depth: usize) -> Vec<Embe
 pub(crate) fn part_media_type(part: &mail_parser::MessagePart) -> String {
     use mail_parser::MimeHeaders;
     part.content_type()
-        .and_then(|content_type| media_type(content_type.ctype(), content_type.subtype()))
+        .and_then(|content_type| {
+            let kind = media_type(content_type.ctype(), content_type.subtype())?;
+            Some(super::smime_parts::marked(
+                kind,
+                content_type.attribute("smime-type"),
+            ))
+        })
         .unwrap_or_default()
 }
 

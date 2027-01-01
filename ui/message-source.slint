@@ -4,6 +4,7 @@ export struct SmimeReport {
     result: string,
     certificate-status: string,
     addresses: string,
+    first-address: string,
     from-address: string,
     from-listed: bool,
     from-unsupported: bool,
@@ -25,6 +26,46 @@ export struct SmimeReport {
     raw-partial: bool,
 }
 
+// The fingerprint identifies the exact certificate. The label is the
+// same fingerprint spaced for reading.
+export struct SmimeChoice {
+    address: string,
+    issuer: string,
+    serial: string,
+    fingerprint: string,
+    label: string,
+    valid-from: string,
+    valid-until: string,
+    expired: bool,
+}
+
+// Only for the lifetime of the opened view. Separate from the original,
+// including the text that can be copied or saved.
+export struct SmimeReader {
+    phase: string,
+    choices: [SmimeChoice],
+    text: string,
+    partial: bool,
+    attachments: string,
+    signed: bool,
+    confirmed: bool,
+    unconfirmed: bool,
+    nested-signature: bool,
+    signer: SmimeReport,
+    subject: string,
+    date: string,
+    outer-from: string,
+    inner-from: string,
+    inner-sender: string,
+    sender-differs: bool,
+    from-differs: bool,
+    from-listed: bool,
+    inner-to: string,
+    inner-cc: string,
+    omitted: int,
+    incomplete: bool,
+}
+
 // Message source (#253): the open message as it arrived, every header field
 // included, as mail clients show a message's source (src/message_source.rs).
 export global MessageSource {
@@ -40,8 +81,18 @@ export global MessageSource {
     in property <string> error;
     callback show();
     callback close();
+    in property <bool> may-be-signed;
+    in property <bool> may-be-encrypted;
     in property <bool> smime-available;
     callback check-smime();
+    in property <bool> decrypt-available;
+    // The stored part can have different parameters from the original.
+    // Suggest the other command only when this reader can offer it.
+    out property <bool> can-check-smime: smime-available && may-be-signed;
+    out property <bool> can-decrypt-smime: decrypt-available && may-be-encrypted;
+    in property <SmimeReader> encrypted;
+    callback decrypt-smime();
+    callback open-certificate(string);
     in property <bool> smime;
     in property <SmimeReport> report;
     in-out property <bool> signed-part;
@@ -84,74 +135,108 @@ export global MessageSource {
         return body + (report.attachments == "" ? "" : "\n\n" + @tr("Attachments") + "\n" + report.attachments);
     }
 
-    pure function address-details() -> string {
+    public pure function address-details(details: SmimeReport) -> string {
         // From is the name of the message header field.
-        let from = report.from-unsupported ? @tr("This From address can't be compared yet.")
-            : report.from-address == "" ? @tr("No single From address to compare.")
+        let from = details.from-unsupported ? @tr("This From address can't be compared yet.")
+            : details.from-address == "" ? @tr("No single From address to compare.")
             // {} is the address in the message's From header field.
-            : report.from-listed ? @tr("The certificate lists the From address {}.", report.from-address)
+            : details.from-listed ? @tr("The certificate lists the From address {}.", details.from-address)
             // {} is the address in the message's From header field.
-            : report.addresses == "" || report.international-address ? @tr("S/MIME address comparison" => "From: {}", report.from-address)
+            : details.addresses == "" || details.international-address ? @tr("S/MIME address comparison" => "From: {}", details.from-address)
             // {} is the address in the message's From header field.
-            : @tr("The From address {} doesn't match the certificate.", report.from-address);
+            : @tr("The From address {} doesn't match the certificate.", details.from-address);
         // Sender is a separate header field from From.
-        let sender = !report.has-sender ? "" : "\n" + (report.sender-unsupported ? @tr("This Sender address can't be compared yet.")
-            : report.sender-address == "" ? @tr("No single Sender address to compare.")
+        let sender = !details.has-sender ? "" : "\n" + (details.sender-unsupported ? @tr("This Sender address can't be compared yet.")
+            : details.sender-address == "" ? @tr("No single Sender address to compare.")
             // {} is the address in the message's Sender header field.
-            : report.sender-listed ? @tr("The certificate lists the Sender address {}.", report.sender-address)
+            : details.sender-listed ? @tr("The certificate lists the Sender address {}.", details.sender-address)
             // {} is the address in the message's Sender header field.
-            : report.international-address ? @tr("S/MIME address comparison" => "Sender: {}", report.sender-address)
+            : details.international-address ? @tr("S/MIME address comparison" => "Sender: {}", details.sender-address)
             // {} is the address in the message's Sender header field.
-            : @tr("The certificate doesn't list the Sender address {}.", report.sender-address));
-        let certificate = report.addresses == ""
-            ? (report.international-address ? "" : "\n" + @tr("No email address in the certificate."))
-            : report.from-address == report.addresses && report.from-listed ? ""
+            : @tr("The certificate doesn't list the Sender address {}.", details.sender-address));
+        let certificate = details.addresses == ""
+            ? (details.international-address ? "" : "\n" + @tr("No email address in the certificate."))
+            : details.from-address == details.addresses && details.from-listed ? ""
             // {} is one email address or a list of addresses on the certificate.
-            : "\n" + @tr("Listed on the certificate: {}", report.addresses);
-        return from + sender + certificate + (report.international-address
+            : "\n" + @tr("Listed on the certificate: {}", details.addresses);
+        return from + sender + certificate + (details.international-address
             ? "\n" + @tr("An international address in the certificate can't be compared yet.") : "");
     }
 
-    pure function certificate-details() -> string {
-        return report.certificate-status == "revoked" ? @tr("A certificate in the signing chain has been revoked.")
-            : report.certificate-status == "rejected" ? @tr("This computer doesn't trust the certificate for email.")
-            : report.certificate-status == "incomplete" ? @tr("This computer couldn't build a complete certificate chain.")
-            : report.certificate-status == "unknown-issuer" ? @tr("This computer doesn't know the certificate's issuer.")
-            : report.certificate-status == "outside-dates" ? @tr("A certificate in the signing chain isn't valid today.")
-            : report.certificate-status == "unavailable" ? @tr("Couldn't confirm certificate trust for this message.")
-            : report.certificate-status == "unknown" ? @tr("This computer trusts the certificate's issuer. Revocation not checked.")
-            : report.certificate-status == "unbound" ? @tr("The signature doesn't confirm which certificate the signer used.")
-            : report.certificate-status == "accepted" ? @tr("This computer trusts the certificate's issuer. Local records show no revocation.")
+    public pure function certificate-details(status: string) -> string {
+        return status == "revoked" ? @tr("A certificate in the signing chain has been revoked.")
+            : status == "rejected" ? @tr("This computer doesn't trust the certificate for email.")
+            : status == "incomplete" ? @tr("This computer couldn't build a complete certificate chain.")
+            : status == "unknown-issuer" ? @tr("This computer doesn't know the certificate's issuer.")
+            : status == "outside-dates" ? @tr("A certificate in the signing chain isn't valid today.")
+            : status == "unavailable" ? @tr("Couldn't confirm certificate trust for this message.")
+            : status == "unknown" ? @tr("This computer trusts the certificate's issuer. Revocation not checked.")
+            : status == "unbound" ? @tr("The signature doesn't confirm which certificate the signer used.")
+            : status == "accepted" ? @tr("This computer trusts the certificate's issuer. Local records show no revocation.")
             : @tr("Certificate trust and revocation not checked.");
+    }
+
+    public pure function opened-status(mail: SmimeReader) -> string {
+        if mail.phase != "read" { return ""; }
+        if mail.unconfirmed { return @tr("The signature couldn't be confirmed, so the sender isn't confirmed."); }
+        if mail.nested-signature { return @tr("No S/MIME signature covers the whole message."); }
+        if !mail.signed { return @tr("This message isn't signed, so the sender isn't confirmed."); }
+        let status = mail.signer.certificate-status;
+        if mail.confirmed {
+            return @tr("Signed by {}.", mail.signer.from-address) + " " + certificate-details(status);
+        }
+        let mismatch = !mail.signer.from-listed && mail.signer.from-address != "" && mail.signer.first-address != ""
+            && !mail.signer.international-address;
+        let warning = !mismatch ? @tr("The signature doesn't confirm who sent this message.")
+            : status == "accepted" || status == "unknown"
+                ? @tr("Signed by {}, not by the sender shown above.", mail.signer.first-address)
+                : @tr("The certificate is for {}, not for the sender shown above.", mail.signer.first-address);
+        return warning + " " + certificate-details(status);
     }
 
     public pure function signature-details() -> string {
         if loading { return ""; }
         if error != "" { return error; }
         if report.result == "nested" { return @tr("A part inside this message may be signed. Flectar Mail can't check that part yet."); }
-        if report.result == "encrypted" { return @tr("Flectar Mail can't decrypt S/MIME yet."); }
+        if report.result == "encrypted" { return can-decrypt-smime
+            ? @tr("Choose “Open encrypted S/MIME message” to check the contents.")
+            : decrypt-available ? "" : @tr("Flectar Mail can't open encrypted S/MIME mail on this device."); }
         if report.result == "multiple" { return @tr("Only single signatures can be checked."); }
         if report.result == "mismatch" { return @tr("The content or signature may have changed. Mailing lists and some mail servers change messages on the way."); }
         if report.result != "match" { return ""; }
-        let dates = report.expired ? "\n" + (report.signed-at != "" && !report.outside-dates
-            ? @tr("The certificate has expired since.") : @tr("The certificate has expired."))
-            : report.too-early ? "\n" + @tr("The certificate isn't valid yet.") : "";
-        // {} is the local date and time claimed in the signed message.
-        let time = report.signed-at == "" ? "" : "\n" + @tr("Signing time reported by the signer: {}", report.signed-at)
-            + (report.outside-dates ? "\n" + @tr("This time is outside the certificate's validity period.") : "");
         // Put a rejection first, and always show address mismatches before any positive result.
         let warning = report.certificate-status == "revoked" || report.certificate-status == "rejected";
         let trusted-issuer = report.certificate-status == "accepted" || report.certificate-status == "unknown";
-        return (warning ? certificate-details() + "\n\n" : "")
+        return (warning ? certificate-details(report.certificate-status) + "\n\n" : "")
             // The signed part is the content covered by the signature.
             + @tr("The signed part matches its signature.")
             + (trusted-issuer ? "" : " " + @tr("Anyone can make a certificate with any address in it."))
-            + "\n\n" + address-details()
-            + "\n\n" + (warning ? "" : certificate-details() + "\n")
-            // The first {} is the start date and the second is the end date.
-            + @tr("Certificate dates: {} to {}", report.valid-from, report.valid-until)
+            + "\n\n" + address-details(report)
+            + "\n\n" + (warning ? "" : certificate-details(report.certificate-status) + "\n")
+            + certificate-record(report);
+    }
+
+    // The full statement, including the signer, stays at the start of the
+    // scrollable text when there isn't room to keep it all above the message.
+    public pure function short-status(mail: SmimeReader) -> string {
+        if !mail.signed { return opened-status(mail); }
+        let status = mail.signer.certificate-status;
+        if status == "revoked" || status == "rejected" { return certificate-details(status); }
+        if !mail.confirmed { return @tr("The signature doesn't confirm who sent this message."); }
+        return @tr("The signed part matches its signature.") + " " + certificate-details(status);
+    }
+
+    public pure function certificate-record(details: SmimeReport) -> string {
+        let dates = details.expired ? "\n" + (details.signed-at != "" && !details.outside-dates
+            ? @tr("The certificate has expired since.") : @tr("The certificate has expired."))
+            : details.too-early ? "\n" + @tr("The certificate isn't valid yet.") : "";
+        // {} is the local date and time claimed in the signed message.
+        let time = details.signed-at == "" ? "" : "\n" + @tr("Signing time reported by the signer: {}", details.signed-at)
+            + (details.outside-dates ? "\n" + @tr("This time is outside the certificate's validity period.") : "");
+        // The first {} is the start date and the second is the end date.
+        return @tr("Certificate dates: {} to {}", details.valid-from, details.valid-until)
             + time + dates
-            + "\n\n" + @tr("Certificate fingerprint (SHA-256)") + "\n" + report.fingerprint;
+            + "\n\n" + @tr("Certificate fingerprint (SHA-256)") + "\n" + details.fingerprint;
     }
     // Saves the whole message as a file.
     callback save();

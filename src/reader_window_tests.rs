@@ -1159,6 +1159,420 @@ fn the_source_is_of_the_message_open_in_the_conversation() {
     reader_window::close_all();
 }
 
+/// The hosted trial supplies a temporary Windows identity and a renewal.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires scripts/test-smime-windows-identity.ps1 on a hosted Windows runner"]
+fn smime_opens_one_message_in_the_requesting_window() {
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted")
+    );
+    let folder = std::path::PathBuf::from(std::env::var_os("MAIL_IDENTITY_DIR").unwrap());
+    let encrypted = std::fs::read_to_string(folder.join("stream.eml")).unwrap();
+    let single = std::fs::read_to_string(folder.join("serial.eml")).unwrap();
+    let signed = std::fs::read_to_string(folder.join("signed.eml")).unwrap();
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    write(
+        &inbox,
+        "UPDATE accounts SET email='inbox@example.test' WHERE id=1",
+    );
+    keep_original(&inbox, 1, &encrypted);
+    keep_original(&inbox, 3, &single);
+    keep_original(&inbox, 4, &signed);
+    message_source::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+    );
+    in_both_readers(&inbox, &row, &[1, 3, 4, 1], |reader, id| {
+        let view = reader.global::<MessageSource>();
+        assert!(view.get_decrypt_available());
+        assert!(view.get_encrypted().text.is_empty());
+        assert!(!view.get_encrypted().signed);
+        assert_eq!(view.get_encrypted().choices.row_count(), 0);
+        if id == 3 && reader.key() != ReaderKey::Main {
+            // Retry in the separate reader must repeat discovery for this
+            // message, including the choice even though it has one key.
+            use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+            use i_slint_core::item_tree::ItemRc;
+            use i_slint_core::items::AccessibleRole;
+            view.set_encrypted(SmimeReader {
+                phase: "timeout".into(),
+                ..Default::default()
+            });
+            view.set_shown(true);
+            slint::platform::update_timers_and_animations();
+            let tree = i_slint_core::window::WindowInner::from_pub(reader.window());
+            let retry = ItemRc::new_root(tree.component())
+                .visit_descendants(|item| {
+                    if item.accessible_role() == AccessibleRole::Button
+                        && item
+                            .accessible_string_property(AccessibleStringProperty::Label)
+                            .as_deref()
+                            == Some("Try again")
+                    {
+                        return std::ops::ControlFlow::Break(item.clone());
+                    }
+                    std::ops::ControlFlow::Continue(())
+                })
+                .expect("Try again after a timeout");
+            retry.accessible_action(&AccessibilityAction::Default);
+            assert_eq!(view.get_encrypted().phase, "finding");
+        } else {
+            view.invoke_decrypt_smime();
+        }
+        until(&inbox, &events, || view.get_encrypted().phase != "finding");
+        let choices = view.get_encrypted();
+        assert_eq!(choices.phase, "choose");
+        assert_eq!(choices.choices.row_count(), if id == 1 { 2 } else { 1 });
+        assert!(choices.text.is_empty());
+        let old = choices.choices.iter().find(|c| c.expired).unwrap();
+        assert_eq!(old.address, "inbox@example.test");
+        assert_eq!(old.fingerprint.len(), 64);
+        assert!(!old.issuer.is_empty() && !old.serial.is_empty());
+        if id == 1 {
+            assert!(!choices.choices.row_data(0).unwrap().expired);
+        }
+        assert_eq!(old.label.replace(' ', ""), old.fingerprint.as_str());
+        if id == 3 {
+            // Even the only match waits for a choice. Moving away drops it.
+            return;
+        }
+        view.invoke_open_certificate(old.fingerprint.clone());
+        view.invoke_open_certificate(old.fingerprint);
+        until(&inbox, &events, || view.get_encrypted().phase != "opening");
+        let opened = view.get_encrypted();
+        assert_eq!(opened.phase, "read");
+        assert_eq!(opened.choices.row_count(), 0);
+        assert!(view.get_text().is_empty() && view.get_report().raw.is_empty());
+        if id == 4 {
+            assert!(opened.signed && opened.text.trim() == "Project notes.");
+            // The example signs its text, not its outer From. Move directly
+            // to another message with this view still open.
+            assert!(opened.inner_from.is_empty());
+            assert_eq!(opened.signer.addresses, "pat@example.test");
+            assert!(!opened.confirmed);
+            return;
+        }
+        assert_eq!(opened.text.trim(), "Only a test.");
+        assert!(!opened.signed);
+        if reader.key() != ReaderKey::Main {
+            assert!(
+                inbox
+                    .app
+                    .global::<MessageSource>()
+                    .get_encrypted()
+                    .text
+                    .is_empty()
+            );
+        }
+        view.invoke_show();
+        until(&inbox, &events, || !view.get_loading());
+        assert!(view.get_encrypted().text.is_empty());
+        assert_eq!(view.get_text().as_str(), encrypted);
+        view.invoke_close();
+        assert!(view.get_text().is_empty());
+    });
+    // Use the ordinary composer and reopen its saved drafts. Each has a
+    // different marker so an action that didn't run cannot pass this test.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (3,1,'Drafts','drafts');
+        INSERT OR REPLACE INTO sender_identities (account_id,email,is_primary,verification_status)
+        VALUES (1,'inbox@example.test',1,'accepted');",
+    );
+    let core = inbox.core.file_core();
+    inbox.state.borrow_mut().connected_accounts =
+        inbox.runtime.block_on(core.list_accounts()).unwrap();
+    composer::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+        inbox._dir.path().into(),
+        true,
+    );
+    let main = ReaderRef::main(&inbox.app);
+    show_in_main(&inbox, &row, 1);
+    let view = main.global::<MessageSource>();
+    view.invoke_decrypt_smime();
+    until(&inbox, &events, || view.get_encrypted().phase == "choose");
+    let choice = view.get_encrypted().choices.row_data(0).unwrap();
+    view.invoke_open_certificate(choice.fingerprint);
+    until(&inbox, &events, || view.get_encrypted().phase == "read");
+    // Keep all four sessions alive until the same save-on-quit pass.
+    inbox.app.set_compose_in_window(true);
+    let actions = ["reply", "reply_all", "forward", "edit_as_new"];
+    for action in actions {
+        assert_eq!(view.get_encrypted().text.trim(), "Only a test.");
+        composer::compose_from_reader(
+            &inbox.app,
+            &main,
+            action,
+            Some(format!("Written for {action}.")),
+        );
+    }
+    composer::save_open_messages(std::time::Duration::from_secs(5));
+    let ids = inbox
+        .runtime
+        .block_on(core.db.read(|conn| {
+            let mut query = conn.prepare("SELECT id FROM messages WHERE is_draft=1")?;
+            Ok(query
+                .query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?)
+        }))
+        .unwrap();
+    assert_eq!(ids.len(), actions.len());
+    let mut drafts = Vec::new();
+    for id in ids {
+        let draft = inbox.runtime.block_on(core.get_draft(id)).unwrap();
+        assert!(!draft.body_text.contains("Only a test."));
+        assert!(
+            !draft
+                .body_html
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Only a test.")
+        );
+        drafts.push(draft.body_text);
+    }
+    for action in actions {
+        assert!(
+            drafts
+                .iter()
+                .any(|text| text.contains(&format!("Written for {action}."))),
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn smime_private_views_leave_with_their_account() {
+    use i_slint_core::accessibility::AccessibleStringProperty;
+    use i_slint_core::item_tree::ItemRc;
+    use i_slint_core::items::AccessibleRole;
+
+    let (inbox, _) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    show_in_main(&inbox, &row, 1);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    show_in_window(&inbox, 1);
+    let detached = window(1);
+    let main = inbox.app.global::<MessageSource>();
+    let other = detached.global::<MessageSource>();
+    main.set_shown(true);
+    main.set_encrypted(SmimeReader {
+        phase: "read".into(),
+        text: "Private".into(),
+        ..Default::default()
+    });
+    other.set_shown(true);
+    other.set_smime_available(true);
+    for (phase, offered, expected) in [
+        ("opening", false, "Opening the encrypted message"),
+        ("changed", false, "This message or account has changed"),
+        ("signed", false, "This message isn't encrypted."),
+        ("signed", true, "Choose “Check S/MIME signature”"),
+        ("read", false, "the sender isn't confirmed"),
+    ] {
+        other.set_may_be_signed(offered);
+        other.set_encrypted(SmimeReader {
+            phase: phase.into(),
+            ..Default::default()
+        });
+        slint::platform::update_timers_and_animations();
+        let tree = i_slint_core::window::WindowInner::from_pub(detached.window());
+        let label = ItemRc::new_root(tree.component())
+            .visit_descendants(|item| {
+                if item.accessible_role() == AccessibleRole::Groupbox
+                    && let Some(label) =
+                        item.accessible_string_property(AccessibleStringProperty::Label)
+                    && label.contains(expected)
+                {
+                    return std::ops::ControlFlow::Break(label);
+                }
+                std::ops::ControlFlow::Continue(())
+            })
+            .expect("the encrypted reader announces its state");
+        assert_eq!(label.contains("Choose “Check S/MIME signature”"), offered);
+        assert!(
+            label.starts_with("Encrypted message.")
+                || label.starts_with("Open encrypted S/MIME message.")
+        );
+    }
+    message_source::account_removed(&inbox.app, &inbox.state, 2);
+    assert!(main.get_shown() && other.get_shown());
+    message_source::account_removed(&inbox.app, &inbox.state, 1);
+    assert!(main.get_encrypted().text.is_empty() && !main.get_shown());
+    assert!(other.get_encrypted().phase.is_empty() && !other.get_shown());
+    reader_window::close_all();
+}
+
+#[test]
+fn smime_a_long_signer_leaves_the_message_reachable_in_a_short_reader() {
+    use i_slint_core::{
+        accessibility::AccessibleStringProperty,
+        item_tree::ItemRc,
+        items::{AccessibleRole, Flickable},
+    };
+    use slint::platform::{Key, WindowEvent};
+    use std::ops::ControlFlow;
+
+    let (inbox, _) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    show_in_window(&inbox, 1);
+    let detached = window(1);
+    detached
+        .window()
+        .set_size(slint::PhysicalSize::new(420, 460));
+    let view = detached.global::<MessageSource>();
+    let label = "w".repeat(60);
+    let address = format!("{label}@{label}.{label}.{label}.test");
+    view.set_encrypted(SmimeReader {
+        phase: "read".into(),
+        signed: true,
+        signer: SmimeReport {
+            from_address: "other@example.test".into(),
+            first_address: address.as_str().into(),
+            addresses: address.as_str().into(),
+            certificate_status: "unknown".into(),
+            ..Default::default()
+        },
+        from_differs: true,
+        text: "Content\n".repeat(80).into(),
+        ..Default::default()
+    });
+    view.set_shown(true);
+    slint::platform::update_timers_and_animations();
+    let tree = i_slint_core::window::WindowInner::from_pub(detached.window());
+    let panel = ItemRc::new_root(tree.component())
+        .visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Groupbox
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|text| text.contains(address.as_str()))
+            {
+                return ControlFlow::Break(item.clone());
+            }
+            ControlFlow::Continue(())
+        })
+        .expect("the full signer stays available to screen readers");
+    let viewport = panel
+        .visit_descendants(|item| {
+            if item.downcast::<Flickable>().is_some() {
+                return ControlFlow::Break(item.clone());
+            }
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    let height = viewport.geometry().size.height;
+    assert!(height > 0. && height >= panel.geometry().size.height / 4.);
+    let scroll = viewport.downcast::<Flickable>().unwrap();
+    for key in [Key::End, Key::Home] {
+        let text = slint::SharedString::from(key);
+        detached
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        detached
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+        let offset = scroll.content_y.get_internal().get();
+        if key == Key::End {
+            assert!((offset + scroll.content_height.get_internal().get() - height).abs() <= 1.);
+        } else {
+            assert_eq!(offset, 0.);
+        }
+    }
+    reader_window::close_all();
+}
+
+#[test]
+fn smime_commands_follow_the_open_message_in_both_readers() {
+    let (inbox, _) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    write(
+        &inbox,
+        "INSERT INTO attachments (message_id,filename,mime_type,size)
+        VALUES (1,'smime.p7m','application/pkcs7-mime',80),
+               (3,'smime.p7s','application/pkcs7-signature',80);
+        UPDATE messages SET has_attachments=1 WHERE id IN (1,3);",
+    );
+    in_both_readers(&inbox, &row, &[1, 3, 4], |reader, id| {
+        let view = reader.global::<MessageSource>();
+        assert_eq!(view.get_may_be_encrypted(), id == 1);
+        assert_eq!(view.get_may_be_signed(), matches!(id, 1 | 3));
+        view.set_decrypt_available(true);
+        view.set_report(SmimeReport {
+            result: "encrypted".into(),
+            ..Default::default()
+        });
+        assert_eq!(view.get_signature_note(), "This message is encrypted.");
+        assert_eq!(
+            view.invoke_signature_details()
+                .contains("Choose “Open encrypted S/MIME message”"),
+            id == 1
+        );
+    });
+}
+
+#[test]
+fn smime_status_always_distinguishes_the_signature_from_the_sender() {
+    let (inbox, _) = inbox_with_events();
+    let view = inbox.app.global::<MessageSource>();
+    let mut mail = SmimeReader {
+        phase: "read".into(),
+        ..Default::default()
+    };
+    assert!(
+        view.invoke_opened_status(mail.clone())
+            .contains("isn't signed")
+    );
+    mail.nested_signature = true;
+    assert_eq!(
+        view.invoke_opened_status(mail.clone()),
+        "No S/MIME signature covers the whole message."
+    );
+    mail.nested_signature = false;
+    mail.unconfirmed = true;
+    assert!(
+        view.invoke_opened_status(mail.clone())
+            .contains("couldn't be confirmed")
+    );
+    mail.unconfirmed = false;
+    mail.signed = true;
+    mail.signer.first_address = "pat@example.test".into();
+    mail.signer.addresses = "pat@example.test, team@example.test".into();
+    mail.signer.from_address = "jo@example.test".into();
+    for (status, start) in [
+        ("accepted", "Signed by"),
+        ("unknown", "Signed by"),
+        ("rejected", "The certificate is for"),
+        ("unbound", "The certificate is for"),
+    ] {
+        mail.signer.certificate_status = status.into();
+        let text = view.invoke_opened_status(mail.clone());
+        assert!(text.starts_with(&format!("{start} pat@example.test, not ")));
+        assert!(!text.contains("team@example.test"));
+        assert!(
+            view.invoke_address_details(mail.signer.clone())
+                .contains("team@example.test")
+        );
+    }
+    mail.signer.from_address = mail.signer.first_address.clone();
+    mail.signer.from_listed = true;
+    mail.signer.certificate_status = "unknown".into();
+    mail.confirmed = true;
+    let text = view.invoke_opened_status(mail);
+    assert!(
+        text.contains("Signed by pat@example.test.") && text.contains("Revocation not checked.")
+    );
+}
+
 /// Ask about successive messages in the same conversation. A previous
 /// signature's text and details must never turn up on an unsigned message.
 #[test]
@@ -1178,6 +1592,7 @@ fn smime_checks_only_the_message_open_in_each_reader() {
     in_both_readers(&inbox, &row, &[1, 3, 1, 4], |reader, id| {
         let view = reader.global::<MessageSource>();
         assert!(view.get_smime_available());
+        assert_eq!(view.get_decrypt_available(), cfg!(windows));
         view.invoke_check_smime();
         until(&inbox, &events, || !view.get_loading());
         assert_eq!(view.get_error(), "");
@@ -1237,12 +1652,38 @@ fn smime_decodes_encapsulated_mail_in_both_readers() {
         inbox.runtime.handle(),
         documents::default_provider(),
     );
-    let opaque = include_str!("../crates/flectar-mail-core/src/smime/examples/chain.eml");
-    keep_original(&inbox, 1, opaque);
-    in_both_readers(&inbox, &row, &[1], |reader, _| {
+    // A named .p7m without a separate body can be the whole message.
+    // A stored media type need not include the original's smime-type.
+    write(
+        &inbox,
+        "INSERT INTO attachments (message_id,filename,mime_type,size)
+         VALUES (1,'report.p7m','application/pkcs7-mime',80),
+                (3,'smime.p7m','application/pkcs7-mime',80);
+         UPDATE messages SET has_attachments=1 WHERE id IN (1,3);",
+    );
+    let opaque = include_str!("../crates/flectar-mail-core/src/smime/examples/chain.eml")
+        .replace("smime.p7m", "report.p7m");
+    keep_original(&inbox, 1, &opaque);
+    // Both actions appear for the stored type. The original of the
+    // second message calls its signed contents encrypted.
+    keep_original(&inbox, 3, &opaque.replace("signed-data", "enveloped-data"));
+    in_both_readers(&inbox, &row, &[1, 3], |reader, id| {
         let view = reader.global::<MessageSource>();
+        assert!(view.get_may_be_signed() && view.get_may_be_encrypted());
+        if view.get_decrypt_available() {
+            view.invoke_decrypt_smime();
+            until(&inbox, &events, || view.get_encrypted().phase != "finding");
+            let result = view.get_encrypted();
+            assert_eq!(result.phase, if id == 1 { "signed" } else { "failed" });
+            assert!(result.text.is_empty() && result.choices.row_count() == 0);
+        }
         view.invoke_check_smime();
         until(&inbox, &events, || !view.get_loading());
+        if id == 3 {
+            assert_eq!(view.get_report().result, "malformed");
+            assert!(view.get_text().is_empty() && view.invoke_signature_details().is_empty());
+            return;
+        }
         assert_eq!(view.get_report().result, "match");
         view.set_signed_part(true);
         let decoded = view.invoke_part_text();

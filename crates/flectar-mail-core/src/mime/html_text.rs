@@ -20,19 +20,19 @@ use std::cell::{Cell, RefCell};
 
 /// The text of `html`, a line for each block.
 pub(crate) fn html_to_text(html: &str) -> String {
-    render(html, false, usize::MAX)
+    render(html, false, usize::MAX, false)
 }
 
 /// Calendar DESCRIPTION keeps the information in lists and named links too.
 pub(crate) fn html_description(html: &str) -> String {
-    render(html, true, usize::MAX)
+    render(html, true, usize::MAX, false)
 }
 
 /// Read past leading markup, stopping when there is more visible text than
 /// fits. The caller clips the last chunk at a character boundary.
 #[cfg(desktop)]
-pub(crate) fn html_description_prefix(html: &str, limit: usize) -> String {
-    render(html, true, limit)
+pub(crate) fn html_description_prefix(html: &str, limit: usize, omit_legacy: bool) -> String {
+    render(html, true, limit, omit_legacy)
 }
 
 /// Whether a calendar DESCRIPTION, plain text in iCalendar (RFC 5545
@@ -132,11 +132,12 @@ fn has_markup(text: &str) -> bool {
     tokenizer.sink.0.get()
 }
 
-fn render(mut html: &str, description: bool, limit: usize) -> String {
+fn render(mut html: &str, description: bool, limit: usize, omit_legacy: bool) -> String {
     let tokenizer = Tokenizer::new(
         Sink(RefCell::new(Text {
             out: String::with_capacity(html.len().min(1 << 16)),
             description,
+            omit_legacy,
             ..Text::default()
         })),
         Default::default(),
@@ -296,6 +297,9 @@ struct Text {
     /// Whether white space came after the line's last text.
     space: bool,
     description: bool,
+    /// RFC 9788 §4.5.3.3, only in explicitly marked encrypted parts.
+    omit_legacy: bool,
+    legacy_divs: usize,
     lists: Vec<Option<u32>>,
     marker: Option<String>,
     link: Option<(usize, String)>,
@@ -325,7 +329,7 @@ impl Text {
                 None => return,
             }
         }
-        if !self.hidden.is_empty() {
+        if self.legacy_divs != 0 || !self.hidden.is_empty() {
             return;
         }
         self.past_head = true;
@@ -394,6 +398,20 @@ impl Text {
         if is_foreign(name) && !tag.self_closing {
             self.foreign += 1;
         }
+        if self.omit_legacy
+            && *name == local_name!("div")
+            && !empty
+            && (self.legacy_divs > 0
+                || tag.attrs.iter().any(|a| {
+                    a.name.local == local_name!("class")
+                        && a.value
+                            .split_ascii_whitespace()
+                            .any(|c| c == "header-protection-legacy-display")
+                }))
+        {
+            self.legacy_divs += 1;
+            return TokenSinkResult::Continue;
+        }
         if let Some(raw) = hidden(name) {
             if (*name == local_name!("head") && self.past_head) || empty {
                 return TokenSinkResult::Continue;
@@ -404,7 +422,7 @@ impl Text {
                 _ => TokenSinkResult::Continue,
             };
         }
-        if !self.hidden.is_empty() {
+        if self.legacy_divs != 0 || !self.hidden.is_empty() {
             return TokenSinkResult::Continue;
         }
         match *name {
@@ -477,6 +495,10 @@ impl Text {
         if is_foreign(name) {
             self.foreign = self.foreign.saturating_sub(1);
         }
+        if self.legacy_divs != 0 && *name == local_name!("div") {
+            self.legacy_divs -= 1;
+            return;
+        }
         if let Some(open) = self.hidden.iter().rposition(|hidden| hidden == name) {
             self.hidden.truncate(open);
             self.past_head |= *name == local_name!("head");
@@ -490,7 +512,7 @@ impl Text {
         ) {
             self.start_body();
         }
-        if !self.hidden.is_empty() {
+        if self.legacy_divs != 0 || !self.hidden.is_empty() {
             return;
         }
         if self.description {

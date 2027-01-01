@@ -2,10 +2,11 @@
 //! The private provider is never exposed to the caller of the picker.
 use super::{
     DecryptionError::{
-        AccountMismatch, Limit, NotRecipient, OriginalUnavailable, Unavailable, Unsupported,
+        AccountMismatch, Changed, Limit, NotRecipient, OriginalUnavailable, Unavailable,
+        Unsupported,
     },
-    KeyError, Message, OctetString, Result, decode_recipients, encryption_certificate, envelope,
-    parse, recipient_key, signer,
+    KeyError, Message, OctetString, Result, decode_recipients, encryption_certificate, parse,
+    recipient_key, signer,
 };
 use crate::db::{Db, repo::sender_identities};
 use sha2::{Digest, Sha256};
@@ -42,6 +43,8 @@ fn windows_key_result(status: i32, written: u32) -> std::result::Result<usize, K
 pub struct PersonalCertificate {
     pub address: String,
     pub fingerprint: String,
+    pub issuer: String,
+    pub serial: String,
     pub not_before: i64,
     pub not_after: i64,
     der: Vec<u8>,
@@ -59,7 +62,7 @@ pub struct DecryptionRequest {
 
 // SQLite row numbers can be reused after deletion. Also compare the
 // account's sign-in address and the original's Message-ID when present.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Owner {
     row: i64,
     account_id: i64,
@@ -79,8 +82,8 @@ fn address_key(address: &str) -> Option<String> {
     if local.is_empty() || local == "*" || !local.is_ascii() {
         return None;
     }
-    let domain = idna::domain_to_ascii_strict(domain).ok()?;
-    Some(format!("{}@{domain}", local.to_ascii_lowercase()))
+    let domain = idna::domain_to_ascii(domain).ok()?;
+    (!domain.is_empty()).then(|| format!("{}@{domain}", local.to_ascii_lowercase()))
 }
 
 async fn scope(db: &Db, row: i64) -> Result<Scope> {
@@ -147,7 +150,7 @@ fn prepare(
     raw: &[u8],
     visit: impl FnOnce(&mut dyn FnMut(&[u8], Provider) -> Result<()>) -> Result<()>,
 ) -> Result<DecryptionRequest> {
-    let message = parse(&envelope::ciphertext(raw)?)?;
+    let message = parse(raw)?;
     let recipients = decode_recipients(message.recipients.value())?;
     if recipients.is_empty() {
         return Err(NotRecipient);
@@ -192,10 +195,16 @@ fn prepare(
         if choices.len() == 64 {
             return Err(Limit);
         }
-        let validity = cert.tbs_certificate().validity();
+        let tbs = cert.tbs_certificate();
+        let validity = tbs.validity();
         choices.push(PersonalCertificate {
             address,
             fingerprint,
+            issuer: crate::mime::without_bidi_controls(&tbs.issuer().to_string())
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect(),
+            serial: tbs.serial_number().to_string(),
             not_before: validity.not_before.to_unix_duration().as_secs() as i64,
             not_after: validity.not_after.to_unix_duration().as_secs() as i64,
             der: der.to_vec(),
@@ -206,7 +215,11 @@ fn prepare(
     if choices.is_empty() {
         return Err(missing);
     }
-    choices.sort_unstable_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
+    choices.sort_unstable_by(|a, b| {
+        b.not_after
+            .cmp(&a.not_after)
+            .then_with(|| a.fingerprint.cmp(&b.fingerprint))
+    });
     Ok(DecryptionRequest {
         db,
         owner: account.owner,
@@ -214,6 +227,17 @@ fn prepare(
         choices,
     })
 }
+
+async fn recheck(db: &Db, owner: &Owner, address: &str) -> Result<()> {
+    let current = scope(db, owner.row).await.map_err(|_| Changed)?;
+    if *owner != current.owner || !current.addresses.contains(&address.to_ascii_lowercase()) {
+        return Err(Changed);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+static KEY_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 impl DecryptionRequest {
     pub fn certificates(&self) -> &[PersonalCertificate] {
@@ -226,14 +250,7 @@ impl DecryptionRequest {
             .into_iter()
             .find(|c| c.fingerprint == fingerprint)
             .ok_or(Unavailable)?;
-        let current = scope(&self.db, self.owner.row).await?;
-        if self.owner != current.owner
-            || !current
-                .addresses
-                .contains(&selected.address.to_ascii_lowercase())
-        {
-            return Err(Unavailable);
-        }
+        recheck(&self.db, &self.owner, &selected.address).await?;
         Ok((self.message, selected))
     }
 
@@ -241,8 +258,28 @@ impl DecryptionRequest {
     /// No default selection and no retry with a different key.
     #[cfg(windows)]
     pub async fn open(self, fingerprint: &str) -> Result<super::Decrypted> {
+        self.open_with(fingerprint, std::future::ready).await
+    }
+
+    /// Build a value for the reader, without displaying it. The message or
+    /// its account may disappear while an inner signature is being checked.
+    /// Drop the result if it no longer belongs to the requesting account.
+    #[cfg(windows)]
+    pub async fn open_with<T, F: Future<Output = T>>(
+        self,
+        fingerprint: &str,
+        read: impl FnOnce(super::Decrypted) -> F,
+    ) -> Result<T> {
+        let permit = KEY_SLOT
+            .try_acquire()
+            .map_err(|_| super::DecryptionError::Busy)?;
+        let (db, owner) = (self.db.clone(), self.owner.clone());
         let (message, selected) = self.select(fingerprint).await?;
-        tokio::task::spawn_blocking(move || {
+        let address = selected.address;
+        let opened = tokio::task::spawn_blocking(move || {
+            // A card can outlive the window's timeout. Keep the permit
+            // with the native operation until the provider returns.
+            let _permit = permit;
             super::open(
                 message,
                 &selected.wrapped,
@@ -250,7 +287,10 @@ impl DecryptionRequest {
             )
         })
         .await
-        .map_err(|_| super::DecryptionError::Failed)?
+        .map_err(|_| super::DecryptionError::Failed)??;
+        let value = read(opened).await;
+        recheck(&db, &owner, &address).await?;
+        Ok(value)
     }
 }
 

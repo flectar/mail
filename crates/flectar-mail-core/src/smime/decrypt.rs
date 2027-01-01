@@ -13,6 +13,7 @@ use der::{
     oid::db::{
         rfc5911::{
             ID_AES_128_GCM, ID_AES_256_GCM, ID_CT_AUTH_ENVELOPED_DATA, ID_DATA, ID_ENVELOPED_DATA,
+            ID_SIGNED_DATA,
         },
         rfc5912::{ID_MGF_1, ID_P_SPECIFIED, ID_RSAES_OAEP, ID_SHA_256, RSA_ENCRYPTION},
     },
@@ -32,11 +33,17 @@ pub enum DecryptionError {
     Limit,
     Malformed,
     Unsupported,
+    /// The outer CMS type is SignedData. No signature has been checked.
+    SignedData,
     /// Older EnvelopedData. Never retry without the content check.
     LegacyEnvelope,
     WrongUsage,
     /// Fetching the original failed before certificate discovery.
     OriginalUnavailable,
+    /// The account, message or allowed address changed after discovery.
+    Changed,
+    /// A native key operation is still running in this or another window.
+    Busy,
     NotRecipient,
     /// A certificate matches the message but has no address on this account.
     AccountMismatch,
@@ -70,9 +77,9 @@ impl From<Failure> for DecryptionError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyError {
     Cancelled,
-    /// The selected identity or operation is unavailable, independently
-    /// of the input. Reserve this for known cases such as a removed
-    /// token. Unknown provider errors and out-of-range input are Failed.
+    /// The key could not be acquired before any ciphertext was submitted.
+    /// Once the provider receives ciphertext, only a required prompt
+    /// can give this answer. All other operation failures are Failed.
     Unavailable,
     Failed,
 }
@@ -97,20 +104,23 @@ pub trait DecryptionIdentity {
 
 /// Sensitive data for the requesting view only. Deliberately no Debug,
 /// Clone or serialization. The owned buffer is wiped on drop.
-pub struct Decrypted(Zeroizing<Vec<u8>>);
+pub struct Decrypted {
+    bytes: Zeroizing<Vec<u8>>,
+    pub(super) outer: mail_parser::Message<'static>,
+}
 
 impl Decrypted {
     /// The complete inner MIME entity. Neither the sender nor the outer
     /// headers are authenticated by the content encryption.
     pub fn mime(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
 /// Open an original message on a blocking worker, only on explicit request.
 /// Check every public parameter before asking for access to the private key.
 pub fn decrypt(raw: &[u8], identity: &dyn DecryptionIdentity) -> Result<Decrypted> {
-    let message = parse(&envelope::ciphertext(raw)?)?;
+    let message = parse(raw)?;
     let wrapped = select(message.recipients.value(), identity.certificate_der())?;
     open(message, &wrapped, identity)
 }
@@ -145,10 +155,14 @@ fn open(
             0..,
         )
         .map_err(|_| DecryptionError::Failed)?;
-    Ok(Decrypted(bytes))
+    Ok(Decrypted {
+        bytes,
+        outer: message.headers,
+    })
 }
 
 struct Message {
+    headers: mail_parser::Message<'static>,
     recipients: Any,
     algorithm: &'static aead::Algorithm,
     nonce: aead::Nonce,
@@ -158,22 +172,22 @@ struct Message {
 
 // RFC 5652 §2. Keep the streamed containers in BER and the original entries
 // of the recipient SET intact. Never sort or deduplicate possible matches.
-fn parse(encoded: &[u8]) -> Result<Message> {
-    let mut outer = SliceReader::new_with_encoding_rules(encoded, EncodingRules::Ber)?;
-    let content = outer.sequence(|r| -> Result<_> {
-        match ObjectIdentifier::decode(r)? {
-            ID_CT_AUTH_ENVELOPED_DATA => (),
-            ID_ENVELOPED_DATA => return Err(DecryptionError::LegacyEnvelope),
-            _ => return Err(DecryptionError::Unsupported),
-        }
-        Ok(
-            ContextSpecific::<&SequenceRef>::decode_explicit(r, TagNumber(0))?
-                .ok_or(DecryptionError::Malformed)?
-                .value
-                .as_bytes(),
-        )
+fn parse(raw: &[u8]) -> Result<Message> {
+    let opaque = envelope::opaque(raw)?;
+    let mut outer = SliceReader::new_with_encoding_rules(&opaque.cms, EncodingRules::Ber)?;
+    let (kind, content) = outer.sequence(|r| -> Result<_> {
+        let kind = ObjectIdentifier::decode(r)?;
+        let content = ContextSpecific::<&SequenceRef>::decode_explicit(r, TagNumber(0))?
+            .ok_or(DecryptionError::Malformed)?;
+        Ok((kind, content.value.as_bytes()))
     })?;
     outer.finish()?;
+    match kind {
+        ID_SIGNED_DATA => return Err(DecryptionError::SignedData),
+        ID_CT_AUTH_ENVELOPED_DATA => (),
+        ID_ENVELOPED_DATA => return Err(DecryptionError::LegacyEnvelope),
+        _ => return Err(DecryptionError::Unsupported),
+    }
     let mut fields = SliceReader::new_with_encoding_rules(content, EncodingRules::Ber)?;
     if CmsVersion::decode(&mut fields)? != CmsVersion::V0 || Tag::peek(&fields)? != Tag::Set {
         // No originatorInfo in this key transport profile.
@@ -203,6 +217,7 @@ fn parse(encoded: &[u8]) -> Result<Message> {
         return Err(DecryptionError::Unsupported);
     }
     Ok(Message {
+        headers: opaque.headers.into_owned(),
         recipients,
         algorithm,
         nonce,
@@ -389,7 +404,7 @@ fn oaep(id: &AlgorithmIdentifierOwned) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 mod hosted;

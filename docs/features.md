@@ -23,6 +23,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Calendar, contacts, and files](#calendar-contacts-and-files)
 - [Signatures and OpenPGP](#signatures-and-openpgp)
 - [Checking an S/MIME signature](#checking-an-smime-signature)
+- [Opening encrypted S/MIME mail on Windows](#opening-encrypted-smime-mail-on-windows)
 - [Automatic replies](#automatic-replies)
 - [Text formatting](#text-formatting)
 - [Spell check](#spell-check)
@@ -1545,8 +1546,32 @@ subject, sender and date above it can change without affecting the signature.
 Mailing lists that add a footer can cause a mismatch.
 
 The check handles one detached or encapsulated signature on a message up
-to 32 MiB. Signing, encryption and decryption with S/MIME aren't available
-yet. Mobile builds don't offer S/MIME or OpenPGP.
+to 32 MiB. Mobile builds don't offer S/MIME or OpenPGP.
+
+## Opening encrypted S/MIME mail on Windows
+
+Choose **Open encrypted S/MIME message** in the message's menu.
+Flectar Mail gets the original if needed and lists matching personal
+certificates on this computer. The certificate must list an address on
+the receiving account. Check the address, dates, issuer and serial number
+or compare the SHA-256 fingerprint, then choose **Open message**. An
+expired certificate may still open older mail.
+
+**Opening a message doesn't confirm who sent it.** If the contents are
+signed, the reader checks the signature separately. It compares the
+certificate with the sender shown above the message and any signed From
+address. The subject, addresses and date inside the message appear
+separately. You can still read the text if the signature can't be confirmed.
+
+The reader shows plain text and attachment names. The opened text can't
+be copied and stays out of replies, forwards and drafts. Choose **Show
+email** to leave this view. Saving the original still saves the encrypted
+message.
+
+This works with AES-GCM messages up to 32 MiB and a Windows CNG key
+that can use RSA-OAEP with SHA-256 without a prompt. Older encryption
+formats and keys that require a PIN prompt aren't supported. Flectar Mail
+can't send signed or encrypted S/MIME mail yet.
 
 ## Automatic replies
 

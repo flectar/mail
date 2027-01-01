@@ -3,6 +3,11 @@
 
 use super::{Failure, MAX_HEADERS, MAX_MESSAGE, Result, content};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use der::{
+    Decode, EncodingRules, SliceReader,
+    asn1::{ObjectIdentifier, SequenceRef},
+    oid::db::rfc5911::{ID_CT_AUTH_ENVELOPED_DATA, ID_ENVELOPED_DATA, ID_SIGNED_DATA},
+};
 use mail_parser::{ContentType, HeaderName, Message, MessageParser, MimeHeaders};
 
 pub(super) struct Envelope<'a> {
@@ -18,22 +23,50 @@ fn pkcs7_mime(kind: &ContentType<'_>) -> bool {
         })
 }
 
-fn encrypted(hint: &str) -> bool {
-    hint.eq_ignore_ascii_case("enveloped-data") || hint.eq_ignore_ascii_case("authEnveloped-data")
+// Both commands must agree before one can direct the reader to the other.
+// Check the signature/encryption distinction only. The CMS decoder decides
+// which encryption format is present, never the optional MIME parameter.
+fn opaque_payload(kind: &ContentType<'_>, headers: &Message<'_>, body: &[u8]) -> Result<Vec<u8>> {
+    let Some(hint) = parameter(kind, "smime-type")? else {
+        return payload(headers, body);
+    };
+    let signed = hint.eq_ignore_ascii_case("signed-data");
+    if !signed
+        && !hint.eq_ignore_ascii_case("enveloped-data")
+        && !hint.eq_ignore_ascii_case("authEnveloped-data")
+    {
+        return Err(Failure::Unsupported);
+    }
+    let cms = payload(headers, body)?;
+    let outer = <&SequenceRef>::from_ber(&cms)?;
+    let mut fields = SliceReader::new_with_encoding_rules(outer.as_bytes(), EncodingRules::Ber)?;
+    match ObjectIdentifier::decode(&mut fields)? {
+        ID_SIGNED_DATA if !signed => Err(Failure::Malformed),
+        ID_CT_AUTH_ENVELOPED_DATA | ID_ENVELOPED_DATA if signed => Err(Failure::Malformed),
+        _ => Ok(cms),
+    }
 }
 
-// The parameter is only a hint. The CMS content type decides whether
-// this is authenticated encryption, even when smime-type is absent.
-pub(super) fn ciphertext(raw: &[u8]) -> Result<Vec<u8>> {
+pub(super) struct Opaque<'a> {
+    pub headers: Message<'a>,
+    pub cms: Vec<u8>,
+}
+
+// The stored type may have lost its parameters. Read the original before
+// deciding whether to suggest the signature command or look for a key.
+pub(super) fn opaque(raw: &[u8]) -> Result<Opaque<'_>> {
     if raw.len() > MAX_MESSAGE {
         return Err(Failure::Limit);
     }
     let (outer, body) = split(raw)?;
     let kind = outer.content_type().ok_or(Failure::Unsupported)?;
-    if !pkcs7_mime(kind) || parameter(kind, "smime-type")?.is_some_and(|t| !encrypted(t)) {
+    if !pkcs7_mime(kind) {
         return Err(Failure::Unsupported);
     }
-    payload(&outer, body)
+    Ok(Opaque {
+        cms: opaque_payload(kind, &outer, body)?,
+        headers: outer,
+    })
 }
 
 pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {
@@ -44,15 +77,7 @@ pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {
     let kind = outer.content_type().ok_or(Failure::NoSignature)?;
     let sub = kind.subtype().unwrap_or_default();
     let (cms, detached) = if pkcs7_mime(kind) {
-        if let Some(t) = parameter(kind, "smime-type")? {
-            if encrypted(t) {
-                return Err(Failure::Encrypted);
-            }
-            if !t.eq_ignore_ascii_case("signed-data") {
-                return Err(Failure::Unsupported);
-            }
-        }
-        (payload(&outer, body)?, None)
+        (opaque_payload(kind, &outer, body)?, None)
     } else if kind.ctype().eq_ignore_ascii_case("multipart") && sub.eq_ignore_ascii_case("signed") {
         let protocol = parameter(kind, "protocol")?.ok_or(Failure::Malformed)?;
         let Some((media, subtype)) = protocol.split_once('/') else {

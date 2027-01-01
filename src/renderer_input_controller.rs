@@ -96,6 +96,7 @@ pub(super) fn reader_suspended(
     gpu: bool,
 ) {
     if suspended {
+        crate::message_source::leave_private(host);
         release_email_tiles(host);
     } else if !gpu {
         repaint_reader(host, renderer, gpu);

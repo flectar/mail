@@ -7,6 +7,7 @@ mod decrypt;
 mod envelope;
 mod ess;
 mod octets;
+mod opened;
 mod signature;
 mod signer;
 mod trust;
@@ -14,6 +15,7 @@ mod trust;
 pub use decrypt::{Decrypted, DecryptionError, DecryptionIdentity, KeyError, decrypt};
 #[cfg(windows)]
 pub use decrypt::{DecryptionRequest, PersonalCertificate};
+pub use opened::OpenedMail;
 pub use trust::CertificateStatus;
 
 #[cfg(test)]
@@ -43,12 +45,15 @@ pub enum Failure {
 type Result<T> = std::result::Result<T, Failure>;
 
 impl From<cms::der::Error> for Failure {
-    fn from(_: cms::der::Error) -> Self {
-        Self::Malformed
+    fn from(error: cms::der::Error) -> Self {
+        match error.kind() {
+            cms::der::ErrorKind::NestingDepth => Self::Limit,
+            _ => Self::Malformed,
+        }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Address {
     Missing,
     Ambiguous,
@@ -93,8 +98,15 @@ fn check_with(
     raw: &[u8],
     policy: impl FnOnce(&[u8], &[Vec<u8>]) -> CertificateStatus,
 ) -> Result<Signature> {
-    let envelope = envelope::read(raw)?;
+    check_envelope(envelope::read(raw)?, policy, content::preview)
+}
+
+fn check_envelope(
+    envelope: envelope::Envelope<'_>,
+    policy: impl FnOnce(&[u8], &[Vec<u8>]) -> CertificateStatus,
+    preview: impl FnOnce(&[u8]) -> Result<Option<Preview>>,
+) -> Result<Signature> {
     let checked = signature::check(&envelope.cms, envelope.detached)?;
     drop(envelope.cms);
-    signer::describe(&envelope.headers, checked, policy)
+    signer::describe(&envelope.headers, checked, policy, preview)
 }

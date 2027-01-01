@@ -683,6 +683,8 @@ pub(crate) fn minimized_changed(app: &AppWindow, minimized: bool) {
         return;
     }
     if minimized {
+        // Private mail must disappear even on a brief minimize.
+        crate::message_source::leave_private(&crate::reader_host::ReaderRef::main(app));
         let app = app.as_weak();
         LIFECYCLE.with(|lifecycle| {
             lifecycle.minimized_release.start(
