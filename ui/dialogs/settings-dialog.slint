@@ -4268,11 +4268,11 @@ export component SettingsDialog inherits Rectangle {
                                 // Between the texts or controls of one setting and the next.
                                 private property <length> gap: root.compact ? 24px : 26px;
                                 // How far a row's texts sit below its top, and how far its
-                                // texts or control end above (or past) its bottom: select
+                                // texts or control end above its bottom: select
                                 // and switch rows pad themselves.
                                 private property <length> select-top: root.compact ? 8px : 16px;
                                 private property <length> select-end: root.compact ? 8px : 5px;
-                                private property <length> switch-end: root.compact ? 9px : -4px;
+                                private property <length> switch-end: root.compact ? 9px : 5px;
                                 // Controls sit on their title's line, as select rows put
                                 // their selects.
                                 private property <length> switch-shift: 6px;

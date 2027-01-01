@@ -1,0 +1,25 @@
+// The window that settings_row_room.rs opens in one look after the other.
+import { SettingsSelectRow, SettingsSwitchRow } from "../ui/components/settings-components.slint";
+
+// A settings row of each kind, with the same description.
+export component Rows inherits Window {
+    in property <string> description;
+    out property <length> select-end: select-row.y + select-row.height;
+    out property <length> switch-end: switch-row.y + switch-row.height;
+
+    VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        alignment: start;
+        select-row := SettingsSelectRow {
+            title: "Select";
+            description: root.description;
+            choices: ["Always"];
+        }
+        switch-row := SettingsSwitchRow {
+            title: "Switch";
+            description: root.description;
+        }
+    }
+}
