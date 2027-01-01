@@ -440,7 +440,6 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
                 mailboxes: Vec::new(),
                 next_cursor: case.paginated.then(|| cursor(PAGE_SIZE as i32)).flatten(),
                 account_count: 0,
-                unified_mailboxes: Vec::new(),
                 open_row: case.looked.zip(case.opened).map(|(found, id)| {
                     Box::new(mail::OpenRow {
                         id,
@@ -614,7 +613,6 @@ fn a_hidden_window_moves_on_from_messages_that_go() {
             mailboxes: Vec::new(),
             next_cursor: None,
             account_count: 0,
-            unified_mailboxes: Vec::new(),
             open_row: None,
         };
         apply_background_mail_page(&app, &state, runtime.handle(), page, &[]);

@@ -2188,6 +2188,126 @@ pub(crate) mod warm_start_tests {
         assert_eq!(differs, None, "the first pixel that differs");
     }
 
+    /// The store's first page comes without numbers. The saved ones stay until
+    /// the real ones are read, or can't be.
+    #[test]
+    fn the_saved_numbers_stay_until_the_real_ones_come() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        let inbox = Scope::Account {
+            account_id: 7,
+            mailbox: crate::StandardMailbox::Inbox,
+        };
+        let folder = |id: i64, label: &str, count: u32| mail::MailboxEntry {
+            folder_id: id,
+            label: label.into(),
+            scope: Some(Scope::Folder(id)),
+            count,
+            ..mailbox()
+        };
+        let archive = |count: u32| mail::MailboxEntry {
+            account_id: 0,
+            folder_id: -1,
+            scope: Some(Scope::Unified(crate::StandardMailbox::Archive)),
+            count,
+            ..mailbox()
+        };
+        // Of the saved folders 21 is gone, and 22 is another one now.
+        let start = || {
+            let mut snapshot = single_account_snapshot();
+            for row in [
+                folder(20, "Kept", 4),
+                folder(21, "Gone", 5),
+                folder(22, "Before", 6),
+            ] {
+                snapshot.mailboxes.push((&row).into());
+            }
+            snapshot.unified_mailboxes = vec![(&archive(2)).into()];
+            apply_warm_start_snapshot(app, &harness.state, harness.runtime.handle(), snapshot);
+        };
+        let first_page = || {
+            let snapshot = single_account_snapshot();
+            let mut rows: Vec<mail::MailboxEntry> =
+                snapshot.mailboxes.into_iter().map(Into::into).collect();
+            rows.extend([
+                folder(20, "Kept", 0),
+                folder(22, "After", 0),
+                folder(23, "New", 0),
+            ]);
+            for row in &mut rows {
+                row.count = 0;
+            }
+            rows
+        };
+        let numbers = || {
+            let state = harness.state.borrow();
+            let of = |scope| {
+                let rows = state.mailboxes.iter().chain(&state.unified_mailboxes);
+                rows.filter(|row| row.scope == Some(scope))
+                    .map(|row| row.count)
+                    .sum::<u32>()
+            };
+            [
+                of(inbox),
+                of(Scope::Folder(20)),
+                of(Scope::Folder(21)),
+                of(Scope::Folder(22)),
+                of(Scope::Folder(23)),
+                of(Scope::Unified(crate::StandardMailbox::Archive)),
+                state.inbox_count as u32,
+            ]
+        };
+
+        start();
+        let accounts = harness.state.borrow().shown_accounts();
+        harness
+            .state
+            .borrow_mut()
+            .set_first_mailboxes(first_page(), &accounts);
+        assert_eq!(numbers(), [3, 4, 0, 0, 0, 2, 3]);
+        crate::refresh_list_metadata(app, &harness.state);
+        let shown = harness
+            .state
+            .borrow()
+            .sidebar_rows
+            .iter()
+            .any(|row| row.kind == crate::SidebarRowKind::Folder && row.mailbox.count == "3");
+        assert!(shown, "the sidebar shows the saved number");
+
+        // Reading the real ones failed.
+        harness.state.borrow_mut().drop_saved_numbers();
+        assert_eq!(numbers(), [0; 7]);
+
+        // An account came or went since: no total is right any longer.
+        start();
+        harness
+            .state
+            .borrow_mut()
+            .set_first_mailboxes(first_page(), &[7, 8]);
+        assert_eq!(numbers(), [3, 4, 0, 0, 0, 0, 0]);
+
+        // Once the real ones are in, a failure takes nothing away.
+        harness
+            .state
+            .borrow_mut()
+            .set_mail_metadata(mail::MailMetadata {
+                account_revision: 0,
+                scope: inbox,
+                inbox_count: 1,
+                mailboxes: vec![folder(20, "Kept", 1)],
+                unified_mailboxes: vec![archive(1)],
+                sidebar_badges: Default::default(),
+                non_empty_views: Default::default(),
+                saved_searches: Vec::new(),
+                favorites: Vec::new(),
+                local_mail: None,
+                server_only_unread: 0,
+                folder_refusals: Default::default(),
+            });
+        harness.state.borrow_mut().drop_saved_numbers();
+        assert_eq!(numbers(), [0, 1, 0, 0, 0, 1, 1]);
+    }
+
     /// The tags of the rows and the labels in the sidebar come with the saved
     /// list, so that neither moves the text of a row once the store answers.
     #[test]
