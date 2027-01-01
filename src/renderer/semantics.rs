@@ -584,6 +584,9 @@ fn image_state(
         return Some(ResourceState::Limited);
     }
     let state = |url: &str| ledger.get(&resource_key(document.id(), url)).copied();
+    if let Some(source) = crate::remote::plain_data_address(source) {
+        return state(source);
+    }
     // The provider knows an address as the URL parser writes it.
     state(source).or_else(|| state(url::Url::parse(source.trim()).ok()?.as_str()))
 }

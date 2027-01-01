@@ -1021,13 +1021,13 @@ impl GpuEmailRenderer {
             {
                 return;
             }
-            if let Some(src) = node.attr(local_name!("src"))
-                && let Ok(url) = email.document.base_url().join(src)
-            {
-                priorities.insert(crate::remote::resource_key(
-                    email.document.id(),
-                    url.as_str(),
-                ));
+            if let Some(src) = node.attr(local_name!("src")) {
+                let id = email.document.id();
+                if let Some(src) = crate::remote::plain_data_address(src) {
+                    priorities.insert(crate::remote::resource_key(id, src));
+                } else if let Ok(url) = email.document.base_url().join(src) {
+                    priorities.insert(crate::remote::resource_key(id, url.as_str()));
+                }
             }
             for image in element
                 .background_images
