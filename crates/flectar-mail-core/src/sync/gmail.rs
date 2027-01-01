@@ -278,15 +278,9 @@ impl GmailApi {
         let PagesFrom {
             all_mail, again, ..
         } = &mut *from;
-        if all_mail.is_none() && again.is_due() {
-            match all_mail::AllMail::open(&self.ctx, &self.account).await {
-                Ok(all) => *all_mail = Some(all),
-                Err(error) => again.failed(&error),
-            }
-        }
-        let Some(all) = all_mail else {
+        if all_mail.is_none() && !again.is_due() {
             return HashMap::new();
-        };
+        }
         let account_id = self.account.id;
         let labels = self.ctx.db.read(move |conn| {
             let mut names = conn.prepare_cached(
@@ -295,19 +289,34 @@ impl GmailApi {
             let names = names.query_map([account_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
             Ok(names.collect::<rusqlite::Result<HashMap<String, String>>>()?)
         });
-        let found = match labels.await {
-            Ok(labels) => all.metadata(ids, &self.metadata_headers(), &labels).await,
-            Err(error) => Err(error),
-        };
-        match found {
-            Ok(found) => {
-                again.worked();
-                found
-            }
+        let labels = match labels.await {
+            Ok(labels) => labels,
             Err(error) => {
-                *all_mail = None;
                 again.failed(&error);
-                HashMap::new()
+                return HashMap::new();
+            }
+        };
+        // Another turn follows when a message was stepped over.
+        loop {
+            if all_mail.is_none() && again.is_due() {
+                match all_mail::AllMail::open(&self.ctx, &self.account).await {
+                    Ok(all) => *all_mail = Some(all),
+                    Err(error) => again.failed(&error),
+                }
+            }
+            let Some(mut all) = all_mail.take() else {
+                return HashMap::new();
+            };
+            match all.metadata(ids, &self.metadata_headers(), &labels).await {
+                Ok(found) => {
+                    again.worked();
+                    *all_mail = Some(all);
+                    return found;
+                }
+                Err(error) => {
+                    all.hang_up().await;
+                    again.failed(&error);
+                }
             }
         }
     }

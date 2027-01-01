@@ -278,8 +278,8 @@ async fn from_all_mail(
             Ok(rest) if walk.stored == 0 && rest.is_empty() => break,
             Ok(rest) => left.extend(rest.into_iter().map(|message| message.message_id)),
             Err(error) => {
-                result = Err(error);
-                break;
+                all.hang_up().await;
+                return Err(error);
             }
         }
     }

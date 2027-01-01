@@ -495,4 +495,4 @@ async fn listen(
 
 #[cfg(test)]
 #[path = "idle_tests.rs"]
-mod tests;
+pub(super) mod tests;

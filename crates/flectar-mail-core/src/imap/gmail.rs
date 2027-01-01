@@ -11,6 +11,7 @@ use crate::mime::as_gmail;
 use async_imap::imap_proto::AttributeValue;
 use async_imap::types::Mailbox;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// Opens `folder` to read only, and says what the server tells of it.
 pub(crate) async fn examine(session: &mut Session, folder: &str) -> Result<Mailbox> {
@@ -38,33 +39,46 @@ pub(crate) async fn message_ids(session: &mut Session, first: u32) -> Result<Vec
 
 /// Each message as the API's metadata has it, without a preview and without
 /// the names of its labels turned into ids, which `labels` holds as the
-/// server names them. `names` are the header's fields to bring.
+/// server names them. `names` are the header's fields to bring. Those the
+/// server answered for are in `answered`, also when this fails.
 pub(crate) async fn metadata(
     session: &mut Session,
     uids: &[u32],
     names: &[String],
+    answered: &mut HashSet<u32>,
 ) -> Result<Vec<(u32, Value)>> {
     let query = format!(
         "(UID X-GM-MSGID X-GM-THRID X-GM-LABELS FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE \
          BODY.PEEK[HEADER.FIELDS ({})])",
         names.join(" ").to_ascii_uppercase()
     );
-    listed(session, uids, &query).await
+    listed(session, uids, &query, answered).await
 }
 
 /// Each message's parts, and the fields of its header that reading them needs.
-pub(crate) async fn parts(session: &mut Session, uids: &[u32]) -> Result<Vec<(u32, Value)>> {
+/// Those the server answered for are in `answered`, as with [`metadata`].
+pub(crate) async fn parts(
+    session: &mut Session,
+    uids: &[u32],
+    answered: &mut HashSet<u32>,
+) -> Result<Vec<(u32, Value)>> {
     let query = "(UID X-GM-MSGID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM DATE IN-REPLY-TO)])";
-    listed(session, uids, query).await
+    listed(session, uids, query, answered).await
 }
 
-async fn listed(session: &mut Session, uids: &[u32], query: &str) -> Result<Vec<(u32, Value)>> {
+async fn listed(
+    session: &mut Session,
+    uids: &[u32],
+    query: &str,
+    answered: &mut HashSet<u32>,
+) -> Result<Vec<(u32, Value)>> {
     let uid_set = normalized_uid_set(uids)?;
     let mut found = Vec::new();
     if uid_set.is_empty() {
         return Ok(found);
     }
     let fetch = selective_fetch(session, &uid_set, query, |uid, attributes| {
+        answered.insert(uid);
         if let Some(message) = message(attributes) {
             found.push((uid, message));
         }
