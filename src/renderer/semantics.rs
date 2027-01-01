@@ -6,6 +6,9 @@ use style::computed_values::{unicode_bidi::T as UnicodeBidi, visibility::T as Vi
 use style::values::computed::LengthPercentage;
 use style::values::generics::length::{MaxSize, Size};
 
+/// Decoded pictures of this many bytes, as of a photo, take long to come back.
+const LARGE_PICTURES: usize = 2_000_000;
+
 fn reads_rtl(node: &blitz_dom::Node) -> bool {
     if let Some(inline) = node
         .element_data()
@@ -616,6 +619,21 @@ impl GpuEmailRenderer {
                 each(node, image_state(&ledger, &email.document, node));
             }
         });
+    }
+
+    /// Whether the message's decoded pictures hold `LARGE_PICTURES` or more.
+    pub fn has_large_pictures(&self) -> bool {
+        let mut bytes = 0;
+        if let Some(email) = &self.email {
+            email.document.visit(|_, node| {
+                let element = node.element_data();
+                if let Some(image) = element.and_then(|element| element.raster_image_data()) {
+                    let strips = image.strips.iter();
+                    bytes += strips.map(|strip| strip.data.data().len()).sum::<usize>();
+                }
+            });
+        }
+        bytes >= LARGE_PICTURES
     }
 
     pub fn missing_image_counts(&self) -> MissingImageCounts {
