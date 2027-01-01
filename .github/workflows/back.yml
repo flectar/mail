@@ -1,0 +1,58 @@
+name: A window that comes back on Windows
+on:
+  push:
+    branches: [tmp/win-trim]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  states:
+    name: ${{ matrix.what }}
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [photo, news]
+    runs-on: windows-2025
+    timeout-minutes: 100
+    env:
+      PYTHONUTF8: "1"
+      SHORT: "0"
+      ROUNDS: "6"
+      HIDDEN: "75"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: keep-windows
+          path: main
+          run-id: "53141670653"
+          github-token: ${{ github.token }}
+      - name: Make the photos
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -q pillow==11.3.0
+          python photos.py photos
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Measure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fsSL -o app.zip "https://github.com/flectar/mail/releases/download/v0.1.0-beta.2/flectar-mail-0.1.0-beta.2-windows-x64.zip"
+          Expand-Archive app.zip beta2
+          $old = (Get-ChildItem beta2 -Recurse -Filter flectar-mail.exe | Select-Object -First 1).FullName
+          $dir = Split-Path $old
+          Copy-Item $dir mainapp -Recurse; Copy-Item main/flectar-mail.exe mainapp/flectar-mail.exe -Force
+          $n = 'mainapp/flectar-mail.exe'
+          $env:SHORT = "1"; python -I win-back.py ${{ matrix.what }} out/trial "beta2=$old" "keep=$n"
+          if ($LASTEXITCODE) { exit 1 }
+          $env:SHORT = "0"
+          python -I win-back.py ${{ matrix.what }} out "beta2=$old" "keep=$n"
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: back-${{ matrix.what }}
+          path: out
+          retention-days: 7
