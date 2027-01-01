@@ -180,6 +180,54 @@ recipient can create a new encrypted message, so a separate signature
 check is necessary for any claim about the sender. Keep the decrypted
 bytes in the requesting view and out of storage, indexing and logs.
 
+### Choosing a Windows certificate
+
+On Windows, `Core::prepare_smime_decryption` reads one original and
+looks in the current user's [personal store](https://learn.microsoft.com/en-us/windows/win32/seccrypto/system-store-locations).
+Only a certificate matching an envelope recipient and an address on that
+account is offered. The sign-in address and approved, concrete aliases
+qualify even if the outgoing server refuses to send from them. Wildcards,
+pending aliases and message headers cannot add a choice. The comparison
+uses the same certificate fields as for signatures and the
+[ASCII form of international domains](https://www.rfc-editor.org/rfc/rfc5280.html#section-7.5).
+Non-ASCII mailbox names are outside this first implementation.
+
+If a certificate matches the message but has no address on the account,
+the core returns `AccountMismatch`. That includes certificates
+[without an address](https://www.rfc-editor.org/rfc/rfc8550.html#section-3).
+`NotRecipient` means no usable match was found. Neither answer
+establishes whom the sender intended to reach. `OriginalUnavailable`
+means the message itself could not be read.
+
+The [store](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certopenstore)
+is read-only and includes [archived certificates](https://learn.microsoft.com/en-us/windows/win32/api/certenroll/nn-certenroll-icertpropertyarchived)
+so older mail can be read after renewal. Discovery reads public certificates and
+[provider information](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/ns-wincrypt-crypt_key_prov_info)
+for user keys. An entry with unreadable metadata is skipped. A match
+available only through a legacy provider returns `Unsupported`. The
+limits are 4,096 store entries and 64 distinct choices.
+The caller must show the address, dates and SHA-256 fingerprint and ask
+which certificate to use, even for one match. Drop the request when
+leaving the message.
+
+`DecryptionRequest::open` consumes the choice. It checks the account and
+address again and finds the exact same certificate in a newly opened
+store. Only then can [Windows acquire the key](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-cryptacquirecertificateprivatekey)
+and [unwrap the content key](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptdecrypt).
+Both calls require silent operation. If Windows cannot acquire the key
+or needs a prompt, the core returns `Unavailable`. Other errors after
+submitting encrypted bytes have the same result as a failed content check.
+The private key stays with its provider.
+The reader has no command to use this API yet.
+
+The manual certificate workflow has a separate Windows option. It
+installs an expired certificate and a renewal for the same non-exportable
+key on the hosted runner. It archives the old certificate, removes it
+while the choice is open and checks the personal store and user key file
+metadata after cleanup.
+
+### Testing authenticated mail
+
 The ordinary tests open [NIST's GCM-AES128 example 2](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/AES_GCM.pdf)
 in one piece and in a stream using the published test key.
 The manual certificate workflow also creates six encrypted messages

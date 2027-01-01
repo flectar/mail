@@ -12,6 +12,8 @@ mod signer;
 mod trust;
 
 pub use decrypt::{Decrypted, DecryptionError, DecryptionIdentity, KeyError, decrypt};
+#[cfg(windows)]
+pub use decrypt::{DecryptionRequest, PersonalCertificate};
 pub use trust::CertificateStatus;
 
 #[cfg(test)]

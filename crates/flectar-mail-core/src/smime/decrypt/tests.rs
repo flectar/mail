@@ -12,7 +12,7 @@ use std::cell::Cell;
 use DecryptionError::*;
 
 // Public certificates from the hosted signature examples. No private operation.
-fn certificate(raw: &[u8]) -> Vec<u8> {
+pub(super) fn certificate(raw: &[u8]) -> Vec<u8> {
     let encoded = envelope::read(raw).unwrap().cms;
     let signed = ContentInfo::from_der(&encoded)
         .unwrap()
@@ -80,7 +80,7 @@ fn oaep_parameters(digest: ObjectIdentifier, mgf_digest: ObjectIdentifier) -> An
     Any::new(Tag::Sequence, [field(0, hash), field(1, mask)].concat()).unwrap()
 }
 
-fn info(cert: &[u8], by_key: bool) -> KeyTransRecipientInfo {
+pub(super) fn info(cert: &[u8], by_key: bool) -> KeyTransRecipientInfo {
     let cert = Certificate::from_der(cert).unwrap();
     let tbs = cert.tbs_certificate();
     let (version, rid) = if by_key {
@@ -110,7 +110,7 @@ fn info(cert: &[u8], by_key: bool) -> KeyTransRecipientInfo {
     }
 }
 
-fn message(recipient: KeyTransRecipientInfo) -> AuthEnvelopedData {
+pub(super) fn message(recipient: KeyTransRecipientInfo) -> AuthEnvelopedData {
     let nonce = OctetString::new(b"123456789012".to_vec())
         .unwrap()
         .to_der()
@@ -131,7 +131,7 @@ fn message(recipient: KeyTransRecipientInfo) -> AuthEnvelopedData {
     }
 }
 
-fn encoded(data: &AuthEnvelopedData) -> Vec<u8> {
+pub(super) fn encoded(data: &AuthEnvelopedData) -> Vec<u8> {
     let cms = ContentInfo {
         content_type: ID_CT_AUTH_ENVELOPED_DATA,
         content: Any::encode_from(data).unwrap(),
@@ -261,7 +261,7 @@ fn a_key_agreement_group_counts_as_one_recipient_entry() {
 
 // Indefinite-length ContentInfo, explicit wrapper, AuthEnvelopedData,
 // recipient SET and encrypted content. Individual recipients stay DER.
-fn streamed(data: &AuthEnvelopedData, entries: &[u8]) -> Vec<u8> {
+pub(super) fn streamed(data: &AuthEnvelopedData, entries: &[u8]) -> Vec<u8> {
     let mut out = vec![0x30, 0x80];
     out.extend(ID_CT_AUTH_ENVELOPED_DATA.to_der().unwrap());
     out.extend([0xa0, 0x80, 0x30, 0x80]);
