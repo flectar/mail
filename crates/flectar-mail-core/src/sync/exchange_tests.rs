@@ -1757,6 +1757,96 @@ async fn a_pass_uses_the_stored_choice_of_folders() {
     }
 }
 
+/// Has `time` go by, and lets what was waiting for it start. The clock runs
+/// while the databases are asked, as they have threads of their own.
+async fn goes_by(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+impl Fixture {
+    /// The task of the account's calendars, once they were read.
+    async fn calendars(&self) -> crate::caldav::task::CalTaskHandle {
+        crate::exchangecal::keep(&self.ctx, &self.config).await;
+        let calendars = self.ctx.calendars.handle(self.config.id).await.unwrap();
+        calendars.sync_now().await;
+        calendars.sync_now().await;
+        calendars
+    }
+
+    /// Leaves the mail's sign-in for the calendars, as the worker does after
+    /// a check.
+    async fn mail_checked(&self) {
+        let super::Mailbox::Ews(client) = &self.session.client else {
+            unreachable!()
+        };
+        let signed_in = MailSession::Exchange(client.clone());
+        self.ctx
+            .calendars
+            .mail_checked(self.config.id, signed_in)
+            .await;
+    }
+}
+
+/// The calendars are checked right after the mail, over its connection, when
+/// their time is about up. Without checks of mail they keep to their own.
+#[tokio::test]
+async fn calendars_are_checked_with_the_mail() {
+    let mailbox = Mailbox::new();
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let calendars = fixture.calendars().await;
+    let before = calendars.finished();
+
+    // They were just checked.
+    fixture.mail_checked().await;
+    goes_by(Duration::from_secs(1)).await;
+    assert_eq!(calendars.finished(), before);
+
+    goes_by(Duration::from_secs(280)).await;
+    fixture.pass().await;
+    let seen = fixture._server.seen();
+    let connection = seen.last().unwrap().connection;
+    fixture.mail_checked().await;
+    calendars.finishes(before + 1).await;
+    let asked = fixture._server.seen().split_off(seen.len());
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|asked| asked.connection == connection));
+
+    // The mail's next check may still come, and then it doesn't.
+    goes_by(Duration::from_secs(305)).await;
+    assert_eq!(calendars.finished(), before + 1);
+    goes_by(Duration::from_secs(30)).await;
+    calendars.finishes(before + 2).await;
+    // Nothing waits for it after that.
+    goes_by(Duration::from_secs(301)).await;
+    calendars.finishes(before + 3).await;
+}
+
+/// Calendars that can't be read leave the mail alone, whose connection they
+/// used.
+#[tokio::test]
+async fn calendars_that_fail_leave_the_mail_alone() {
+    let mailbox = Mailbox::new();
+    let mut fixture = fixture(&mailbox).await;
+    fixture.pass().await;
+    let calendars = fixture.calendars().await;
+    let before = calendars.finished();
+    goes_by(Duration::from_secs(290)).await;
+    fixture.pass().await;
+
+    mailbox.refuse("SyncFolderItems", "ErrorInternalServerError");
+    let asked = mailbox.requests("SyncFolderItems").len();
+    fixture.mail_checked().await;
+    calendars.finishes(before + 1).await;
+    assert!(mailbox.requests("SyncFolderItems").len() > asked);
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Plans", &ago(0)));
+    fixture.pass().await;
+    assert_eq!(fixture.messages().await.len(), 1);
+}
+
 /// The worker with push on: the server's events bring mail in without a
 /// check, with passes of the folder they name.
 #[tokio::test]
@@ -1800,6 +1890,7 @@ async fn pushed_mail_comes_in_without_a_check() {
     tokio::time::timeout(patience, calendars.recv())
         .await
         .expect("the calendars' first cycle");
+    fixture.ctx.calendars.offered(fixture.config.id).await;
     assert_eq!(mailbox.subscriptions().len(), 1);
     assert_eq!(mailbox.requests("SyncFolderHierarchy").len(), 2);
 

@@ -4651,7 +4651,7 @@ async fn a_session_is_read_again_after_a_while() {
 
     // Read lately, the Session isn't read again, so the change doesn't show.
     let mut read_at = read;
-    let kept = session_to_reuse(1, Some(mock.connected), &mut read_at, read).await;
+    let kept = session_to_reuse(1, Some(Arc::new(mock.connected)), &mut read_at, read).await;
     assert!(kept.is_some());
     assert_eq!(read_at, read);
     // A while on it is, and the connection gives way.
@@ -4674,7 +4674,7 @@ async fn a_session_is_read_again_after_a_while() {
     .await
     .unwrap();
     assert!(connected.client.session().account("team-account").is_some());
-    let kept = session_to_reuse(1, Some(connected), &mut read_at, later).await;
+    let kept = session_to_reuse(1, Some(Arc::new(connected)), &mut read_at, later).await;
     assert!(kept.is_some());
     assert_eq!(read_at, later);
 
@@ -9834,6 +9834,7 @@ async fn a_long_queue_goes_out_without_waiting_for_another_check() {
     let (commands, rx) = mpsc::channel(4);
     let (_contacts, contacts_rx) = mpsc::channel(1);
     let (_settings, settings) = watch::channel(config.settings.clone());
+    let _nudges = ctx.calendars.watch(1).await;
     let (synced, first_pass) = oneshot::channel();
     commands
         .try_send(SyncCmd::SyncNow {
@@ -9855,6 +9856,7 @@ async fn a_long_queue_goes_out_without_waiting_for_another_check() {
         ),
     ));
     first_pass.await.unwrap().unwrap();
+    ctx.calendars.offered(1).await;
 
     let queued = ctx
         .db
@@ -10203,6 +10205,40 @@ async fn calendars_offered(ctx: &SyncCtx, mock: &Mock) -> i64 {
     let _nudges = ctx.calendars.watch(1).await;
     offer_calendars(ctx, mock, &mut None).await;
     jmap_connection(ctx).await.expect("calendars offered").id
+}
+
+/// The calendars are checked with the session the mail's check leaves. No
+/// password is kept here, so they couldn't sign in on their own.
+#[tokio::test]
+async fn calendars_are_checked_with_the_mails_session() {
+    let (_dir, ctx, _) = fixture().await;
+    let (mock, _server) = calendars_server(vec![jmap_calendar("work", "Work", 0)], Vec::new());
+    let mock = mock.start().await;
+    calendars_offered(&ctx, &mock).await;
+    ctx.calendars.start(1).await;
+    let calendars = ctx.calendars.handle(1).await.unwrap();
+    // The task waits for its time before that goes by.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(290)).await;
+    tokio::time::resume();
+
+    let signed_in = MailSession::Jmap(Arc::new(mock.connected));
+    ctx.calendars.mail_checked(1, signed_in).await;
+    calendars.finishes(1).await;
+    let (name, error) = ctx
+        .calendar_db
+        .read(|conn| {
+            let id = repo::jmap_calendars::of_account(conn, 1)?.unwrap().id;
+            let connection = repo::caldav::get_connection(conn, id)?.unwrap();
+            let calendars = repo::caldav::connection_calendars(conn, connection.id)?;
+            Ok((calendars[0].display_name.clone(), connection.last_error))
+        })
+        .await
+        .unwrap();
+    assert_eq!(name.as_deref(), Some("Work"));
+    assert_eq!(error, None);
+    mock.task.abort();
 }
 
 async fn calendar_sync(ctx: &SyncCtx, mock: &Mock, connection: i64) -> crate::caldav::sync::Synced {
