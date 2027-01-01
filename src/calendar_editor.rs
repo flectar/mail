@@ -65,6 +65,18 @@ impl EditorTiming {
         }
     }
 
+    /// A new event's that opens with `fields`: as long as they show, which a
+    /// moved start keeps.
+    pub(crate) fn of_fields(fields: &EditorFields) -> Self {
+        let mut timing = Self {
+            all_day: fields.all_day,
+            ..Self::default()
+        };
+        // Times that the clocks skip are saved as little as if typed.
+        timing.end_edited = timing.end_changed(fields).is_err();
+        timing
+    }
+
     pub(crate) fn end_edited(&self) -> bool {
         self.end_edited
     }

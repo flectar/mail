@@ -48,7 +48,6 @@ pub(crate) fn install(
         editing_event_for_new.set(None);
         editing_occurrence_for_new.set(None);
         editing_opened_for_new.replace(None);
-        timing_for_new.replace(calendar_editor::EditorTiming::default());
         app.set_calendar_event_editing(false);
         app.set_calendar_event_repeats(false);
         app.set_calendar_event_untitled(false);
@@ -71,7 +70,11 @@ pub(crate) fn install(
             },
             |prefill| prefill.times.clone(),
         );
-        calendar_editor_times::show(&app.global::<CalendarEditorTimes>(), &times);
+        let timing = calendar_editor::EditorTiming::of_fields(&times);
+        let fields = app.global::<CalendarEditorTimes>();
+        calendar_editor_times::show(&fields, &times);
+        calendar_editor_times::check(&fields, &timing, &times);
+        timing_for_new.replace(timing);
         let mut form = form_for_new.borrow_mut();
         form.open(
             &app,
