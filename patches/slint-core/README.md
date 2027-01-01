@@ -298,9 +298,10 @@ limit.
 `0025-text-inputs-above-the-keyboard.patch` brings the line with the cursor into
 view where the whole input doesn't fit, when a keyboard opens, when the window
 changes its size beside one, and when the application or the Tab key gives an
-input the focus. A press leaves the content where it is, as the cursor goes to a
-place in view. A `Flickable` inside another one scrolls to the line first, and
-the outer one then to as much of the input as the inner one shows. Only the
+input the focus. A press leaves the content where it is, also one for which the
+application gives the input the focus itself. A right click can leave the cursor
+out of view. A `Flickable` inside another one scrolls to the line first, and the
+outer one then to as much of the input as the inner one shows. Only the
 outermost has less room for the keyboard, since it scrolls the others above it.
 An application can lay out its page for the keyboard in a `changed` callback, so
 that callback runs before the content scrolls. A keyboard that goes hides
