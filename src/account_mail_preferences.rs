@@ -1693,40 +1693,11 @@ pub(super) fn security_state(policy: &MailSecurity) -> &'static str {
     }
 }
 
-/// Where `block`, the signature the composer knows a message has, is in the message's `text`.
-/// A line someone wrote on is edited. An original in the text can end with the same signature,
-/// and the message's own is the one right above it. `None` when it can't be told.
-pub(super) fn managed_signature(text: &str, block: &str) -> Option<usize> {
-    if block.is_empty() {
-        return None;
-    }
-    let mut places = text
-        .match_indices(block)
-        .map(|(start, _)| start)
-        .filter(|start| {
-            let rest = &text[start + block.len()..];
-            rest.lines().next().unwrap_or_default().trim().is_empty()
-        });
-    let first = places.next()?;
-    if places.next().is_none() {
-        return Some(first);
-    }
-    let original = flectar_mail_core::signatures::insertion_point(text);
-    if original == text.len() {
-        return None;
-    }
-    let above = &text[..original];
-    above
-        .trim_end()
-        .strip_suffix(block)
-        .map(|message| message.len())
-}
-
 pub(super) fn remove_managed_signature(body: &str, managed: Option<&str>) -> Result<String, ()> {
     let Some(block) = managed else {
         return Ok(body.to_owned());
     };
-    match managed_signature(body, block) {
+    match flectar_mail_core::signatures::managed_signature(body, block) {
         Some(start) => Ok([&body[..start], &body[start + block.len()..]].concat()),
         None if body.is_empty() => Ok(String::new()),
         None => Err(()),

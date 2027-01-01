@@ -1613,7 +1613,7 @@ impl RichComposeDocument {
         separator: bool,
     ) -> (ComposeSelection, Option<String>) {
         let range = match old.and_then(|old| {
-            crate::account_mail_preferences::managed_signature(&self.text, old)
+            flectar_mail_core::signatures::managed_signature(&self.text, old)
                 .or_else(|| self.text.find(old))
                 .map(|start| start..start + old.len())
         }) {

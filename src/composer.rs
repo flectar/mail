@@ -1136,7 +1136,7 @@ fn new_window(_app: &AppWindow) -> Option<Host> {
 /// improves the message.
 fn own_text(text: &str, signature: Option<&str>) -> std::ops::Range<usize> {
     let end = signature
-        .and_then(|block| account_mail_preferences::managed_signature(text, block))
+        .and_then(|block| flectar_mail_core::signatures::managed_signature(text, block))
         .or_else(|| text.rfind("\n-- \n"))
         .filter(|at| !text[..*at].trim().is_empty())
         .unwrap_or(text.len());
@@ -6983,7 +6983,7 @@ impl ComposeSession {
         let at = flectar_mail_core::signatures::insertion_point(&body);
         let place = old
             .as_deref()
-            .and_then(|old| account_mail_preferences::managed_signature(&current, old))
+            .and_then(|old| flectar_mail_core::signatures::managed_signature(&current, old))
             .unwrap_or(at);
         // The line goes in where the signature ends the message. Above an original, mail
         // apps would take the original for part of the signature, and leave it out when
