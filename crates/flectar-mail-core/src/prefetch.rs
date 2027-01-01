@@ -39,7 +39,11 @@ impl Core {
         loop {
             let now = now_ms();
             failed.retain(|_, until| *until > now);
-            match self.next_prefetch(&failed).await {
+            let mut held = false;
+            let next = self.next_prefetch(&failed, &mut held).await;
+            // Every check of mail says that the app is online.
+            let waits = held || next.is_err() || !failed.is_empty();
+            match next {
                 Ok(Some((attachment_id, account_id))) => {
                     if let Err(error) = self.attachment_ahead(attachment_id, account_id).await {
                         tracing::debug!(attachment_id, %error, "an attachment didn't download ahead of time");
@@ -65,7 +69,9 @@ impl Core {
                         Ok(CoreEvent::MailNew { .. } | CoreEvent::MailUpdated { .. }) => {
                             return Woken::Mail;
                         }
-                        Ok(CoreEvent::NetworkState { online: true }) => return Woken::Online,
+                        Ok(CoreEvent::NetworkState { online: true }) if waits => {
+                            return Woken::Online;
+                        }
                         Ok(_) => {}
                         Err(RecvError::Lagged(_)) => return Woken::Mail,
                         Err(RecvError::Closed) => return Woken::Closed,
@@ -119,10 +125,16 @@ impl Core {
     /// The attachment to download next, and its account: of the accounts set
     /// to download everything, whose servers don't ask to wait and didn't
     /// refuse their sign-in lately, the one of the newest mail inside its
-    /// account's mail history, but those in `failed`.
-    async fn next_prefetch(&self, failed: &HashMap<i64, i64>) -> Result<Option<(i64, i64)>> {
+    /// account's mail history, but those in `failed`. Sets `held` when an
+    /// account was left out that may have its turn once it is reached.
+    async fn next_prefetch(
+        &self,
+        failed: &HashMap<i64, i64>,
+        held: &mut bool,
+    ) -> Result<Option<(i64, i64)>> {
         // On a metered connection, when the device chose so, they wait.
         if self.metered.downloads_wait() {
+            *held = true;
             return Ok(None);
         }
         let mut next = None::<(i64, i64, i64)>;
@@ -133,11 +145,14 @@ impl Core {
                     MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail
                 );
             let pace = self.pace.account(config.id);
-            if !everything
-                || pace.paused().is_some()
+            if !everything {
+                continue;
+            }
+            if pace.paused().is_some()
                 || pace.waits_to_sign_in()
                 || gmail_room(&config, &pace).is_some()
             {
+                *held = true;
                 continue;
             }
             let account_id = config.id;
@@ -213,6 +228,64 @@ mod tests {
             .download
     }
 
+    /// The number of jobs of the mail store once none came for a while.
+    #[cfg(desktop)]
+    async fn jobs_at_rest(core: &Core) -> usize {
+        let mut jobs = core.db.jobs();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let now = core.db.jobs();
+            if now == jobs {
+                return now;
+            }
+            jobs = now;
+        }
+    }
+
+    /// Every check of mail says that the app is online. That wakes the
+    /// transfers and the downloads only when one of them waits for it.
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn being_online_wakes_only_what_waits_for_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let online = crate::events::CoreEvent::NetworkState { online: true };
+        let before = jobs_at_rest(&core).await;
+        core.bus.emit(online.clone());
+        assert_eq!(jobs_at_rest(&core).await, before);
+
+        let later = crate::models::now_ms() + 60 * 60 * 1000;
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                conn.execute(
+                    "INSERT INTO mail_transfers (source_account_id, target_folder_id, is_move,
+                                                 stage, seen, flagged, next_attempt_at, created_at)
+                     VALUES (1, 1, 0, 'fetch', 0, 0, ?1, 0)",
+                    [later],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.transfers.notify_one();
+        jobs_at_rest(&core).await;
+        let waits = || async {
+            let waits = core.db.read(move |conn| {
+                let waits =
+                    "SELECT EXISTS (SELECT 1 FROM mail_transfers WHERE next_attempt_at = ?1)";
+                Ok(conn.query_row(waits, [later], |row| row.get::<_, bool>(0))?)
+            });
+            waits.await.unwrap()
+        };
+        assert!(waits().await);
+        core.bus.emit(online);
+        jobs_at_rest(&core).await;
+        assert!(!waits().await);
+    }
+
     /// An IMAP or JMAP account chooses what it downloads, the attachments of
     /// one set to download everything come next, and other accounts keep what
     /// their providers give (#253).
@@ -244,19 +317,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(download_of(&core, 1).await, DownloadPolicy::Messages);
-        assert_eq!(core.next_prefetch(&HashMap::new()).await.unwrap(), None);
+        assert_eq!(
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
+            None
+        );
 
         core.set_account_download(1, DownloadPolicy::Everything)
             .await
             .unwrap();
         assert_eq!(download_of(&core, 1).await, DownloadPolicy::Everything);
         assert_eq!(
-            core.next_prefetch(&HashMap::new()).await.unwrap(),
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
             Some((attachment, 1))
         );
         // One that failed waits.
         assert_eq!(
-            core.next_prefetch(&HashMap::from([(attachment, i64::MAX)]))
+            core.next_prefetch(&HashMap::from([(attachment, i64::MAX)]), &mut false)
                 .await
                 .unwrap(),
             None
@@ -275,19 +355,33 @@ mod tests {
         settings.pause_downloads_when_metered = true;
         core.set_settings(settings).await.unwrap();
         assert!(core.downloads_wait());
-        assert_eq!(core.next_prefetch(&HashMap::new()).await.unwrap(), None);
+        assert_eq!(
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
+            None
+        );
         core.network_report(metered(false));
         assert_eq!(
-            core.next_prefetch(&HashMap::new()).await.unwrap(),
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
             Some((attachment, 1))
         );
         // So do an account's after its server refused its sign-in, until one
         // works again or it gets new credentials.
         core.pace.account(1).sign_in_refused();
-        assert_eq!(core.next_prefetch(&HashMap::new()).await.unwrap(), None);
+        assert_eq!(
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
+            None
+        );
         core.pace.account(1).signed_in();
         assert_eq!(
-            core.next_prefetch(&HashMap::new()).await.unwrap(),
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
             Some((attachment, 1))
         );
 
@@ -312,7 +406,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            core.next_prefetch(&HashMap::new()).await.unwrap(),
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
             Some((blob, 1))
         );
 
@@ -331,7 +427,12 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(core.next_prefetch(&HashMap::new()).await.unwrap(), None);
+        assert_eq!(
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     /// A Gmail account set to download everything gets its attachments too,
@@ -371,7 +472,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            core.next_prefetch(&HashMap::new()).await.unwrap(),
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
             Some((attachment, 1))
         );
         assert_eq!(core.gmail_room_again().await, None);
@@ -379,7 +482,12 @@ mod tests {
         core.pace
             .account(1)
             .spend(crate::sync::gmail::cost::BACKGROUND_MINUTE);
-        assert_eq!(core.next_prefetch(&HashMap::new()).await.unwrap(), None);
+        assert_eq!(
+            core.next_prefetch(&HashMap::new(), &mut false)
+                .await
+                .unwrap(),
+            None
+        );
         let room = core.gmail_room_again().await.expect("it waits for room");
         assert!(room > tokio::time::Instant::now());
     }

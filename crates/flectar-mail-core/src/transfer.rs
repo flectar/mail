@@ -183,11 +183,13 @@ impl crate::Core {
             if let Some(run) = run.take() {
                 self.end_run(run).await;
             }
-            let wait = match self
+            let next = self
                 .db
                 .read(|conn| repo::transfers::next_attempt_at(conn))
-                .await
-            {
+                .await;
+            // Every check of mail says that the app is online.
+            let waits = !matches!(next, Ok(None));
+            let wait = match next {
                 Ok(Some(at)) => Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0))
                     .max(Duration::from_secs(1)),
                 _ => Duration::from_secs(60 * 60),
@@ -196,7 +198,7 @@ impl crate::Core {
             let online = async {
                 loop {
                     match events.recv().await {
-                        Ok(CoreEvent::NetworkState { online: true }) => return true,
+                        Ok(CoreEvent::NetworkState { online: true }) if waits => return true,
                         Err(RecvError::Closed) => return false,
                         _ => {}
                     }
