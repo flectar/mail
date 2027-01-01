@@ -151,6 +151,40 @@ authorityInfoAccess=caIssuers;URI:{url}/issuer.der,OCSP;URI:{url}/ocsp""", *date
     print("Created the signed fixtures and independent test CRLs in temporary storage", flush=True)
 
 
+def encrypted_mail(workspace):
+    # Include two recipients. Only the historical recipient's private key
+    # will be available to the decryption test.
+    issue("old", "issuer", """basicConstraints=critical,CA:FALSE
+keyUsage=critical,keyEncipherment
+extendedKeyUsage=emailProtection""", "-startdate", date(-3), "-enddate", date(-1))
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder)
+        original = Path("normal.eml").read_bytes()
+        (out / "signed.eml").write_bytes(original)
+        (out / "old.der").write_bytes(Path("old.der").read_bytes())
+        options = ["-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256",
+                   "-keyopt", "rsa_mgf1_md:sha256"]
+        for bits in (128, 256):
+            for name, mode in (("serial", []), ("identifier", ["-keyid"])):
+                message = str(out / f"{name}-{bits}.eml")
+                openssl("cms", "-encrypt", "-binary", "-outform", "SMIME", "-in", "normal.eml",
+                        "-out", message, f"-aes-{bits}-gcm", *mode,
+                        "-recip", "encryption.pem", *options, "-recip", "old.pem", *options)
+                openssl("cms", "-decrypt", "-binary", "-inform", "SMIME", "-in", message,
+                        "-recip", "old.pem", "-inkey", "old.key", "-out", "checked.bin")
+                assert Path("checked.bin").read_bytes() == original
+        Path("old.key").replace(out / "old.key")
+        print("OpenSSL opened all four messages for the historical recipient", flush=True)
+        test = "smime::decrypt::hosted::authenticated_mail"
+        result = sp.run(["cargo", "test", "--locked", "-p", "flectar-mail-core", "--lib",
+                         test, "--", "--ignored", "--exact", "--nocapture"],
+                        env={**os.environ, "MAIL_DECRYPT_DIR": folder}, cwd=workspace, timeout=240,
+                        stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace")
+        print(result.stdout, flush=True)
+        result.check_returncode()
+        assert "test result: ok. 1 passed" in result.stdout
+
+
 def installed():
     if sys.platform == "win32":
         return {(store, der) for store in ("ROOT", "CA", "MY", "TrustedPeople")
@@ -171,9 +205,10 @@ with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(("12
         os.chdir(temp)
         print(openssl("version").decode().strip(), flush=True)
         fixtures(f"http://127.0.0.1:{monitor.server_port}")
+        encrypted_mail(workspace)
     finally:
         os.chdir(workspace)
-    # Only public material is needed by the test process.
+    # Only public material is needed by the trust tests.
     for path in base.iterdir():
         if path.suffix not in {".eml", ".crl", ".der", ".ocsp"}:
             path.unlink()

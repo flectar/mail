@@ -1,4 +1,4 @@
-//! RFC 8551 §3.5. Preserve the signed entity, including header folding,
+//! RFC 8551 §§3.4–3.5. Preserve the signed entity, including header folding,
 //! transfer encoding and trailing spaces. Never guess at a second encoding.
 
 use super::{Failure, MAX_HEADERS, MAX_MESSAGE, Result, content};
@@ -11,6 +11,31 @@ pub(super) struct Envelope<'a> {
     pub detached: Option<Vec<u8>>,
 }
 
+fn pkcs7_mime(kind: &ContentType<'_>) -> bool {
+    kind.ctype().eq_ignore_ascii_case("application")
+        && kind.subtype().is_some_and(|s| {
+            s.eq_ignore_ascii_case("pkcs7-mime") || s.eq_ignore_ascii_case("x-pkcs7-mime")
+        })
+}
+
+fn encrypted(hint: &str) -> bool {
+    hint.eq_ignore_ascii_case("enveloped-data") || hint.eq_ignore_ascii_case("authEnveloped-data")
+}
+
+// The parameter is only a hint. The CMS content type decides whether
+// this is authenticated encryption, even when smime-type is absent.
+pub(super) fn ciphertext(raw: &[u8]) -> Result<Vec<u8>> {
+    if raw.len() > MAX_MESSAGE {
+        return Err(Failure::Limit);
+    }
+    let (outer, body) = split(raw)?;
+    let kind = outer.content_type().ok_or(Failure::Unsupported)?;
+    if !pkcs7_mime(kind) || parameter(kind, "smime-type")?.is_some_and(|t| !encrypted(t)) {
+        return Err(Failure::Unsupported);
+    }
+    payload(&outer, body)
+}
+
 pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {
     if raw.len() > MAX_MESSAGE {
         return Err(Failure::Limit);
@@ -18,13 +43,9 @@ pub(super) fn read(raw: &[u8]) -> Result<Envelope<'_>> {
     let (outer, body) = split(raw)?;
     let kind = outer.content_type().ok_or(Failure::NoSignature)?;
     let sub = kind.subtype().unwrap_or_default();
-    let (cms, detached) = if kind.ctype().eq_ignore_ascii_case("application")
-        && (sub.eq_ignore_ascii_case("pkcs7-mime") || sub.eq_ignore_ascii_case("x-pkcs7-mime"))
-    {
+    let (cms, detached) = if pkcs7_mime(kind) {
         if let Some(t) = parameter(kind, "smime-type")? {
-            if t.eq_ignore_ascii_case("enveloped-data")
-                || t.eq_ignore_ascii_case("authEnveloped-data")
-            {
+            if encrypted(t) {
                 return Err(Failure::Encrypted);
             }
             if !t.eq_ignore_ascii_case("signed-data") {

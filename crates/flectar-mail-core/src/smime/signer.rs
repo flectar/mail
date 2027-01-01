@@ -14,17 +14,15 @@ use cms::{
             },
         },
     },
+    x509_cert::Certificate,
     x509_cert::ext::pkix::{ExtendedKeyUsage, KeyUsage, SubjectAltName, name::GeneralName},
 };
 use mail_parser::{HeaderName, Message};
 use sha2::{Digest, Sha256};
 
-pub(super) fn describe(
-    headers: &Message<'_>,
-    checked: Checked,
-    policy: impl FnOnce(&[u8], &[Vec<u8>]) -> CertificateStatus,
-) -> Result<Signature> {
-    let tbs = checked.certificate.tbs_certificate();
+// RFC 8550 §4.4. The operation must also be allowed by keyUsage.
+pub(super) fn mail_usage(cert: &Certificate) -> Result<Option<KeyUsage>> {
+    let tbs = cert.tbs_certificate();
     if tbs.extensions().is_some_and(|exts| {
         exts.iter().any(|e| {
             e.critical
@@ -39,6 +37,30 @@ pub(super) fn describe(
     }) {
         return Err(Failure::Unsupported);
     }
+    if tbs
+        .get_extension::<ExtendedKeyUsage>()?
+        .is_some_and(|(_, k)| {
+            !k.0.contains(&ID_KP_EMAIL_PROTECTION) && !k.0.contains(&ANY_EXTENDED_KEY_USAGE)
+        })
+    {
+        return Err(Failure::WrongUsage);
+    }
+    Ok(tbs.get_extension::<KeyUsage>()?.map(|(_, usage)| usage))
+}
+
+pub(super) fn describe(
+    headers: &Message<'_>,
+    checked: Checked,
+    policy: impl FnOnce(&[u8], &[Vec<u8>]) -> CertificateStatus,
+) -> Result<Signature> {
+    let tbs = checked.certificate.tbs_certificate();
+    let usage = mail_usage(&checked.certificate)?;
+    if usage
+        .as_ref()
+        .is_some_and(|k| !k.digital_signature() && !k.non_repudiation())
+    {
+        return Err(Failure::WrongUsage);
+    }
     let names = tbs
         .get_extension::<SubjectAltName>()?
         .map(|(_, names)| names);
@@ -50,25 +72,12 @@ pub(super) fn describe(
             }
         }
     }
-    // RFC 8550 §4.4. The key usages determine whether signing is allowed.
-    let usage = tbs.get_extension::<KeyUsage>()?;
-    let email_signing = usage
-        .as_ref()
-        .is_none_or(|(_, k)| k.digital_signature() || k.non_repudiation())
-        && tbs
-            .get_extension::<ExtendedKeyUsage>()?
-            .is_none_or(|(_, k)| {
-                k.0.contains(&ID_KP_EMAIL_PROTECTION) || k.0.contains(&ANY_EXTENDED_KEY_USAGE)
-            });
-    if !email_signing {
-        return Err(Failure::WrongUsage);
-    }
     let validity = tbs.validity();
     let preview = super::content::preview(&checked.signed)?;
     let leaf = checked.certificate.to_der()?;
     let certificate_status = trust::evaluate(
         checked.binding,
-        usage.as_ref().map(|(_, usage)| usage),
+        usage.as_ref(),
         policy(&leaf, &checked.issuers),
     );
     Ok(Signature {

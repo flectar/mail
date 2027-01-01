@@ -138,6 +138,47 @@ root only for that evaluation. A local listener records connections to
 the URLs in the test certificates, and the workflow compares certificate
 stores before and after the checks.
 
+## Opening authenticated mail in the core
+
+`decrypt` takes the original message and one identity selected by the
+caller. The identity exposes a public certificate and a single private
+operation. An implementation must bind both to the same selection and
+ask for authorization only at that operation. The reader has no key
+picker yet. Checking a signature never requests a private key.
+
+- The same limits on message size and headers apply. The outer MIME
+  entity must carry [AuthEnvelopedData](https://www.rfc-editor.org/rfc/rfc8551.html#section-3.4)
+  in base64 or binary. The CMS type decides, even without `smime-type`.
+  This first implementation accepts definite-length DER for `id-data`
+  without originator information or attributes.
+- The [recipient](https://www.rfc-editor.org/rfc/rfc5652.html#section-6.2.1)
+  must match exactly one key transport entry by issuer and serial number
+  or subject key identifier. The recipient set has at most 128 entries
+  in 512 KiB, with up to 64 KiB per entry or certificate. The public key
+  must use `rsaEncryption`. The nesting and RSA size limits match those
+  for signatures. When present, [key usage and extended key usage](https://www.rfc-editor.org/rfc/rfc8550.html#section-4.4.4)
+  must permit key encipherment and mail respectively. [Expired certificates](https://www.rfc-editor.org/rfc/rfc9787.html#section-9.2)
+  can still open historical mail.
+- The provider unwraps one content key with
+  [RSA-OAEP](https://www.rfc-editor.org/rfc/rfc4055.html#section-4.1),
+  SHA-256, MGF1 with SHA-256 and the empty label. The core accepts
+  [AES-128-GCM or AES-256-GCM](https://www.rfc-editor.org/rfc/rfc5084.html#section-3.2)
+  with a 12-byte nonce and an explicit 16-byte tag length. It never
+  retries with another key or falls back to unauthenticated encryption.
+
+The core releases the complete inner MIME entity only after
+[authentication succeeds](https://www.rfc-editor.org/rfc/rfc5083.html#section-2).
+It wipes its buffers for the unwrapped key and plaintext on drop. A
+recipient can create a new encrypted message, so a separate signature
+check is necessary for any claim about the sender. Keep the decrypted
+bytes in the requesting view and out of storage, indexing and logs.
+
+The manual certificate workflow also creates four encrypted messages
+on GitHub, each containing a signed example and addressed to two
+recipients. The test selects the expired certificate, compares the
+recovered bytes with the original and checks that altered content and
+tags fail. OpenSSL supplies the test provider and independent comparison.
+
 ## Examples
 
 The signed bytes matched OpenSSL for all twelve signed messages from the
