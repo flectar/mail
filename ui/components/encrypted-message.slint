@@ -111,8 +111,7 @@ export component EncryptedMessage inherits FocusScope {
         width: parent.width - 2 * root.inset;
         height: root.phase == "read" ? self.preferred-height : 0px;
         text: MessageSource.opened-status(root.mail)
-            + (root.mail.from-differs ? "\n" + @tr("The From addresses inside and outside this message differ.") : "")
-            + (root.mail.outer-from != "" ? "\n" + @tr("From outside the message: {}", root.mail.outer-from) : "");
+            + (root.mail.from-differs ? "\n" + @tr("The From addresses inside and outside this message differ.") : "");
         color: AppTheme.heading;
         font-size: TypeScale.body;
         font-weight: 600;
@@ -132,6 +131,13 @@ export component EncryptedMessage inherits FocusScope {
             height: self.preferred-height;
             spacing: 12px;
             padding-bottom: root.inset;
+            // A long list of outside authors must leave room for the message.
+            // Keep the warning fixed and the addresses above the message box.
+            if root.mail.outer-from != "" : Line {
+                text: @tr("From outside the message: {}", root.mail.outer-from);
+                color: AppTheme.heading;
+                font-weight: 600;
+            }
             if root.phase != "read" : Line {
                 text: root.notice();
                 color: AppTheme.heading;

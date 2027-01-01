@@ -150,18 +150,22 @@ fn read_with(
             (Address::Single { email, .. }, Address::Single { email: other, .. })
                 if email.eq_ignore_ascii_case(other))
     };
-    let from_differs = !agrees(&inner);
+    // RFC 9788 §4.4.5 compares the actual addresses. Equal author lists
+    // can still be unsuitable for binding a signature to a single sender.
+    let from_differs = !agrees(&inner) && authors_differ(outer, headers);
     let different_sender = std::iter::once(&inner_sender)
         .chain(signature.iter().map(|s| &s.sender))
         .find(|address| !agrees(address))
         .cloned();
-    let consistent = !from_differs
+    let consistent = agrees(&inner)
         && agrees(&sender)
         && different_sender.is_none()
         && signature.as_ref().is_some_and(|s| agrees(&s.from));
-    let outer_from = match &from {
-        Address::Single { email, .. } if from_differs => crate::link_safety::shown_email(email),
-        _ => String::new(),
+    let mut outside = AddressList::default();
+    let outer_from = if from_differs {
+        outside.read(outer, HeaderName::From)
+    } else {
+        String::new()
     };
     if let Some(s) = &mut signature {
         s.from = from;
@@ -192,9 +196,53 @@ fn read_with(
         to: recipients.read(headers, HeaderName::To),
         cc: recipients.read(headers, HeaderName::Cc),
         omitted: recipients.omitted,
-        incomplete: authors.incomplete || authors.omitted > 0 || recipients.incomplete,
+        incomplete: outside.incomplete
+            || outside.omitted > 0
+            || authors.incomplete
+            || authors.omitted > 0
+            || recipients.incomplete,
         consistent,
     })
+}
+
+fn authors_differ(outer: &Message<'_>, inner: &Message<'_>) -> bool {
+    fn authors<'a>(message: &'a Message<'_>) -> impl Iterator<Item = &'a str> {
+        message
+            .header_values(HeaderName::From)
+            .filter_map(|field| field.as_address())
+            .flat_map(|list| list.iter())
+            .filter_map(|entry| entry.address())
+    }
+
+    let mut outside = authors(outer);
+    for address in authors(inner) {
+        let Some(other) = outside.next() else {
+            return true;
+        };
+        if address == other {
+            continue;
+        }
+        let (Some((local, domain)), Some((other_local, other_domain))) =
+            (address.rsplit_once('@'), other.rsplit_once('@'))
+        else {
+            return true;
+        };
+        let same_local = if local.is_ascii() {
+            local.eq_ignore_ascii_case(other_local)
+        } else {
+            local == other_local
+        };
+        if !same_local {
+            return true;
+        }
+        if !domain.eq_ignore_ascii_case(other_domain)
+            && !matches!((signer::ascii_domain(domain), signer::ascii_domain(other_domain)),
+                (Some(left), Some(right)) if left.eq_ignore_ascii_case(&right))
+        {
+            return true;
+        }
+    }
+    outside.next().is_some()
 }
 
 #[derive(Default)]
@@ -324,9 +372,65 @@ mod tests {
             let shown = crate::link_safety::shown_email(other);
             let body = with_signer(other, &format!("From: {other}"), ascii);
             assert!(!body.confirms(&shown));
-            assert!(!body.from_listed);
+            assert!(!body.from_listed && !body.from_differs);
             let body = with_signer(ascii, &format!("From: {other}"), ascii);
-            assert!(!body.confirms(unicode));
+            assert!(body.from_differs && !body.confirms(unicode));
+        }
+    }
+
+    #[test]
+    fn ascii_mailboxes_and_international_labels_keep_their_own_checks() {
+        for (outer, address) in [
+            ("pat@EXAMPLE.TEST", "pat@example.test"),
+            ("pat@AB--CD.EXAMPLE", "pat@ab--cd.example"),
+            ("pat@XN--MLLER-KVA.DE", "pat@xn--mller-kva.de"),
+        ] {
+            let body = with_signer(outer, &format!("From: {address}"), address);
+            assert!(!body.from_differs);
+            assert!(body.confirms(&crate::link_safety::shown_email(outer)));
+        }
+        for invalid in [
+            "pat@example.test.",
+            "pat@xn--mller-kva.de.",
+            "pat@XN--A.test",
+        ] {
+            let body = with_signer(invalid, &format!("From: {invalid}"), invalid);
+            assert_eq!(body.signature.as_ref().unwrap().from, Address::Unsupported);
+            assert!(!body.from_differs && !body.confirms(invalid));
+        }
+    }
+
+    #[test]
+    fn equal_author_lists_do_not_imply_a_confirmed_sender() {
+        let pat = "pat@example.test";
+        for (outer, inner) in [
+            ("zoë@example.test", "zoë@example.test"),
+            ("zoë@müller.de", "zoë@xn--mller-kva.de"),
+            (
+                "Pat <pat@example.test>, jo@example.test",
+                "pat@example.test, Jo <jo@EXAMPLE.TEST>",
+            ),
+        ] {
+            let body = with_signer(outer, &format!("From: {inner}"), pat);
+            assert!(!body.from_differs && body.outer_from.is_empty());
+            assert!(!body.confirms(pat));
+        }
+        // The group contains the same address, but cannot bind a signature.
+        let body = with_signer(pat, "From: Team:pat@example.test;", pat);
+        assert!(!body.from_differs && !body.confirms(pat));
+    }
+
+    #[test]
+    fn the_warning_shows_both_outside_authors_when_the_lists_differ() {
+        let outer = "Pat <pat@example.test>, Jo <jo@example.test>";
+        for inner in [
+            "pat@example.test",
+            "pat@example.test, lee@example.test",
+            "jo@example.test, pat@example.test",
+        ] {
+            let body = with_signer(outer, &format!("From: {inner}"), "pat@example.test");
+            assert!(body.from_differs && !body.confirms("pat@example.test"));
+            assert_eq!(body.outer_from, "pat@example.test\njo@example.test");
         }
     }
 

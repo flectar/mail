@@ -19,6 +19,7 @@ use cms::{
 };
 use mail_parser::{HeaderName, Message};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 // RFC 8550 §4.4. The operation must also be allowed by keyUsage.
 pub(super) fn mail_usage(cert: &Certificate) -> Result<Option<KeyUsage>> {
@@ -140,10 +141,20 @@ fn add(addresses: &mut Vec<String>, email: &str) -> Result<()> {
 // RFC 9598 §§3–5. An ASCII local part uses rfc822Name even with an
 // international domain. Compare A-labels before any display formatting.
 // Reject other mappings (including characters UTS #46 would drop).
-fn header_mailbox(value: &str) -> Option<String> {
-    let (local, domain) = value.rsplit_once('@')?;
-    if value.len() > 255 || !local.is_ascii() {
+pub(super) fn ascii_domain(domain: &str) -> Option<Cow<'_, str>> {
+    if domain.is_empty() || domain.ends_with('.') || domain.len() > 255 {
         return None;
+    }
+    // Plain ASCII mailboxes keep the usual address validation. In particular,
+    // two hyphens in positions 3 and 4 don't by themselves make an A-label.
+    if domain.is_ascii()
+        && !domain.split('.').any(|label| {
+            label
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case("xn--"))
+        })
+    {
+        return Some(Cow::Borrowed(domain));
     }
     let ascii = idna::domain_to_ascii_strict(domain).ok()?;
     for label in domain.split('.').filter(|label| !label.is_ascii()) {
@@ -152,11 +163,16 @@ fn header_mailbox(value: &str) -> Option<String> {
             return None;
         }
     }
-    let email = if domain.is_ascii() {
-        value.to_owned()
-    } else {
-        format!("{local}@{ascii}")
-    };
+    Some(Cow::Owned(ascii))
+}
+
+fn header_mailbox(value: &str) -> Option<String> {
+    let (local, domain) = value.rsplit_once('@')?;
+    if value.len() > 255 || !local.is_ascii() {
+        return None;
+    }
+    let domain = ascii_domain(domain)?;
+    let email = format!("{local}@{domain}");
     mailbox(&email).then_some(email)
 }
 

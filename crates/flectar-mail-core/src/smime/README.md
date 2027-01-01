@@ -252,6 +252,9 @@ any inner From and Sender addresses. Revocation is reported separately.
 The original headers stay in place. The reader shows the subject, From,
 To, Cc and date inside the message even without a signature. It
 [warns about a different From](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.4.2).
+The warning compares the [parsed addresses](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.4.5)
+in order, before display formatting. Equal lists with several authors
+still cannot confirm a single sender.
 Up to 20 recipients appear across To and Cc with a count of the rest.
 Empty groups need no warning. The reader flags unreadable addresses
 and omits [compatibility copies](https://www.rfc-editor.org/rfc/rfc9788.html#section-4.5.3)
