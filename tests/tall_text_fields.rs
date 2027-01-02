@@ -338,6 +338,21 @@ fn a_field_with_a_scroll_of_its_own_shows_whole_where_it_fits() {
     }
 }
 
+/// An iPhone tells a window its size again as a menu of the system's opens over it.
+#[test]
+fn a_window_that_keeps_its_size_leaves_the_page_where_it_is() {
+    let phone = Phone::new(Form::new);
+    let ui = &phone.ui;
+    phone.tap(110.0);
+    phone.room(100.0);
+    ui.set_page(-600.0);
+    phone.settle();
+    let size = LogicalSize::new(UPRIGHT.width as f32, UPRIGHT.height as f32);
+    ui.window().dispatch_event(WindowEvent::Resized { size });
+    phone.settle();
+    assert_eq!(ui.get_page(), -600.0);
+}
+
 #[test]
 fn a_page_laid_out_for_the_keyboard_shows_the_line_with_the_cursor() {
     let phone = Phone::new(Page::new);

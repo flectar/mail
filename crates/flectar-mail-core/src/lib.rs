@@ -14560,6 +14560,10 @@ impl Core {
         }
         let saved = args.clone();
         let occurrence = args.occurrence.filter(|_| existing.rrule.is_some());
+        let retimed = args.series
+            && shown
+                .as_ref()
+                .is_some_and(|shown| shown.starts_at_ms != args.starts_at);
         let series = match (occurrence, shown) {
             (Some(occurrence), Some(shown)) if args.series => {
                 Self::series_edit_from(&stored, &args, occurrence, &shown, &details)
@@ -14602,6 +14606,16 @@ impl Core {
                 let before = &before_row.event;
                 let basic = repo::calendar::EditedFields::between(before, &args, &attendees);
                 repo::calendar::update_local_fields(&tx, &args, &attendees)?;
+                // Back at the time the copy here has, which the server's
+                // didn't have (see [`graphcal::apart`]).
+                let put_right = retimed && before.starts_at == args.starts_at;
+                if put_right {
+                    repo::calendar::mark_edited(
+                        &tx,
+                        event_id,
+                        repo::calendar::EditedFields::TIMES,
+                    )?;
+                }
                 if changes.any(repo::calendar::EditedFields::RECURRENCE)
                     && !basic.reschedules()
                     && !repo::calendar::keeps_sequence(before)
@@ -14611,10 +14625,18 @@ impl Core {
                         [event_id],
                     )?;
                 }
+                // Such an edit can change the time the server has the series
+                // at, and with it the names of its occurrences.
+                let renames = put_right
+                    || basic.any(repo::calendar::EditedFields::TIMES)
+                    || changes.any(repo::calendar::EditedFields::RECURRENCE);
+                if renames && let Some(copy) = graphcal::on_own_clock(&before_row) {
+                    repo::calendar::set_occurrence_copy(&tx, event_id, None, &copy)?;
+                }
                 event_editor::apply_in(&tx, event_id, None, &details)?;
                 let mode_changed = before.all_day != args.all_day;
                 if before.rrule.is_some()
-                    && basic.any(repo::calendar::EditedFields::TIMES)
+                    && renames
                     && let Some(raw) = before_row.ical_raw.as_deref()
                 {
                     let moved = calendar::edit::moved_with_series(
@@ -14642,7 +14664,9 @@ impl Core {
                         let mut queued: caldav::task::QueuedOccurrence =
                             serde_json::from_str(&payload)?;
                         let original = queued.occurrence;
-                        queued.occurrence = moved(original);
+                        // Named by the time the server had it at.
+                        let off = graphcal::off_clock(&before_row, original);
+                        queued.occurrence = moved(original - off);
                         if let Some(change) = &mut queued.change {
                             // Match follow_series: independently moved events
                             // keep their own time unless the value type changes.
@@ -14651,7 +14675,7 @@ impl Core {
                                     .starts_at
                                     .is_some_and(|at| at.abs_diff(original) < 60_000)
                             {
-                                change.starts_at = change.starts_at.map(&moved);
+                                change.starts_at = change.starts_at.map(|at| moved(at - off));
                             }
                             if change.length.is_some() && change.length == old_length {
                                 change.length = new_length;
@@ -14889,8 +14913,20 @@ impl Core {
             )(ms),
             None => ms + args.starts_at - shown_start,
         };
-        let starts_at = moved(existing.starts_at);
+        let saved_length = args.ends_at.map(|end| end - args.starts_at);
         let mode_changed = args.all_day != existing.all_day;
+        // An edit that sends the times sends those that were shown. Any other
+        // leaves them as the server has them.
+        let sends_times = args.starts_at != shown_start
+            || saved_length != shown_length
+            || mode_changed
+            || details.rrule.is_some();
+        let apart = if sends_times {
+            graphcal::apart(row, occurrence)
+        } else {
+            0
+        };
+        let starts_at = moved(existing.starts_at + apart);
         if !mode_changed
             && details.rrule.is_none()
             && let Some(raw) = raw
@@ -14901,7 +14937,6 @@ impl Core {
                 return None;
             }
         }
-        let saved_length = args.ends_at.map(|end| end - args.starts_at);
         let ends_at = if saved_length == shown_length {
             length
         } else {

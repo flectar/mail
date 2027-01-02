@@ -2677,10 +2677,14 @@ impl TextInput {
             return (drawn_cursor.translate(offset), drawn_anchor.translate(offset));
         }
         let text = self.text();
-        let (cursor_position, anchor_position) =
+        let (cursor_position, mut anchor_position) =
             (self.cursor_position(&text), self.anchor_position(&text));
         if cursor_position == anchor_position {
             return (cursor, cursor);
+        }
+        // What is being composed shows at the cursor, in front of the letters after it
+        if anchor_position > cursor_position {
+            anchor_position += self.preedit_text().len();
         }
         // Each end shows beside the letter that is selected there, which isn't where the next
         // one is if that runs in the other direction or is on the next line.
@@ -2802,6 +2806,8 @@ impl TextInput {
     }
 
     fn add_undo_item(self: Pin<&Self>, item: UndoItem) {
+        // What was undone belongs to the text before this edit
+        self.redo_items.set(Default::default());
         let mut items = self.undo_items.take();
         // try to merge with the last item
         if let Some(last) = items.make_mut_slice().last_mut() {
@@ -2852,9 +2858,9 @@ impl TextInput {
                     .concat();
                 self.set_text_internal(text.into());
 
-                self.anchor_position_byte_offset.set(last.anchor as i32);
+                self.anchor_position_byte_offset.set(last.pos as i32);
                 self.set_cursor_position(
-                    last.cursor as i32,
+                    last.pos as i32,
                     true,
                     TextChangeNotify::TriggerCallbacks,
                     window_adapter,
@@ -2898,9 +2904,10 @@ impl TextInput {
                 text.insert_str(last.pos, &last.text);
                 self.set_text_internal(text.into());
 
-                self.anchor_position_byte_offset.set(last.anchor as i32);
+                let end = last.pos + last.text.len();
+                self.anchor_position_byte_offset.set(end as i32);
                 self.set_cursor_position(
-                    last.cursor as i32,
+                    end as i32,
                     true,
                     TextChangeNotify::TriggerCallbacks,
                     window_adapter,
@@ -2913,9 +2920,9 @@ impl TextInput {
                     .concat();
                 self.set_text_internal(text.into());
 
-                self.anchor_position_byte_offset.set(last.anchor as i32);
+                self.anchor_position_byte_offset.set(last.pos as i32);
                 self.set_cursor_position(
-                    last.cursor as i32,
+                    last.pos as i32,
                     true,
                     TextChangeNotify::TriggerCallbacks,
                     window_adapter,

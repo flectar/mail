@@ -28,6 +28,7 @@ slint::slint! {
     export component ReaderScrollHarness inherits Window {
         in property <length> text-size;
         out property <length> message-room: mail.email-viewport-height;
+        in-out property <length> list-width <=> mail.list-pane-width;
         preferred-width: 1200px;
         preferred-height: 600px;
         default-font-size: root.text-size;
@@ -287,6 +288,22 @@ fn the_wheel_and_scrollbar_keep_the_renderer_in_step_as_the_heading_slides() {
     reader.set_email_content_aspect(3.0);
     h.settle();
     assert_eq!(h.position().y, start);
+}
+
+#[test]
+fn a_long_subject_takes_the_width_of_its_pane() {
+    const SUBJECT: &str = "The numbers for the third quarter and a few questions about the next";
+    let h = Harness::new();
+    h.ui.global::<ReaderUi>()
+        .set_selected_subject(SUBJECT.into());
+    // Beside a list of the usual width, beside one that somebody widened, and on a phone.
+    for (width, list, margin) in [(1200, 390.0, 24.0), (1200, 850.0, 24.0), (390, 390.0, 12.0)] {
+        h.ui.window().set_size(slint::PhysicalSize::new(width, 600));
+        h.ui.set_list_width(list);
+        h.settle();
+        let subject = h.rect(SUBJECT).expect("the subject");
+        assert_near(subject.max_x(), width as f32 - margin);
+    }
 }
 
 #[test]

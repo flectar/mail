@@ -36,18 +36,41 @@ pub(crate) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
                 path.to_str()
                     .and_then(|path| path.split_once("/zoneinfo/"))
                     .map(|(_, id)| id.to_owned())
-                    .or_else(|| {
-                        (id == "/etc/localtime")
-                            .then(iana_time_zone::get_timezone)
-                            .and_then(|id| id.ok())
-                    })
+                    .or_else(|| (id == "/etc/localtime").then(system_zone).flatten())
                     .ok_or_else(bad)?
             }
         }
-        None => iana_time_zone::get_timezone().map_err(|_| bad())?,
+        None => system_zone().ok_or_else(bad)?,
     };
     let zone = jiff::tz::db().get(&id).map_err(|_| bad())?;
     Ok((id, zone))
+}
+
+/// The IANA name of the time zone set in the system.
+fn system_zone() -> Option<String> {
+    let named = iana_time_zone::get_timezone().ok();
+    #[cfg(windows)]
+    let named = super::windows_zones::device_zone(named, windows_zone().as_deref());
+    named
+}
+
+/// The name Windows has for the time zone set in it, such as "Romance
+/// Standard Time", in any language.
+#[cfg(windows)]
+fn windows_zone() -> Option<String> {
+    use windows_sys::Win32::System::Time::{
+        DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation, TIME_ZONE_ID_INVALID,
+    };
+    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    // SAFETY: `zone` is a live DYNAMIC_TIME_ZONE_INFORMATION to write to.
+    if unsafe { GetDynamicTimeZoneInformation(&mut zone) } == TIME_ZONE_ID_INVALID {
+        return None;
+    }
+    let name = zone.TimeZoneKeyName;
+    let end = name.iter().position(|unit| *unit == 0)?;
+    String::from_utf16(&name[..end])
+        .ok()
+        .filter(|name| !name.is_empty())
 }
 
 /// A time zone a test has [`local_zone`] give as this device's, on the

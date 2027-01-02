@@ -5,7 +5,7 @@
 //! still running, must not keep that timer ticking; showing the window again must draw the
 //! change.
 
-// Apple platforms throttle with a display link that draws without a `RedrawRequested` event.
+// Apple platforms throttle with a display link that draws itself, as winit sends no `RedrawRequested`.
 #[cfg(target_vendor = "apple")]
 fn main() {}
 

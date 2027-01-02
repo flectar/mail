@@ -16,7 +16,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_foundation::{NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes};
 use objc2_quartz_core::CADisplayLink;
 
+use crate::EventResult;
 use crate::winitwindowadapter::WinitWindowAdapter;
+use winit::event::WindowEvent;
 
 struct DisplayLinkTargetIvars {
     window_adapter: Weak<WinitWindowAdapter>,
@@ -39,6 +41,9 @@ define_class!(
                 // The window is gone, so there is nothing for this display link to drive.
                 return;
             };
+            // First, so that the frame drawn below is laid out for it.
+            #[cfg(target_os = "ios")]
+            adapter.follow_keyboard();
             corelib::window::WindowInner::from_pub(adapter.window())
                 .context()
                 .update_timers_and_animations();
@@ -46,17 +51,28 @@ define_class!(
                 // Call draw() directly rather than request_redraw(), because
                 // during modal tracking loops (e.g. context menus) winit's
                 // event loop is blocked and would never process RedrawRequested.
-                if let Err(e) = adapter.draw() {
-                    i_slint_core::debug_log!("Error rendering during modal loop: {e}");
-                    display_link.setPaused(true);
-                    return;
+                // The window event filter hears of the frame as it does elsewhere.
+                match adapter.filter_window_event(&WindowEvent::RedrawRequested) {
+                    EventResult::PreventDefault => adapter.cancel_pending_redraw(),
+                    EventResult::Propagate => {
+                        if let Err(e) = adapter.draw() {
+                            i_slint_core::debug_log!("Error rendering during modal loop: {e}");
+                            display_link.setPaused(true);
+                            return;
+                        }
+                    }
                 }
             }
             let idle = !adapter.window().has_active_animations() && !adapter.pending_redraw();
             self.ivars().idle.set(idle);
+            // Asked last, as a timer above may have sent the keyboard away.
+            #[cfg(target_os = "ios")]
+            let keyboard_moves = adapter.keyboard_moves();
+            #[cfg(not(target_os = "ios"))]
+            let keyboard_moves = false;
             // UIKit throttles touch delivery to 60Hz unless it sees an animation
             // running on the main thread, such as this link (#14885).
-            if idle && !adapter.has_active_touches() {
+            if idle && !keyboard_moves && !adapter.has_active_touches() {
                 display_link.setPaused(true);
             }
         }

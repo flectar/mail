@@ -7,6 +7,11 @@
 //! actually happens at the next sign-in. Only the Flatpak sandbox, which cannot
 //! read the host's autostart directory, keeps its own record of the request.
 //!
+//! macOS checks the whole app each time it is asked, which takes it a second
+//! or two and slows the first start of a new version down. So the app keeps
+//! the last answer there ([`last_answer`]). It only fills the switch until
+//! macOS has answered, and spares a start the question.
+//!
 //! Entries launch the application with [`BACKGROUND_ARGUMENT`]. The window
 //! stays hidden when the user chose to start in the background and can
 //! bring the window back by opening the app again.
@@ -15,7 +20,10 @@
 //! keep running with its window closed, which is how it closes to the
 //! background there: it has no tray icon.
 
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 /// Marks a launch from the sign-in entry.
 pub(crate) const BACKGROUND_ARGUMENT: &str = "--background";
@@ -99,6 +107,7 @@ fn background_launch(
 }
 
 /// A sign-in entry as the operating system currently records it.
+#[cfg(not(target_os = "macos"))]
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
     /// The executable the entry launches, when it was written by this module.
@@ -107,8 +116,53 @@ struct Entry {
     enabled: bool,
 }
 
-pub(crate) fn is_enabled() -> io::Result<bool> {
-    Ok(imp::read()?.is_some_and(|entry| entry.enabled))
+/// Why the entry is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Occasion {
+    /// The app started. Also [`repair`] the entry.
+    Start,
+    /// Settings opened.
+    Settings,
+    /// The user changed it.
+    Changed,
+}
+
+/// Whether the app starts at sign-in. `None` if a start has no need to ask.
+/// `cache` is the app's cache folder.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn read(occasion: Occasion, _cache: &Path) -> io::Result<Option<bool>> {
+    if occasion == Occasion::Start
+        && let Err(error) = repair()
+    {
+        eprintln!("could not update the sign-in entry: {error}");
+    }
+    Ok(Some(imp::read()?.is_some_and(|entry| entry.enabled)))
+}
+
+/// Whether the app starts at sign-in. `None` if a start has no need to ask,
+/// as this copy of the app did before and nothing is left under the former
+/// name. `cache` is the app's cache folder.
+///
+/// A start that asks also moves the entry to the agent's present name. And
+/// the entry follows the copy that asks last, so a second copy in an ordinary
+/// folder can take it over. One in a disk image doesn't ask.
+#[cfg(target_os = "macos")]
+pub(crate) fn read(occasion: Occasion, cache: &Path) -> io::Result<Option<bool>> {
+    // Nothing starts at sign-in once that copy is gone. The installed app
+    // asks later.
+    if runs_from_a_passing_place()? {
+        return Ok((occasion != Occasion::Start).then_some(false));
+    }
+    imp::read(occasion, &cache.join(last_answer::FILE_NAME))
+}
+
+/// What macOS answered when it was last asked, if it was.
+#[cfg(target_os = "macos")]
+pub(crate) fn last_answer(cache: &Path) -> Option<bool> {
+    if runs_from_a_passing_place().unwrap_or(true) {
+        return None;
+    }
+    last_answer::read(&cache.join(last_answer::FILE_NAME)).map(|answer| answer.enabled)
 }
 
 pub(crate) fn set_enabled(enabled: bool) -> io::Result<Applied> {
@@ -123,13 +177,8 @@ pub(crate) fn set_enabled(enabled: bool) -> io::Result<Applied> {
 /// AppImage replaced by a newer file name. An entry that still launches some
 /// existing installation is left alone, so running a second copy of the app
 /// never silently takes over the user's sign-in entry.
-///
-/// On macOS, move the entry to the agent's present name instead. There the
-/// entry follows the copy that asks for it last, so a second copy in an
-/// ordinary folder can take it over. One in a disk image doesn't ask.
-pub(crate) fn repair() -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    imp::move_to_present_name()?;
+#[cfg(not(target_os = "macos"))]
+fn repair() -> io::Result<()> {
     let Some(Entry {
         executable: Some(registered),
         enabled: true,
@@ -777,21 +826,64 @@ mod names {
         fn unregister(&self) -> io::Result<()>;
     }
 
-    /// Move an enabled entry from the former name to the present one. An entry
-    /// that is off or not allowed stays as the user left it. The former one
-    /// goes only once the present one is enabled, so a failure never leaves
-    /// the user without a sign-in entry.
-    pub(super) fn move_entry(former: &impl Agent, present: &impl Agent) -> io::Result<()> {
-        if former.status() != Status::Enabled {
-            return Ok(());
+    /// What the agents said, each asked once.
+    #[derive(Debug)]
+    pub(super) struct Answer {
+        pub(super) former: Status,
+        pub(super) present: Status,
+        /// Why an enabled entry could not move to the present name.
+        pub(super) failed: Option<io::Error>,
+    }
+
+    impl Answer {
+        pub(super) fn enabled(&self) -> bool {
+            [self.former, self.present].contains(&Status::Enabled)
         }
-        if present.status() == Status::Off {
-            present.register()?;
+    }
+
+    /// Ask the agents for their status. With `moves`, an enabled entry moves
+    /// from the former name to the present one. An entry that is off or not
+    /// allowed stays as the user left it.
+    pub(super) fn ask(former: &impl Agent, present: &impl Agent, moves: bool) -> Answer {
+        let mut answer = Answer {
+            former: former.status(),
+            present: present.status(),
+            failed: None,
+        };
+        if moves && answer.former == Status::Enabled {
+            answer.failed = move_entry(former, present, &mut answer).err();
         }
-        if present.status() != Status::Enabled {
-            return Ok(());
+        answer
+    }
+
+    /// Register the agent. What counts is its status afterwards, as macOS can
+    /// refuse a registration and still keep an entry, such as one the user
+    /// turned off in System Settings.
+    pub(super) fn turn_on(agent: &impl Agent) -> io::Result<Status> {
+        let registered = agent.register();
+        match agent.status() {
+            Status::Off => Err(registered
+                .err()
+                .unwrap_or_else(|| io::Error::other("the sign-in entry is still off"))),
+            status => Ok(status),
         }
-        former.unregister()
+    }
+
+    /// The former entry goes only once the present one is enabled, so a
+    /// failure never leaves the user without a sign-in entry.
+    fn move_entry(
+        former: &impl Agent,
+        present: &impl Agent,
+        answer: &mut Answer,
+    ) -> io::Result<()> {
+        if answer.present == Status::Off {
+            answer.present = turn_on(present)?;
+        }
+        if answer.present == Status::Enabled {
+            former.unregister()?;
+            answer.former = Status::Off;
+        }
+        Ok(())
     }
 
     /// Remove the entry under both names.
@@ -806,23 +898,28 @@ mod names {
     }
 
     #[cfg(test)]
-    mod tests {
+    pub(super) mod tests {
         use super::{Status::*, *};
         use std::cell::{Cell, RefCell};
 
-        struct Fake {
-            status: Cell<Status>,
-            /// What registering leads to, or no registration at all.
-            registered: Option<Status>,
+        pub(in super::super) struct Fake {
+            pub(in super::super) status: Cell<Status>,
+            pub(in super::super) asked: Cell<usize>,
+            /// The status after registering.
+            pub(in super::super) registered: Status,
+            /// Whether registering gives an error.
+            pub(in super::super) refuses: bool,
             removable: bool,
-            calls: RefCell<Vec<&'static str>>,
+            pub(in super::super) calls: RefCell<Vec<&'static str>>,
         }
 
         impl Fake {
-            fn new(status: Status) -> Self {
+            pub(in super::super) fn new(status: Status) -> Self {
                 Self {
                     status: Cell::new(status),
-                    registered: Some(Enabled),
+                    asked: Cell::default(),
+                    registered: Enabled,
+                    refuses: false,
                     removable: true,
                     calls: RefCell::default(),
                 }
@@ -831,12 +928,15 @@ mod names {
 
         impl Agent for Fake {
             fn status(&self) -> Status {
+                self.asked.set(self.asked.get() + 1);
                 self.status.get()
             }
             fn register(&self) -> io::Result<()> {
                 self.calls.borrow_mut().push("register");
-                self.status
-                    .set(self.registered.ok_or(io::ErrorKind::PermissionDenied)?);
+                self.status.set(self.registered);
+                if self.refuses {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
                 Ok(())
             }
             fn unregister(&self) -> io::Result<()> {
@@ -847,6 +947,16 @@ mod names {
                 self.status.set(Off);
                 Ok(())
             }
+        }
+
+        /// Ask both and move the entry. The answer is what they say after it.
+        fn moved(former: &Fake, present: &Fake) {
+            let answer = ask(former, present, true);
+            assert!(answer.failed.is_none());
+            assert_eq!(
+                (answer.former, answer.present),
+                (former.status(), present.status())
+            );
         }
 
         #[test]
@@ -883,7 +993,7 @@ mod names {
         fn an_enabled_entry_moves_to_the_present_name_once() {
             let (former, present) = (Fake::new(Enabled), Fake::new(Off));
             for _ in 0..2 {
-                move_entry(&former, &present).unwrap();
+                moved(&former, &present);
                 assert_eq!((former.status(), present.status()), (Off, Enabled));
             }
             assert_eq!(*former.calls.borrow(), ["unregister"]);
@@ -895,7 +1005,7 @@ mod names {
             for status in [Off, NotAllowed] {
                 for other in [Off, Enabled, NotAllowed] {
                     let (former, present) = (Fake::new(status), Fake::new(other));
-                    move_entry(&former, &present).unwrap();
+                    moved(&former, &present);
                     assert_eq!((former.status(), present.status()), (status, other));
                     assert!(former.calls.borrow().is_empty());
                     assert!(present.calls.borrow().is_empty());
@@ -907,7 +1017,7 @@ mod names {
         fn going_back_to_a_former_version_and_forward_leaves_one_entry() {
             // The former version turned its own entry on beside the present one.
             let (former, present) = (Fake::new(Enabled), Fake::new(Enabled));
-            move_entry(&former, &present).unwrap();
+            moved(&former, &present);
             assert_eq!((former.status(), present.status()), (Off, Enabled));
             assert!(present.calls.borrow().is_empty());
         }
@@ -915,24 +1025,70 @@ mod names {
         #[test]
         fn the_former_entry_stays_until_the_present_one_is_enabled() {
             let former = Fake::new(Enabled);
-            let refused = Fake {
-                registered: None,
-                ..Fake::new(Off)
-            };
-            assert!(move_entry(&former, &refused).is_err());
-            assert_eq!(former.status(), Enabled);
-
             let waiting = Fake {
-                registered: Some(NotAllowed),
+                registered: NotAllowed,
                 ..Fake::new(Off)
             };
             // The second start must not register it again.
             for _ in 0..2 {
-                move_entry(&former, &waiting).unwrap();
+                moved(&former, &waiting);
                 assert_eq!((former.status(), waiting.status()), (Enabled, NotAllowed));
             }
             assert_eq!(*waiting.calls.borrow(), ["register"]);
             assert!(former.calls.borrow().is_empty());
+        }
+
+        /// Each answer to a registration, with the status it leaves.
+        fn answers() -> [Fake; 4] {
+            [
+                (true, NotAllowed),
+                (true, Enabled),
+                (true, Off),
+                (false, Off),
+            ]
+            .map(|(refuses, registered)| Fake {
+                registered,
+                refuses,
+                ..Fake::new(Off)
+            })
+        }
+
+        #[test]
+        fn the_status_decides_whether_it_was_turned_on() {
+            let said = answers().map(|agent| turn_on(&agent).map_err(|error| error.kind()));
+            assert_eq!(
+                said,
+                [
+                    Ok(NotAllowed),
+                    Ok(Enabled),
+                    Err(io::ErrorKind::PermissionDenied),
+                    Err(io::ErrorKind::Other),
+                ]
+            );
+        }
+
+        #[test]
+        fn the_status_decides_whether_the_entry_moves() {
+            let said = answers().map(|present| {
+                let former = Fake::new(Enabled);
+                let answer = ask(&former, &present, true);
+                assert!(answer.enabled());
+                assert_eq!(
+                    (answer.former, answer.present),
+                    (former.status(), present.status())
+                );
+                let failed = answer.failed.map(|error| error.kind());
+                (answer.former, answer.present, failed)
+            });
+            assert_eq!(
+                said,
+                [
+                    (Enabled, NotAllowed, None),
+                    (Off, Enabled, None),
+                    (Enabled, Off, Some(io::ErrorKind::PermissionDenied)),
+                    (Enabled, Off, Some(io::ErrorKind::Other)),
+                ]
+            );
         }
 
         #[test]
@@ -949,6 +1105,314 @@ mod names {
             let present = Fake::new(Enabled);
             assert!(remove(&stuck, &present).is_err());
             assert_eq!(present.status(), Off);
+        }
+    }
+}
+
+/// What macOS last said about the sign-in entry, and which copy of the app
+/// asked. It lies in the cache folder, as losing it only means that the next
+/// start asks again.
+///
+/// A new or moved copy has to ask once: that points the entry to it.
+#[cfg(any(target_os = "macos", test))]
+mod last_answer {
+    use super::{
+        Occasion,
+        names::{self, Agent, Status},
+    };
+    use serde::{Deserialize, Serialize};
+    use std::{
+        io,
+        path::{Path, PathBuf},
+        time::SystemTime,
+    };
+
+    pub(super) const FILE_NAME: &str = "sign-in-entry.json";
+
+    /// One copy of the app, by its program's place and file.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub(super) struct Copy {
+        program: PathBuf,
+        size: u64,
+        modified: SystemTime,
+        /// Another copy of the same build in the same place differs in this.
+        inode: u64,
+    }
+
+    impl Copy {
+        #[cfg(target_os = "macos")]
+        pub(super) fn running() -> io::Result<Self> {
+            Self::of(std::env::current_exe()?)
+        }
+
+        pub(super) fn of(program: PathBuf) -> io::Result<Self> {
+            let file = std::fs::metadata(&program)?;
+            Ok(Self {
+                size: file.len(),
+                modified: file.modified()?,
+                #[cfg(unix)]
+                inode: std::os::unix::fs::MetadataExt::ino(&file),
+                #[cfg(not(unix))]
+                inode: 0,
+                program,
+            })
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub(super) struct LastAnswer {
+        copy: Copy,
+        pub(super) enabled: bool,
+        /// An entry under the former name is still there. The user turned it
+        /// off or has to allow it, and can do so at any time. So starts keep
+        /// asking, to move it then.
+        former: bool,
+    }
+
+    pub(super) fn read(file: &Path) -> Option<LastAnswer> {
+        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+    }
+
+    fn write(file: &Path, answer: &LastAnswer) -> io::Result<()> {
+        let folder = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        std::fs::create_dir_all(folder)?;
+        let mut new = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json::to_writer(&mut new, answer)?;
+        new.persist(file)?;
+        Ok(())
+    }
+
+    /// Ask the agents if there is a need to, and keep the answer. `None` at a
+    /// start of a copy that asked before and found nothing under the former
+    /// name. Settings asks for both names all the same, as a former version in
+    /// another folder can turn its own entry on again.
+    pub(super) fn ask(
+        file: &Path,
+        copy: Copy,
+        occasion: Occasion,
+        moves: bool,
+        former: &impl Agent,
+        present: &impl Agent,
+    ) -> io::Result<Option<bool>> {
+        let last = read(file).filter(|last| last.copy == copy);
+        if occasion == Occasion::Start && last.as_ref().is_some_and(|last| !last.former) {
+            return Ok(None);
+        }
+        let answer = names::ask(former, present, moves);
+        if let Some(error) = &answer.failed {
+            eprintln!("could not update the sign-in entry: {error}");
+        }
+        let enabled = answer.enabled();
+        let kept = if answer.former == Status::Enabled {
+            // It still has to move, so the next start asks again.
+            last.map_or(Ok(()), |_| std::fs::remove_file(file))
+        } else {
+            let answer = LastAnswer {
+                copy,
+                enabled,
+                former: answer.former != Status::Off,
+            };
+            if last.as_ref() == Some(&answer) {
+                Ok(())
+            } else {
+                write(file, &answer)
+            }
+        };
+        if let Err(error) = kept {
+            eprintln!("could not keep the state of the sign-in entry: {error}");
+        }
+        Ok(Some(enabled))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{
+            super::names::tests::Fake,
+            Occasion::{Changed, Settings, Start},
+            Status::{Enabled, NotAllowed, Off},
+            *,
+        };
+
+        /// A Mac with the app in a folder, and the two agents.
+        struct Mac {
+            folder: tempfile::TempDir,
+            program: PathBuf,
+            former: Fake,
+            present: Fake,
+        }
+
+        impl Mac {
+            fn new(former: Status, present: Status) -> Self {
+                let folder = tempfile::tempdir().unwrap();
+                let program = folder.path().join("flectar-mail");
+                std::fs::write(&program, "one build").unwrap();
+                Self {
+                    folder,
+                    program,
+                    former: Fake::new(former),
+                    present: Fake::new(present),
+                }
+            }
+
+            fn file(&self) -> PathBuf {
+                self.folder.path().join("cache").join(FILE_NAME)
+            }
+
+            /// The answer, and how often each agent was asked for it.
+            fn ask(&self, occasion: Occasion) -> (Option<bool>, usize, usize) {
+                let before = (self.former.asked.get(), self.present.asked.get());
+                let answer = ask(
+                    &self.file(),
+                    Copy::of(self.program.clone()).unwrap(),
+                    occasion,
+                    occasion == Start,
+                    &self.former,
+                    &self.present,
+                )
+                .unwrap();
+                (
+                    answer,
+                    self.former.asked.get() - before.0,
+                    self.present.asked.get() - before.1,
+                )
+            }
+
+            fn kept(&self) -> Option<bool> {
+                read(&self.file()).map(|answer| answer.enabled)
+            }
+        }
+
+        #[test]
+        fn only_the_first_start_of_a_copy_asks() {
+            for (status, enabled) in [(Off, false), (NotAllowed, false), (Enabled, true)] {
+                let mac = Mac::new(Off, status);
+                assert_eq!(mac.ask(Start), (Some(enabled), 1, 1));
+                assert_eq!(mac.kept(), Some(enabled));
+                assert_eq!(mac.ask(Start), (None, 0, 0));
+                assert_eq!(mac.present.status.get(), status);
+                assert!(mac.present.calls.borrow().is_empty());
+            }
+        }
+
+        #[test]
+        fn a_copy_that_was_moved_or_updated_asks_once() {
+            let mut mac = Mac::new(Off, Enabled);
+            mac.ask(Start);
+
+            let moved = mac.folder.path().join("moved");
+            std::fs::rename(&mac.program, &moved).unwrap();
+            mac.program = moved;
+            assert_eq!(mac.ask(Start), (Some(true), 1, 1));
+            assert_eq!(mac.ask(Start), (None, 0, 0));
+
+            std::fs::write(&mac.program, "another build").unwrap();
+            assert_eq!(mac.ask(Start), (Some(true), 1, 1));
+            assert_eq!(mac.ask(Start), (None, 0, 0));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn the_same_build_installed_again_asks_once() {
+            let mac = Mac::new(Off, Enabled);
+            mac.ask(Start);
+            let modified = std::fs::metadata(&mac.program).unwrap().modified().unwrap();
+            let again = mac.folder.path().join("again");
+            std::fs::copy(&mac.program, &again).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&again)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            std::fs::rename(&again, &mac.program).unwrap();
+            assert_eq!(mac.ask(Start), (Some(true), 1, 1));
+            assert_eq!(mac.ask(Start), (None, 0, 0));
+        }
+
+        #[test]
+        fn a_former_entry_moves_at_a_start_and_is_not_asked_for_again() {
+            let mac = Mac::new(Enabled, Off);
+            // Settings opened first. It changes nothing, so the start still
+            // has to ask.
+            assert_eq!(mac.ask(Settings), (Some(true), 1, 1));
+            assert_eq!(mac.kept(), None);
+            assert!(mac.present.calls.borrow().is_empty());
+
+            assert_eq!(mac.ask(Start), (Some(true), 1, 2));
+            assert_eq!(
+                (mac.former.status.get(), mac.present.status.get()),
+                (Off, Enabled)
+            );
+            assert_eq!(mac.ask(Start), (None, 0, 0));
+            assert_eq!(mac.ask(Settings), (Some(true), 1, 1));
+        }
+
+        #[test]
+        fn a_former_entry_that_is_allowed_later_moves_at_the_next_start() {
+            let mac = Mac::new(NotAllowed, Off);
+            for _ in 0..2 {
+                assert_eq!(mac.ask(Start), (Some(false), 1, 1));
+                assert_eq!(mac.kept(), Some(false));
+            }
+            assert!(mac.former.calls.borrow().is_empty());
+            assert!(mac.present.calls.borrow().is_empty());
+
+            mac.former.status.set(Enabled);
+            assert_eq!(mac.ask(Start), (Some(true), 1, 2));
+            assert_eq!(mac.former.status.get(), Off);
+            assert_eq!(mac.ask(Start), (None, 0, 0));
+        }
+
+        #[test]
+        fn a_former_version_that_turns_its_entry_on_again_is_noticed_in_settings() {
+            let mac = Mac::new(Off, Off);
+            mac.ask(Start);
+            mac.former.status.set(Enabled);
+            assert_eq!(mac.ask(Start), (None, 0, 0));
+            assert_eq!(mac.ask(Settings), (Some(true), 1, 1));
+            assert_eq!(mac.kept(), None);
+            assert_eq!(mac.ask(Start), (Some(true), 1, 2));
+            assert_eq!(
+                (mac.former.status.get(), mac.present.status.get()),
+                (Off, Enabled)
+            );
+            assert_eq!(mac.ask(Start), (None, 0, 0));
+        }
+
+        #[test]
+        fn a_failure_keeps_no_answer() {
+            let mut mac = Mac::new(Enabled, Off);
+            mac.present.registered = Off;
+            mac.present.refuses = true;
+            for _ in 0..2 {
+                assert_eq!(mac.ask(Start), (Some(true), 1, 2));
+                assert_eq!(mac.kept(), None);
+            }
+            assert_eq!(mac.former.status.get(), Enabled);
+        }
+
+        #[test]
+        fn settings_and_the_switch_correct_the_last_answer() {
+            let mac = Mac::new(Off, Enabled);
+            mac.ask(Start);
+            // Turned off in System Settings.
+            mac.present.status.set(NotAllowed);
+            assert_eq!(mac.kept(), Some(true));
+            assert_eq!(mac.ask(Settings), (Some(false), 1, 1));
+            assert_eq!(mac.kept(), Some(false));
+            // Turned on in the app.
+            mac.present.status.set(Enabled);
+            assert_eq!(mac.ask(Changed), (Some(true), 1, 1));
+            assert_eq!(mac.kept(), Some(true));
+        }
+
+        #[test]
+        fn a_damaged_file_counts_as_none() {
+            let mac = Mac::new(Off, Off);
+            mac.ask(Start);
+            std::fs::write(mac.file(), "{").unwrap();
+            assert_eq!(mac.ask(Start), (Some(false), 1, 1));
+            assert_eq!(mac.ask(Start), (None, 0, 0));
         }
     }
 }
@@ -1038,7 +1502,7 @@ use login_item as imp;
 #[cfg(target_os = "macos")]
 mod login_item {
     use super::{
-        Applied, Entry,
+        Applied, Occasion, last_answer,
         names::{self, Agent, Status},
     };
     use objc2::rc::Retained;
@@ -1108,38 +1572,16 @@ mod login_item {
         std::env::var_os("XPC_SERVICE_NAME").is_some_and(|name| name == FORMER.0)
     }
 
-    pub(super) fn move_to_present_name() -> io::Result<()> {
+    pub(super) fn read(occasion: Occasion, file: &Path) -> io::Result<Option<bool>> {
         // macOS ends the process of an agent that is unregistered. This one is
         // the app only if it could not be opened anew.
-        if started_as_former_agent() {
-            return Ok(());
-        }
-        // The installed app moves the entry later.
-        if super::runs_from_a_passing_place()? {
-            return Ok(());
-        }
-        names::move_entry(&FORMER, &PRESENT)
-    }
-
-    pub(super) fn read() -> io::Result<Option<Entry>> {
-        // Asking is enough for macOS to point the entry to the copy that asks,
-        // and nothing starts at sign-in once that copy is gone.
-        if super::runs_from_a_passing_place()? {
-            return Ok(None);
-        }
-        // Approval pending means it will not run at the next sign-in yet.
-        let enabled = [PRESENT, FORMER]
-            .iter()
-            .any(|agent| agent.status() == Status::Enabled);
-        Ok(enabled.then_some(Entry {
-            executable: None,
-            enabled: true,
-        }))
+        let moves = occasion == Occasion::Start && !started_as_former_agent();
+        let copy = last_answer::Copy::running()?;
+        last_answer::ask(file, copy, occasion, moves, &FORMER, &PRESENT)
     }
 
     pub(super) fn write(_executable: &Path) -> io::Result<Applied> {
-        PRESENT.register()?;
-        if PRESENT.status() == Status::NotAllowed {
+        if names::turn_on(&PRESENT)? == Status::NotAllowed {
             // SAFETY: opens System Settings; no arguments.
             unsafe { SMAppService::openSystemSettingsLoginItems() };
             return Ok(Applied::NeedsApproval);

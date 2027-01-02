@@ -5319,6 +5319,15 @@ msgstr "随此邮箱共享的日历。仅存在于未同步日历中的活动会
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"此账户服务器上的日历，以及其他人共享给此账户的日历。新活动会添加到默认日历"
+"中，而仅存在于未同步日历中的活动会保留在服务器上。"
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5571,7 +5580,8 @@ msgstr "连接 Outlook 日历"
 msgid "Add CalDAV calendar"
 msgstr "添加 CalDAV 日历"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "在此创建的活动的邀请将通过 {} 发送。"
 
@@ -6935,6 +6945,10 @@ msgid ""
 "No calendars yet. Connect Google Calendar, Outlook or any CalDAV server in "
 "Settings."
 msgstr "还没有日历。请在设置中连接 Google 日历、Outlook 或任意 CalDAV 服务器。"
+
+#: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "由 {} 共享"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -14865,10 +14879,6 @@ msgstr "CardDAV 设置"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "编辑邮件账户"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "连接邮件账户"
@@ -18738,6 +18748,9 @@ msgstr "将其他应用中的照片、文件和链接作为新邮件发送。"
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "还原"
+
+#~ msgid "Edit mail account"
+#~ msgstr "编辑邮件账户"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth 应用凭据"

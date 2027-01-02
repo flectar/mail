@@ -6,6 +6,8 @@
 //! composition root independent of platform window policy.
 
 use super::*;
+#[cfg(desktop)]
+use crate::autostart::Occasion;
 use crate::tray_ui::FlectarTray;
 use flectar_mail_core::models::BackgroundSettings;
 
@@ -22,6 +24,13 @@ pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
 /// How long the window must stay hidden before it lets go of its mail view. A
 /// window shown again sooner still has it.
 const HIDDEN_RELEASE_DELAY: Duration = Duration::from_secs(60);
+/// A message with large pictures, which take long to come back, stays for this
+/// long on Linux. Elsewhere it stays for as long as the window is hidden.
+const LARGE_PICTURES_RELEASE_DELAY: Option<Duration> = if cfg!(linux_desktop) {
+    Some(Duration::from_secs(60 * 60))
+} else {
+    None
+};
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
 
@@ -34,6 +43,7 @@ struct Lifecycle {
     minimized_release: Timer,
     hidden_trim: Timer,
     hidden_release: Timer,
+    large_pictures_release: Timer,
     /// The last minimized state reported by the platform.
     minimized: Cell<bool>,
     /// Rendering was suspended because the window stayed minimized.
@@ -360,10 +370,14 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
         mailto_links::open_pending_soon(app);
     }
     app.invoke_suspend_rendering(true);
+    // The hour counts from here, also when one ran out in a window that failed
+    // to hide.
+    app.set_large_pictures_may_go(false);
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
     #[cfg(target_os = "macos")]
     schedule_dock_icon_sync(app.as_weak());
     let app = app.as_weak();
+    let large_pictures_app = app.clone();
     LIFECYCLE.with(|lifecycle| {
         lifecycle.hidden_release.start(
             slint::TimerMode::SingleShot,
@@ -375,6 +389,25 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
             },
         );
     });
+    if let Some(delay) = LARGE_PICTURES_RELEASE_DELAY {
+        LIFECYCLE.with(|lifecycle| {
+            lifecycle.large_pictures_release.start(
+                slint::TimerMode::SingleShot,
+                delay,
+                move || {
+                    let Some(app) = large_pictures_app.upgrade() else {
+                        return;
+                    };
+                    // What else keeps the view still does. Once that ends, the
+                    // view goes as it does without large pictures.
+                    app.set_large_pictures_may_go(true);
+                    if app.get_view_releasable() {
+                        release_hidden(&app);
+                    }
+                },
+            );
+        });
+    }
 }
 
 /// Whether the macOS Dock icon should hide: only when the user chose it,
@@ -445,12 +478,27 @@ fn release_hidden(app: &AppWindow) {
     }
     slint::platform::software_renderer::clear_rendering_caches();
     crate::memory::release_while_hidden();
+    // That work brought back pages that were trimmed when the window closed.
+    // The database frees its part on a thread of its own.
+    #[cfg(target_os = "windows")]
+    {
+        let app = app.as_weak();
+        slint::Timer::single_shot(TRIM_DELAY, move || {
+            if app.upgrade().is_some_and(|app| !app.window().is_visible()) {
+                crate::memory::trim_working_set();
+            }
+        });
+    }
 }
 
 /// Bring back the view `release_hidden` let go of. It takes the keys, unless
 /// they are with something outside it, such as a tab or a dialog.
 fn restore_view(app: &AppWindow) {
-    LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.stop());
+    LIFECYCLE.with(|lifecycle| {
+        lifecycle.hidden_release.stop();
+        lifecycle.large_pictures_release.stop();
+    });
+    app.set_large_pictures_may_go(false);
     if !app.get_view_released() {
         return;
     }
@@ -743,12 +791,13 @@ pub(super) fn register_window_preference_callbacks(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
+    #[cfg(desktop)] cache_dir: &std::path::Path,
 ) {
     // Spelling languages, the startup entry and the default email app can also
     // change in the system's own settings, so read them again whenever
     // Settings appears: from the rail, a tab or a shortcut into a settings page.
     #[cfg(desktop)]
-    let launch_at_login = LaunchAtLogin::register(app, runtime);
+    let launch_at_login = LaunchAtLogin::register(app, state, runtime, cache_dir);
     #[cfg(desktop)]
     let default_email_app = crate::default_email_app::DefaultEmailAppRow::register(app, runtime);
     let app_weak = app.as_weak();
@@ -761,7 +810,7 @@ pub(super) fn register_window_preference_callbacks(
             });
             #[cfg(desktop)]
             {
-                launch_at_login.refresh(&app, false);
+                launch_at_login.settings_shown(&app);
                 if let Some(default_email_app) = &default_email_app {
                     default_email_app.refresh(&app);
                 }
@@ -983,22 +1032,47 @@ struct LaunchAtLogin {
     runtime: tokio::runtime::Handle,
     lock: Arc<Mutex<()>>,
     requests: Arc<std::sync::atomic::AtomicU64>,
+    /// Where macOS's last answer is kept.
+    cache_dir: Arc<std::path::Path>,
+    /// Whether the switch shows an answer, be it the last one.
+    #[cfg(target_os = "macos")]
+    filled: Rc<Cell<bool>>,
 }
+
+/// How long after a start the entry is read on macOS, and only by a copy of
+/// the app that hasn't yet. The system then checks the whole app, which must
+/// not hold up the start.
+#[cfg(target_os = "macos")]
+const ASK_AFTER: Duration = Duration::from_secs(10);
 
 #[cfg(desktop)]
 impl LaunchAtLogin {
-    fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) -> Self {
+    fn register(
+        app: &AppWindow,
+        state: &Rc<RefCell<InboxState>>,
+        runtime: &tokio::runtime::Handle,
+        cache_dir: &std::path::Path,
+    ) -> Self {
         let this = Self {
             supported: crate::autostart::supported(),
             runtime: runtime.clone(),
             lock: Arc::default(),
             requests: Arc::default(),
+            cache_dir: cache_dir.into(),
+            #[cfg(target_os = "macos")]
+            filled: Rc::default(),
         };
         app.set_launch_at_login_available(this.supported);
         if !this.supported {
             return this;
         }
-        this.refresh(app, true);
+        #[cfg(target_os = "macos")]
+        this.clone().refresh_later(app.as_weak(), Rc::clone(state));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = state;
+            this.refresh(app, Occasion::Start);
+        }
         let toggle = this.clone();
         let app_weak = app.as_weak();
         app.on_set_launch_at_login(move |enabled| {
@@ -1009,27 +1083,52 @@ impl LaunchAtLogin {
         this
     }
 
+    /// Read the entry once the start is over and the mail is there.
+    #[cfg(target_os = "macos")]
+    fn refresh_later(self, app: slint::Weak<AppWindow>, state: Rc<RefCell<InboxState>>) {
+        Timer::single_shot(ASK_AFTER, move || {
+            let Some(window) = app.upgrade() else {
+                return;
+            };
+            if state.borrow().core.is_none() || window.get_mail_page_loading() {
+                self.refresh_later(app, state);
+            } else {
+                self.refresh(&window, Occasion::Start);
+            }
+        });
+    }
+
+    /// Settings opens. On macOS the answer takes a moment, so the switch shows
+    /// the last one until then.
+    fn settings_shown(&self, app: &AppWindow) {
+        #[cfg(target_os = "macos")]
+        if self.supported
+            && !self.filled.replace(true)
+            && let Some(enabled) = crate::autostart::last_answer(&self.cache_dir)
+        {
+            app.set_launch_at_login(enabled);
+        }
+        self.refresh(app, Occasion::Settings);
+    }
+
     /// Read the entry into the switch. At startup, also re-point an entry
     /// whose executable was moved or replaced.
-    fn refresh(&self, app: &AppWindow, repair: bool) {
+    fn refresh(&self, app: &AppWindow, occasion: Occasion) {
         if !self.supported {
             return;
         }
+        use std::sync::atomic::Ordering;
+        let requests = self.requests.load(Ordering::SeqCst);
         let this = self.clone();
         let app = app.as_weak();
         self.runtime.spawn_blocking(move || {
-            use std::sync::atomic::Ordering;
             let _guard = this
                 .lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let requests = this.requests.load(Ordering::SeqCst);
-            if repair && let Err(error) = crate::autostart::repair() {
-                eprintln!("could not update the sign-in entry: {error}");
-            }
-            match crate::autostart::is_enabled() {
+            match crate::autostart::read(occasion, &this.cache_dir) {
                 // A toggle requested meanwhile reports its own result.
-                Ok(enabled) if this.requests.load(Ordering::SeqCst) == requests => {
+                Ok(Some(enabled)) if this.requests.load(Ordering::SeqCst) == requests => {
                     let _ = app.upgrade_in_event_loop(move |app| app.set_launch_at_login(enabled));
                 }
                 Ok(_) => {}
@@ -1053,7 +1152,9 @@ impl LaunchAtLogin {
             }
             use crate::autostart::Applied;
             let result = crate::autostart::set_enabled(enabled).map_err(|error| error.to_string());
-            let actual = crate::autostart::is_enabled()
+            let actual = crate::autostart::read(Occasion::Changed, &this.cache_dir)
+                .ok()
+                .flatten()
                 .unwrap_or(enabled == matches!(result, Ok(Applied::Done)));
             let _ = app.upgrade_in_event_loop(move |app| {
                 app.set_launch_at_login(actual);
@@ -1162,6 +1263,16 @@ mod tests {
         assert!(!tray_click_counts(&last, after(700), double_click));
     }
 
+    thread_local! {
+        /// How far `skip` has moved the clock of the timers.
+        static SKIPPED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    }
+
+    fn skip(minutes: u64) {
+        SKIPPED.set(SKIPPED.get() + Duration::from_secs(60 * minutes));
+        slint::platform::update_timers_and_animations();
+    }
+
     /// The app's window, showing mail. The second one draws it.
     fn mail_window() -> (
         crate::AppWindow,
@@ -1171,14 +1282,17 @@ mod tests {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, WindowAdapter};
         use std::rc::Rc;
-        struct Headless(Rc<MinimalSoftwareWindow>);
+        struct Headless(Rc<MinimalSoftwareWindow>, Instant);
         impl Platform for Headless {
+            fn duration_since_start(&self) -> Duration {
+                self.1.elapsed() + SKIPPED.get()
+            }
             fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
                 Ok(self.0.clone())
             }
         }
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        slint::platform::set_platform(Box::new(Headless(window.clone(), Instant::now()))).unwrap();
         let app = crate::AppWindow::new().unwrap();
         app.window().set_size(slint::PhysicalSize::new(1320, 800));
         app.set_connected_accounts(slint::ModelRc::new(slint::VecModel::from(vec![
@@ -1264,6 +1378,32 @@ mod tests {
         assert!((whole - 61.0 * height).abs() < 2.0, "{whole} for {height}");
     }
 
+    /// Asks for a place of the mail list as tabs do for the view that is back.
+    fn ask_for_list_at(app: &crate::AppWindow, place: f32) {
+        use slint::ComponentHandle;
+        let ui = app.global::<crate::TabsUi>();
+        ui.set_list_restore_view(
+            format!(
+                "{}\n{}\n{}",
+                app.get_selected_scope(),
+                app.get_search_query(),
+                app.get_search_filter()
+            )
+            .into(),
+        );
+        ui.set_list_restore(place);
+        ui.set_list_restore_request(ui.get_list_restore_request() + 1);
+    }
+
+    /// One layout, a look at it and the changes it leads to. Whether there was any.
+    fn lay_out_once(app: &crate::AppWindow, look: impl FnOnce()) -> bool {
+        use slint::ComponentHandle;
+        let component = i_slint_core::window::WindowInner::from_pub(app.window()).component();
+        let laid_out = i_slint_core::item_tree::ensure_item_tree_instantiated(&component);
+        look();
+        i_slint_core::properties::ChangeTracker::run_change_handlers_once() || laid_out
+    }
+
     /// New mail can push the open message out of the part of the list that
     /// shows. A view that is built again goes to that message first, and the
     /// list still comes back at the top it was left at, without room above
@@ -1301,30 +1441,15 @@ mod tests {
         }
         app.show().unwrap();
         super::restore_view(&app);
-        // As tabs do for the view that is back.
-        ui.set_list_restore_view(
-            format!(
-                "{}\n{}\n{}",
-                app.get_selected_scope(),
-                app.get_search_query(),
-                app.get_search_filter()
-            )
-            .into(),
-        );
-        ui.set_list_restore(0.0);
-        ui.set_list_restore_request(ui.get_list_restore_request() + 1);
+        ask_for_list_at(&app, 0.0);
         // One layout at a time, as the next one hides a wrong one.
         let mut highest = 0.0_f32;
         let began = Instant::now();
         while ui.get_list_restore() >= 0.0 && began.elapsed() < Duration::from_secs(20) {
             slint::platform::update_timers_and_animations();
             for _ in 0..10 {
-                let component =
-                    i_slint_core::window::WindowInner::from_pub(app.window()).component();
-                let laid_out = i_slint_core::item_tree::ensure_item_tree_instantiated(&component);
-                highest = highest.min(ui.get_list_offset());
-                if !i_slint_core::properties::ChangeTracker::run_change_handlers_once() && !laid_out
-                {
+                let more = lay_out_once(&app, || highest = highest.min(ui.get_list_offset()));
+                if !more {
                     break;
                 }
             }
@@ -1333,6 +1458,223 @@ mod tests {
         assert_eq!(highest, 0.0, "room above the first row");
         draw(&app, &window);
         assert_eq!(ui.get_list_offset(), 0.0);
+    }
+
+    /// A mail list with these numbers of messages under its date headers.
+    fn list_mail_under_headers(app: &crate::AppWindow, groups: &[i32]) {
+        let mut rows = vec![];
+        let mut id = 0;
+        for messages in groups {
+            rows.push(crate::MailListEntry {
+                is_header: true,
+                ..Default::default()
+            });
+            for _ in 0..*messages {
+                id += 1;
+                rows.push(crate::MailListEntry {
+                    email: crate::EmailRow {
+                        id,
+                        subject: format!("Subject {id}.").into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            }
+        }
+        app.set_mail_list_entries(slint::ModelRc::new(slint::VecModel::from(rows)));
+    }
+
+    /// Lays out until nothing changes any more, over the timers as well. How
+    /// often that was, up to 100.
+    fn lay_out(app: &crate::AppWindow) -> u32 {
+        let mut rounds = 0;
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            while rounds < 100 && lay_out_once(app, || ()) {
+                rounds += 1;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        rounds
+    }
+
+    /// Close to the top a date header is just in the list or just out of it,
+    /// which changes the mean height of the rows and with it the place. Which
+    /// places that are depends on the groups, so this goes through all of them.
+    #[test]
+    fn a_list_left_near_its_top_comes_to_rest() {
+        use slint::ComponentHandle;
+        let (app, _window) = mail_window();
+        app.global::<crate::MailListNavigation>()
+            .on_target(crate::mail_navigation::target);
+        let ui = app.global::<crate::TabsUi>();
+        let mut wrong = vec![];
+        for first in [4, 7, 28] {
+            list_mail_under_headers(&app, &[first, 40 - first]);
+            for from in [200.0, 700.0] {
+                for to in (0..100_u8).step_by(3).map(f32::from) {
+                    ask_for_list_at(&app, from);
+                    lay_out(&app);
+                    ask_for_list_at(&app, to);
+                    let rounds = lay_out(&app);
+                    let at = ui.get_list_offset();
+                    if rounds >= 100 || at < 0.0 {
+                        wrong.push(format!(
+                            "{first} in the first group, {from} to {to}: {at}, {rounds} rounds"
+                        ));
+                    }
+                }
+            }
+            let began = Instant::now();
+            while ui.get_list_restore() >= 0.0 && began.elapsed() < Duration::from_secs(5) {
+                lay_out(&app);
+            }
+            assert_eq!(ui.get_list_restore(), -1.0, "it still asks");
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// The first message that reaches below a line across the list, and where
+    /// its row starts.
+    fn message_at_the_line(app: &crate::AppWindow) -> (String, f32) {
+        use i_slint_core::accessibility::AccessibleStringProperty;
+        use i_slint_core::items::AccessibleRole;
+        use slint::ComponentHandle;
+        let component = i_slint_core::window::WindowInner::from_pub(app.window()).component();
+        let root = i_slint_core::item_tree::ItemRc::new_root(component);
+        let mut found: Option<(String, f32)> = None;
+        root.visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::ListItem {
+                let label = item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .unwrap_or_default();
+                let top = item.map_to_window(item.geometry().origin).y;
+                if label.contains("Subject ")
+                    && top + item.geometry().height() > 300.0
+                    && found.as_ref().is_none_or(|(_, other)| top < *other)
+                {
+                    found = Some((label.into(), top));
+                }
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        found.expect("the list shows a message")
+    }
+
+    /// Whoever comes back to a list finds the rows they left, not only the
+    /// same number: a row out of view counts as high as the mean of those in
+    /// view, so one number can stand for two places.
+    #[test]
+    fn a_list_comes_back_to_the_rows_it_showed() {
+        use slint::ComponentHandle;
+        let (app, _window) = mail_window();
+        app.global::<crate::MailListNavigation>()
+            .on_target(crate::mail_navigation::target);
+        let ui = app.global::<crate::TabsUi>();
+        // Here a header has just come into the rows laid out or just left
+        // them, and the list ends at the other place of the same number. That
+        // lasts until it counts with the heights of its rows.
+        let two_places = [
+            40, 260, 320, 420, 540, 620, 760, 860, 980, 1060, 1080, 1160, 1180, 1340,
+        ];
+        let mut wrong = vec![];
+        for (groups, height, step, steps, known) in [
+            (&[4, 36][..], 800, 3, 40, &[][..]),
+            (&[7, 33], 800, 3, 40, &[]),
+            (&[28, 12], 800, 3, 40, &[]),
+            (&[6, 2, 3, 2, 30], 1016, 20, 75, &two_places),
+        ] {
+            app.window()
+                .set_size(slint::PhysicalSize::new(1320, height));
+            list_mail_under_headers(&app, groups);
+            ask_for_list_at(&app, 0.0);
+            lay_out(&app);
+            ui.set_list_restore(-1.0);
+            // Scrolled there by hand.
+            let mut left = vec![];
+            for down in 0..steps {
+                left.push((down * step, ui.get_list_offset(), message_at_the_line(&app)));
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                        position: slint::LogicalPosition::new(480.0, 400.0),
+                        delta_x: 0.0,
+                        delta_y: -(step as f32),
+                    });
+                lay_out(&app);
+            }
+            for from in [0.0, 700.0] {
+                for (down, offset, (message, top)) in &left {
+                    ask_for_list_at(&app, from);
+                    lay_out(&app);
+                    ask_for_list_at(&app, *offset);
+                    let rounds = lay_out(&app);
+                    let (now, at) = message_at_the_line(&app);
+                    let moved = now != *message || (at - top).abs() > 1.0;
+                    if rounds >= 100 || moved && !known.contains(down) {
+                        wrong.push(format!(
+                            "{groups:?}, {down} down, from {from}: {message} at {top}, then {now} at {at}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// A message with large pictures stays for an hour on Linux, counted from
+    /// the last time the window was closed, and elsewhere for good.
+    #[test]
+    fn large_pictures_stay_in_a_hidden_window() {
+        use slint::ComponentHandle;
+        let (app, window) = mail_window();
+        let reader = app.global::<crate::ReaderUi>();
+        let close = || {
+            super::prepare_for_tray(&app);
+            app.hide().unwrap();
+            slint::platform::update_timers_and_animations();
+        };
+        let open = || {
+            super::restore_view(&app);
+            app.show().unwrap();
+            for _ in 0..3 {
+                draw(&app, &window);
+            }
+        };
+        // As the app does when something that kept the view ends.
+        app.on_view_at_rest(|| {
+            super::LIFECYCLE.with(|lifecycle| lifecycle.hidden_release.restart());
+        });
+        reader.set_large_pictures(true);
+        draw(&app, &window);
+        close();
+        skip(59);
+        assert!(!app.get_view_released());
+        open();
+        close();
+        skip(59);
+        assert!(!app.get_view_released());
+        skip(1);
+        assert_eq!(app.get_view_released(), cfg!(linux_desktop));
+        open();
+        assert!(!app.get_view_released());
+
+        // What keeps other mail keeps this too. When that ends, the view goes
+        // after the usual minute.
+        close();
+        app.global::<crate::Notice>().set_shown(true);
+        skip(60);
+        assert!(!app.get_view_released());
+        app.global::<crate::Notice>().set_shown(false);
+        slint::platform::update_timers_and_animations();
+        skip(1);
+        assert_eq!(app.get_view_released(), cfg!(linux_desktop));
+        open();
+
+        // Without them it goes after a minute.
+        reader.set_large_pictures(false);
+        close();
+        skip(1);
+        assert!(app.get_view_released());
     }
 
     /// The mail view takes the keys when it comes back, but not from

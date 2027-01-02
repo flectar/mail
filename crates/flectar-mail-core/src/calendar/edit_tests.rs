@@ -186,6 +186,34 @@ fn a_time_the_calendar_cannot_place_is_written_in_utc() {
 }
 
 #[test]
+fn occurrences_take_the_names_their_series_gives_them() {
+    let raw = calendar(
+        "DTSTART;TZID=Europe/Madrid:20270105T100000\r\nRRULE:FREQ=WEEKLY\r\n\
+         EXDATE;TZID=Europe/Madrid:20270119T110000,20270706T100000\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID:20270112T100000Z\r\n\
+         DTSTART:20270112T100000Z\r\nDTEND:20270112T110000Z\r\nSUMMARY:Other\r\nEND:VEVENT\r\n",
+    );
+    // An hour late in winter only.
+    let summer = at(2027, 3, 28, 0, 0);
+    let off = |name| if name < summer { 3_600_000 } else { 0 };
+    let out = renamed_occurrences(&raw, "a@example.com", off).unwrap();
+    let expected = raw
+        .replace(
+            "20270119T110000,20270706T100000",
+            "20270119T100000,20270706T100000",
+        )
+        .replace("DTEND:20270112T110000Z", "DTEND:20270112T100000Z")
+        .replace(
+            "RECURRENCE-ID:20270112T100000Z",
+            "RECURRENCE-ID:20270112T090000Z",
+        )
+        .replace("DTSTART:20270112T100000Z", "DTSTART:20270112T090000Z");
+    assert_eq!(lines(&out), lines(&expected));
+    let same = renamed_occurrences(&raw, "a@example.com", |_| 0).unwrap();
+    assert_eq!(lines(&same), lines(&raw));
+}
+
+#[test]
 fn a_length_given_as_a_duration_stays_one() {
     let raw = calendar("DTSTART:20261102T090000Z\r\nDURATION:PT1H\r\n", "");
     let event = event_of(&raw);
