@@ -2488,7 +2488,8 @@ that you share with it, and its error tells the agent how you share a folder.
 With Write drafts on, agents can also save plain-text drafts, new messages or
 replies, in Drafts for you to check and send yourself. An agent can change its
 own draft until you edit it or move it to Trash or Spam, and never anyone
-else's.
+else's. When you open an agent's draft, it gets your default signature, and a
+reply shows the message it answers below. The agent sees neither.
 
 With Attach files on too, an agent can attach files from your computer to its
 own draft. It's off until you turn it on, and an agent can remove its files

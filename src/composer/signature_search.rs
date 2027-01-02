@@ -57,6 +57,10 @@ impl ComposeSession {
         } else {
             SignatureSearch::Unknown
         });
+        // An agent's draft starts with the default one, as a new message does.
+        if self.agent_draft.take() && found.is_none() {
+            return false;
+        }
         let (index, block) = found.map_or((0, None), |(index, block)| (index + 1, Some(block)));
         *self.signature.borrow_mut() = block;
         self.show_signature(index);
