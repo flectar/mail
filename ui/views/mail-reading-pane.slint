@@ -1725,43 +1725,52 @@ export component MailReadingPane inherits FocusScope {
     pure function message-key(shortcut: Shortcut) -> bool {
         shortcut.character ? Shortcuts.single-keys : !root.typing
     }
+    private property <bool> key-held: false;
+    capture-key-pressed(event) => {
+        root.key-held = event.repeat;
+        reject
+    }
     for shortcut in Shortcuts.archive : KeyBinding {
         keys: shortcut.keys;
         enabled: root.message-keys && !root.selected_is_draft && !LocalMailUi.selected && root.message-key(shortcut);
-        activated => { root.message_action("archive"); }
+        activated => { if !root.key-held { root.message_action("archive"); } }
     }
     for shortcut in Shortcuts.spam : KeyBinding {
         keys: shortcut.keys;
         enabled: root.message-keys && !root.selected_is_draft && !LocalMailUi.selected && root.message-key(shortcut);
-        activated => { root.message_action("spam"); }
+        activated => { if !root.key-held { root.message_action("spam"); } }
     }
     for shortcut in Shortcuts.trash : KeyBinding {
         keys: shortcut.keys;
         enabled: root.message-keys && root.message-key(shortcut);
-        activated => { root.message_action(MailLimitsUi.delete-action(root.delete-limits)); }
+        activated => { if !root.key-held { root.message_action(MailLimitsUi.delete-action(root.delete-limits)); } }
     }
     for shortcut in Shortcuts.move-to : KeyBinding {
         keys: shortcut.keys;
         enabled: root.message-keys && root.can-refile && root.message-key(shortcut);
         activated => {
-            MovePickerUi.return-to = "reader";
-            MovePickerUi.request("move", "open", -1);
+            if !root.key-held {
+                MovePickerUi.return-to = "reader";
+                MovePickerUi.request("move", "open", -1);
+            }
         }
     }
     for shortcut in Shortcuts.edit-as-new : KeyBinding {
         keys: shortcut.keys;
         enabled: root.message-keys && !root.selected_is_draft
             && (!LocalMailUi.selected || LocalMailUi.can-send) && root.message-key(shortcut);
-        activated => { root.compose_message_action("edit_as_new"); }
+        activated => { if !root.key-held { root.compose_message_action("edit_as_new"); } }
     }
     for shortcut in Shortcuts.message-source : KeyBinding {
         keys: shortcut.keys;
         enabled: root.message-keys && root.message-key(shortcut);
         activated => {
-            if MessageSource.shown {
-                MessageSource.shown = false;
-            } else {
-                MessageSource.show();
+            if !root.key-held {
+                if MessageSource.shown {
+                    MessageSource.shown = false;
+                } else {
+                    MessageSource.show();
+                }
             }
         }
     }
@@ -1779,8 +1788,10 @@ export component MailReadingPane inherits FocusScope {
         keys: shortcut.keys;
         enabled: root.message-keys && !root.selected_is_draft && root.message-key(shortcut);
         activated => {
-            MovePickerUi.return-to = "reader";
-            MovePickerUi.request("copy", "open", -1);
+            if !root.key-held {
+                MovePickerUi.return-to = "reader";
+                MovePickerUi.request("copy", "open", -1);
+            }
         }
     }
     // As the toolbar's buttons: a draft has no replies, and they wait for an
@@ -1790,49 +1801,49 @@ export component MailReadingPane inherits FocusScope {
     for shortcut in Shortcuts.reply : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && Shortcuts.on(shortcut);
-        activated => { root.compose_message_action("reply"); }
+        activated => { if !root.key-held { root.compose_message_action("reply"); } }
     }
     for shortcut in Shortcuts.reply-all : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && Shortcuts.on(shortcut);
-        activated => { root.compose_message_action("reply_all"); }
+        activated => { if !root.key-held { root.compose_message_action("reply_all"); } }
     }
     for shortcut in Shortcuts.reply-list : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && EmailReader.reply-list != "" && Shortcuts.on(shortcut);
-        activated => { root.compose_message_action("reply_list"); }
+        activated => { if !root.key-held { root.compose_message_action("reply_list"); } }
     }
     for shortcut in Shortcuts.forward : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && Shortcuts.on(shortcut);
-        activated => { root.compose_message_action("forward"); }
+        activated => { if !root.key-held { root.compose_message_action("forward"); } }
     }
     // As in the More menu, drafts have no read state or star to set.
     private property <bool> mark-keys: root.message-keys && !root.selected_is_draft;
     for shortcut in Shortcuts.toggle-read : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mark-keys && root.message-key(shortcut);
-        activated => { root.message_action(root.selected_unread ? "mark_read" : "mark_unread"); }
+        activated => { if !root.key-held { root.message_action(root.selected_unread ? "mark_read" : "mark_unread"); } }
     }
     for shortcut in Shortcuts.mark-read : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mark-keys && root.selected_unread && root.message-key(shortcut);
-        activated => { root.message_action("mark_read"); }
+        activated => { if !root.key-held { root.message_action("mark_read"); } }
     }
     for shortcut in Shortcuts.mark-unread : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mark-keys && !root.selected_unread && root.message-key(shortcut);
-        activated => { root.message_action("mark_unread"); }
+        activated => { if !root.key-held { root.message_action("mark_unread"); } }
     }
     for shortcut in Shortcuts.toggle-star : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mark-keys && root.message-key(shortcut);
-        activated => { root.message_action(root.selected_starred ? "unstar" : "star"); }
+        activated => { if !root.key-held { root.message_action(root.selected_starred ? "unstar" : "star"); } }
     }
     for key in Shortcuts.label-keys : KeyBinding {
         keys: key.shortcut.keys;
         enabled: root.mark-keys && root.message-key(key.shortcut);
-        activated => { LabelKeys.press-shown(key.number); }
+        activated => { if !root.key-held { LabelKeys.press-shown(key.number); } }
     }
     key-pressed(event) => {
         if !root.mark-keys { return reject; }
@@ -3354,12 +3365,12 @@ export component MailReadingPane inherits FocusScope {
                                                     for shortcut in Shortcuts.find : KeyBinding {
                                                         keys: shortcut.keys;
                                                         enabled: Shortcuts.on(shortcut) && !root.body-missing;
-                                                        activated => { root.open-find(); }
+                                                        activated => { if !root.key-held { root.open-find(); } }
                                                     }
                                                     for shortcut in Shortcuts.zoom-in : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut) && !root.body-missing; activated => { EmailReader.command("zoom-in"); } }
                                                     for shortcut in Shortcuts.zoom-out : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut) && !root.body-missing; activated => { EmailReader.command("zoom-out"); } }
-                                                    for shortcut in Shortcuts.zoom-reset : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut) && !root.body-missing; activated => { EmailReader.command("zoom-reset"); } }
-                                                    for shortcut in Shortcuts.caret-browsing : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { EmailReader.caret-mode = !EmailReader.caret-mode; } }
+                                                    for shortcut in Shortcuts.zoom-reset : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut) && !root.body-missing; activated => { if !root.key-held { EmailReader.command("zoom-reset"); } } }
+                                                    for shortcut in Shortcuts.caret-browsing : KeyBinding { keys: shortcut.keys; enabled: Shortcuts.on(shortcut); activated => { if !root.key-held { EmailReader.caret-mode = !EmailReader.caret-mode; } } }
                                                     key-pressed(event) => {
                                                         if event.text == Key.Escape { EmailReader.command("clear-selection"); return accept; }
                                                         if event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift) {

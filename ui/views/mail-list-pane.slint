@@ -889,80 +889,86 @@ export component MailListPane inherits FocusScope {
         shortcut.character ? Shortcuts.single-keys : !search-toolbar.search-focused
     }
 
+    private property <bool> key-held: false;
+    capture-key-pressed(event) => {
+        root.key-held = event.repeat;
+        reject
+    }
+
     for shortcut in Shortcuts.archive : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.act-on-messages("archive"); }
+        activated => { if !root.key-held { root.act-on-messages("archive"); } }
     }
     for shortcut in Shortcuts.spam : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.act-on-messages("spam"); }
+        activated => { if !root.key-held { root.act-on-messages("spam"); } }
     }
     for shortcut in Shortcuts.trash : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.act-on-messages("trash"); }
+        activated => { if !root.key-held { root.act-on-messages("trash"); } }
     }
     for shortcut in Shortcuts.move-to : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.pick-folder("move"); }
+        activated => { if !root.key-held { root.pick-folder("move"); } }
     }
     for shortcut in Shortcuts.copy-to : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.pick-folder("copy"); }
+        activated => { if !root.key-held { root.pick-folder("copy"); } }
     }
     for shortcut in Shortcuts.edit-as-new : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.compose_message_action("edit_as_new"); }
+        activated => { if !root.key-held { root.compose_message_action("edit_as_new"); } }
     }
     for shortcut in Shortcuts.reply : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && root.mail-key(shortcut);
-        activated => { root.compose_message_action("reply"); }
+        activated => { if !root.key-held { root.compose_message_action("reply"); } }
     }
     for shortcut in Shortcuts.reply-all : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && root.mail-key(shortcut);
-        activated => { root.compose_message_action("reply_all"); }
+        activated => { if !root.key-held { root.compose_message_action("reply_all"); } }
     }
     for shortcut in Shortcuts.reply-list : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && EmailReader.reply-list != "" && root.mail-key(shortcut);
-        activated => { root.compose_message_action("reply_list"); }
+        activated => { if !root.key-held { root.compose_message_action("reply_list"); } }
     }
     for shortcut in Shortcuts.forward : KeyBinding {
         keys: shortcut.keys;
         enabled: root.compose-keys && root.mail-key(shortcut);
-        activated => { root.compose_message_action("forward"); }
+        activated => { if !root.key-held { root.compose_message_action("forward"); } }
     }
     for shortcut in Shortcuts.toggle-read : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.mark-messages("toggle_read"); }
+        activated => { if !root.key-held { root.mark-messages("toggle_read"); } }
     }
     for shortcut in Shortcuts.mark-read : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.mark-messages("mark_read"); }
+        activated => { if !root.key-held { root.mark-messages("mark_read"); } }
     }
     for shortcut in Shortcuts.mark-unread : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.mark-messages("mark_unread"); }
+        activated => { if !root.key-held { root.mark-messages("mark_unread"); } }
     }
     for shortcut in Shortcuts.toggle-star : KeyBinding {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
-        activated => { root.mark-messages("toggle_star"); }
+        activated => { if !root.key-held { root.mark-messages("toggle_star"); } }
     }
     for key in Shortcuts.label-keys : KeyBinding {
         keys: key.shortcut.keys;
         enabled: root.mail-key(key.shortcut);
-        activated => { root.label-messages(key.number); }
+        activated => { if !root.key-held { root.label-messages(key.number); } }
     }
     key-pressed(event) => {
         let digit = LabelKeys.digit-pressed(event);
@@ -974,10 +980,12 @@ export component MailListPane inherits FocusScope {
         keys: shortcut.keys;
         enabled: root.mail-key(shortcut);
         activated => {
-            if MessageSource.shown {
-                MessageSource.shown = false;
-            } else {
-                MessageSource.show();
+            if !root.key-held {
+                if MessageSource.shown {
+                    MessageSource.shown = false;
+                } else {
+                    MessageSource.show();
+                }
             }
         }
     }
@@ -1767,27 +1775,33 @@ export component MailListPane inherits FocusScope {
                                 keys: shortcut.keys;
                                 enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => {
-                                    root.move-cursor("current", 1, false);
-                                    if root.keyboard-email-id >= 0 { root.open_email(root.keyboard-email-id); }
+                                    if !root.key-held {
+                                        root.move-cursor("current", 1, false);
+                                        if root.keyboard-email-id >= 0 { root.open_email(root.keyboard-email-id); }
+                                    }
                                 }
                             }
                             for shortcut in Shortcuts.open-message-in-window : KeyBinding {
                                 keys: shortcut.keys;
                                 enabled: list-keyboard.has-focus && ReaderWindows.available && Shortcuts.on(shortcut);
                                 activated => {
-                                    root.move-cursor("current", 1, false);
-                                    if root.keyboard-email-id >= 0 { ReaderWindows.open(root.keyboard-email-id); }
+                                    if !root.key-held {
+                                        root.move-cursor("current", 1, false);
+                                        if root.keyboard-email-id >= 0 { ReaderWindows.open(root.keyboard-email-id); }
+                                    }
                                 }
                             }
                             for shortcut in Shortcuts.select-message : KeyBinding {
                                 keys: shortcut.keys;
                                 enabled: list-keyboard.has-focus && Shortcuts.on(shortcut);
                                 activated => {
-                                    root.move-cursor("current", 1, false);
-                                    let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
-                                    if target.id >= 0 {
-                                        root.set_email_checked(target.id, !target.checked);
-                                        root.anchor-at(target.id);
+                                    if !root.key-held {
+                                        root.move-cursor("current", 1, false);
+                                        let target = MailListNavigation.target(root.list_entries, root.keyboard-email-id, "current", 1);
+                                        if target.id >= 0 {
+                                            root.set_email_checked(target.id, !target.checked);
+                                            root.anchor-at(target.id);
+                                        }
                                     }
                                 }
                             }
@@ -1802,7 +1816,7 @@ export component MailListPane inherits FocusScope {
                                 // Select All does in other lists (#710).
                                 if event.modifiers.control {
                                     if event.modifiers.shift || (event.text != "a" && event.text != "A") { return reject; }
-                                    root.set_all_emails_checked(true);
+                                    if !event.repeat { root.set_all_emails_checked(true); }
                                     return accept;
                                 }
                                 // Shift with a key that moves the cursor checks a range.

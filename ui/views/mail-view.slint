@@ -423,21 +423,22 @@ export component MailView inherits FocusScope {
 
     // Each action's keys come in a list people can change in Settings. Keys
     // that type a character wait for the Single-key switch.
+    private property <bool> key-held: false;
     for shortcut in Shortcuts.compose : KeyBinding {
         keys: shortcut.keys;
         enabled: LocalMailUi.can-send && Shortcuts.on(shortcut);
-        activated => { root.open_compose(); }
+        activated => { if !root.key-held { root.open_compose(); } }
     }
     // Text fields keep Ctrl+Z for their own undo.
     for shortcut in Shortcuts.undo : KeyBinding {
         keys: shortcut.keys;
         enabled: Notice.can-undo && Shortcuts.on(shortcut);
-        activated => { Notice.act(); }
+        activated => { if !root.key-held { Notice.act(); } }
     }
     for shortcut in Shortcuts.search : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
-        activated => { root.focus-search(); }
+        activated => { if !root.key-held { root.focus-search(); } }
     }
     private property <int> menu-asked: MenuCommands.asked;
     changed menu-asked => {
@@ -458,22 +459,22 @@ export component MailView inherits FocusScope {
     for shortcut in Shortcuts.switch-pane : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
-        activated => { root.switch-pane(false); }
+        activated => { if !root.key-held { root.switch-pane(false); } }
     }
     for shortcut in Shortcuts.switch-pane-back : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
-        activated => { root.switch-pane(true); }
+        activated => { if !root.key-held { root.switch-pane(true); } }
     }
     for shortcut in Shortcuts.check-mail : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
-        activated => { root.check_mail_in_view(); }
+        activated => { if !root.key-held { root.check_mail_in_view(); } }
     }
     for shortcut in Shortcuts.check-all-mail : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
-        activated => { root.sync_mail(); }
+        activated => { if !root.key-held { root.sync_mail(); } }
     }
 
     init => {
@@ -504,6 +505,7 @@ export component MailView inherits FocusScope {
         }
     }
     capture-key-pressed(event) => {
+        root.key-held = event.repeat;
         if event.modifiers.control || event.modifiers.meta || event.modifiers.alt { return reject; }
         if event.text == Key.Escape && MailDragApi.dragging {
             MailDragApi.cancel-drag();
