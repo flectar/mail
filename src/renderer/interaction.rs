@@ -254,6 +254,59 @@ impl GpuEmailRenderer {
     pub fn selection_active(&self) -> bool {
         self.pointer_down || self.handle_drags_anchor.is_some()
     }
+    /// Keep the first visible line at the same distance from the top. Scaling
+    /// the scroll alone loses the lines added or removed above it by wrapping.
+    pub(crate) fn zoom_at(&mut self, zoom: f32, top: f32, viewport: (f32, f32), scale: f32) -> f32 {
+        let old = self.zoom;
+        let anchor = if top > 0.0 && zoom != old {
+            self.reading_line(top)
+        } else {
+            None
+        };
+        self.set_zoom(zoom);
+        let scaled = top * self.zoom / old;
+        let Some((position, distance)) = anchor else {
+            return scaled;
+        };
+        // Lay out once, before either backend chooses which tiles to paint.
+        self.last_size = Some(layout_size(viewport.0, viewport.1, scale, self.zoom));
+        self.relayout_now();
+        let caret = self.caret_at(position, Affinity::Downstream, false);
+        let y = if caret.valid {
+            (caret.y - distance * self.zoom).max(0.0)
+        } else {
+            scaled
+        };
+        self.visible_scroll_y = y / self.zoom;
+        y
+    }
+
+    fn reading_line(&self, top: f32) -> Option<((NodeId, usize), f32)> {
+        let doc = &self.email.as_ref()?.document;
+        let y = top / self.zoom;
+        self.unit_order
+            .iter()
+            .filter_map(|&id| {
+                let inline = text::inline(doc, id)?;
+                let node = doc.get_node(id)?;
+                let layout = node.final_layout();
+                let origin = node.absolute_position(0.0, 0.0).y;
+                if origin + layout.size.height <= y || origin > y + self.visible_height {
+                    return None;
+                }
+                let base = origin + layout.border.top + layout.padding.top + inline.block_offset;
+                let line = inline.layout.lines().find(|line| {
+                    !line.text_range().is_empty()
+                        && base + line.metrics().block_max_coord / inline.layout.scale() > y
+                })?;
+                let position = (id, line.text_range().start);
+                let caret = self.caret_at(position, Affinity::Downstream, false);
+                let distance = caret.y / self.zoom - y;
+                (caret.valid && distance < self.visible_height).then_some((position, distance))
+            })
+            .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+    }
+
     /// The scroll follows the zoom, so the view keeps its top. It stays as
     /// large, and so shows less of a message zoomed in.
     pub fn set_zoom(&mut self, zoom: f32) {

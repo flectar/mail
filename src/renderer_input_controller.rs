@@ -531,17 +531,19 @@ pub(super) fn register_renderer_input_callbacks(
                 .clamp(0.5, 3.0);
                 r.borrow_mut().set_auto_fit(command == "fit");
                 reader.set_auto_fit(command == "fit");
-                r.borrow_mut().set_zoom(zoom);
-                reader.set_zoom(zoom);
-                reader.set_zoom_revision(reader.get_zoom_revision().wrapping_add(1));
                 let banner = banner_height(&host);
                 let scroll = -host.ui().get_email_scroll_y();
-                let scroll = if scroll < banner {
-                    scroll
-                } else {
-                    banner + (scroll - banner) * zoom / old
-                };
-                host.ui().set_email_scroll_y(-scroll);
+                let top = r.borrow_mut().zoom_at(
+                    zoom,
+                    (scroll - banner).max(0.0),
+                    email_viewport_size(&host),
+                    host.window().scale_factor(),
+                );
+                reader.set_zoom(zoom);
+                reader.set_zoom_revision(reader.get_zoom_revision().wrapping_add(1));
+                if scroll > banner {
+                    host.ui().set_email_scroll_y(-banner - top);
+                }
                 repaint_reader(&host, &r, gpu);
             }
             "clear-selection" => {

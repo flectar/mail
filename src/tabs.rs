@@ -118,6 +118,9 @@ struct Scroll {
     list: f32,
     #[serde(default)]
     reader: f32,
+    /// A manual zoom changes where the lines wrap, so the offset belongs to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zoom: Option<f32>,
 }
 
 impl Scroll {
@@ -133,6 +136,7 @@ impl Scroll {
         Self {
             list: offset(self.list),
             reader: offset(self.reader),
+            zoom: self.zoom.filter(|zoom| (0.5..=3.0).contains(zoom)),
         }
     }
 }
@@ -675,6 +679,7 @@ struct ReaderRestore {
     /// The message of the conversation the offset belongs to, when known.
     message: Option<i32>,
     offset: f32,
+    zoom: Option<f32>,
     /// The message has been laid out for a poll, so the reader's own resets
     /// for a newly shown message have run.
     settled: bool,
@@ -1031,6 +1036,7 @@ impl Tabs {
             scroll: Scroll {
                 list: app.global::<TabsUi>().get_list_offset().max(0.0),
                 reader: 0.0,
+                zoom: None,
             },
             unseen: true,
             ..Place::default()
@@ -1215,6 +1221,15 @@ impl Tabs {
             .reader_restore
             .get()
             .filter(|restore| Some(restore.conversation) == conversation);
+        let (reader, zoom) = match (reader_restore, conversation) {
+            (Some(restore), _) => (restore.offset, restore.zoom),
+            (None, Some(_)) => {
+                let offset = (-app.global::<ReaderUi>().get_email_scroll_y()).max(0.0);
+                let email = app.global::<EmailReader>();
+                (offset, (!email.get_auto_fit()).then(|| email.get_zoom()))
+            }
+            (None, None) => (0.0, None),
+        };
         place.scroll = Scroll {
             // Positions still being restored count as where the tab is. A
             // list that is loading starts at its top, whatever still shows.
@@ -1225,11 +1240,8 @@ impl Tabs {
             } else {
                 ui.get_list_offset().max(0.0)
             },
-            reader: match (reader_restore, conversation) {
-                (Some(restore), _) => restore.offset,
-                (None, Some(_)) => (-app.global::<ReaderUi>().get_email_scroll_y()).max(0.0),
-                (None, None) => 0.0,
-            },
+            reader,
+            zoom,
         };
         place.location = Location::Mail {
             scope: state.scope,
@@ -1514,7 +1526,7 @@ impl Tabs {
         // Even at the top: a conversation another tab showed too keeps that
         // tab's position otherwise.
         if let Some(conversation) = conversation {
-            self.restore_reader(conversation, thread_message, scroll.reader);
+            self.restore_reader(conversation, thread_message, scroll);
         }
     }
 
@@ -1607,17 +1619,18 @@ impl Tabs {
         };
         request_list_restore(&app, (saved.scroll.list + moved).max(0.0), view);
         if !gone && let Some(conversation) = saved.conversation() {
-            self.restore_reader(conversation, saved.thread_message, saved.scroll.reader);
+            self.restore_reader(conversation, saved.thread_message, saved.scroll);
         }
     }
 
     /// Scroll a shown tab's conversation back to where it was read once its
     /// body is laid out, following it while late images make it taller.
-    fn restore_reader(&self, conversation: i32, message: Option<i32>, offset: f32) {
+    fn restore_reader(&self, conversation: i32, message: Option<i32>, scroll: Scroll) {
         self.reader_restore.set(Some(ReaderRestore {
             conversation,
             message,
-            offset,
+            offset: scroll.reader,
+            zoom: scroll.zoom,
             settled: false,
             applied: None,
             started: Instant::now(),
@@ -1676,6 +1689,15 @@ impl Tabs {
             restore.settled = true;
             self.reader_restore.set(Some(restore));
             return true;
+        }
+        // Restore the line wrapping before applying an offset measured at that zoom.
+        if restore.applied.is_none()
+            && let Some(zoom) = restore.zoom
+        {
+            let reader = app.global::<EmailReader>();
+            if reader.get_auto_fit() || reader.get_zoom() != zoom {
+                reader.invoke_command(format!("zoom-set:{}", zoom * 100.0).into());
+            }
         }
         let current = -app.global::<ReaderUi>().get_email_scroll_y();
         // The user scrolled.
@@ -1761,6 +1783,7 @@ impl Tabs {
                         place.thread_message = None;
                         place.account = None;
                         place.scroll.reader = 0.0;
+                        place.scroll.zoom = None;
                         place.unseen = false;
                         *title = MailTitle::default();
                     }
@@ -2224,6 +2247,7 @@ mod tests {
                 scroll: Scroll {
                     list: 960.0,
                     reader: 1_234.5,
+                    zoom: Some(1.44),
                 },
                 // A background tab is still marked read when first shown
                 // after a restart.
@@ -2976,7 +3000,23 @@ mod tests {
         // The tab is restored before the page with its conversation arrives.
         state.borrow_mut().pending_selection = Some(7);
         let step = || tabs.step_reader_restore();
-        tabs.restore_reader(7, Some(70), 1200.0);
+        let scroll = Scroll {
+            reader: 1200.0,
+            ..Scroll::default()
+        };
+        let zoom = Rc::new(Cell::new(1.0));
+        let applied = zoom.clone();
+        app.global::<EmailReader>().on_command(move |command| {
+            applied.set(crate::preview_controls::resolve_zoom(&command, 1.0, 0.5, 3.0).unwrap());
+        });
+        tabs.restore_reader(
+            7,
+            Some(70),
+            Scroll {
+                zoom: Some(1.44),
+                ..scroll
+            },
+        );
         assert!(step(), "waits for the page");
         {
             let mut state = state.borrow_mut();
@@ -2998,6 +3038,7 @@ mod tests {
         // The message is shorter than the offset for now: scroll to its end
         // and follow it while it grows.
         assert!(step());
+        assert_eq!(zoom.get(), 1.44);
         assert_eq!(app.global::<ReaderUi>().get_email_scroll_y(), -500.0);
         app.global::<ReaderUi>()
             .set_email_scroll_document_height(3000.0);
@@ -3008,7 +3049,7 @@ mod tests {
         app.global::<ReaderUi>()
             .set_email_scroll_document_height(1000.0);
         app.global::<ReaderUi>().set_email_scroll_y(0.0);
-        tabs.restore_reader(7, Some(70), 1200.0);
+        tabs.restore_reader(7, Some(70), scroll);
         assert!(step());
         assert!(step());
         app.global::<ReaderUi>().set_email_scroll_y(-100.0);
@@ -3019,9 +3060,9 @@ mod tests {
 
         // So does opening another message of the conversation, or another
         // conversation.
-        tabs.restore_reader(7, Some(69), 1200.0);
+        tabs.restore_reader(7, Some(69), scroll);
         assert!(!step());
-        tabs.restore_reader(7, Some(70), 1200.0);
+        tabs.restore_reader(7, Some(70), scroll);
         state.borrow_mut().selected_id = Some(8);
         assert!(!step());
         assert_eq!(app.global::<ReaderUi>().get_email_scroll_y(), -100.0);
@@ -3092,6 +3133,9 @@ mod tests {
             format!("{}\n{}\n{}", state.scope, state.query, state.search_filter)
         };
 
+        let reader = app.global::<EmailReader>();
+        reader.set_auto_fit(false);
+        reader.set_zoom(1.44);
         app.invoke_open_settings();
         tabs.mail_hidden();
         assert_eq!(app.get_active_view(), "settings");
@@ -3107,7 +3151,8 @@ mod tests {
             place.scroll,
             Scroll {
                 list: 640.0,
-                reader: 300.0
+                reader: 300.0,
+                zoom: Some(1.44),
             }
         );
 
@@ -3163,6 +3208,7 @@ mod tests {
         let scroll = Scroll {
             list: 640.0,
             reader: 300.0,
+            zoom: None,
         };
         // What is saved while the window is hidden, as when the app ends.
         let (place, ..) = tabs.live(&app, false);
@@ -3261,6 +3307,7 @@ mod tests {
             scroll: Scroll {
                 list: 900.0,
                 reader: 0.0,
+                zoom: None,
             },
             ..Place::default()
         };
@@ -3306,6 +3353,7 @@ mod tests {
             scroll: Scroll {
                 list: 900.0,
                 reader: 0.0,
+                zoom: None,
             },
             ..Place::default()
         };
@@ -3603,6 +3651,7 @@ mod tests {
                 scroll: Scroll {
                     list: 2400.0,
                     reader: 0.0,
+                    zoom: None,
                 },
                 ..mail(Scope::Folder(7))
             },
@@ -3624,6 +3673,7 @@ mod tests {
             scroll: Scroll {
                 list: 900.0,
                 reader: 0.0,
+                zoom: None,
             },
             ..mail(Scope::UNIFIED_INBOX)
         };
@@ -3814,6 +3864,7 @@ mod tests {
                 scroll: Scroll {
                     list: 300.0,
                     reader: 80.0,
+                    zoom: None,
                 },
                 unseen: true,
                 ..Place::default()
