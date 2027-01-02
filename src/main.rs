@@ -4649,6 +4649,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .cloned();
         // A sync can take it away while its menu is open.
         let Some(event) = event else {
+            undo::warn(
+                &app,
+                UiMessage::plain("This event can no longer be duplicated."),
+            );
             return;
         };
         let Some(core) = inbox_for_copy.borrow().core.clone() else {

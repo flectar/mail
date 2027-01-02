@@ -2820,6 +2820,10 @@ msgid "This event can no longer be deleted."
 msgstr ""
 
 #: ui/app.slint
+msgid "This event can no longer be duplicated."
+msgstr ""
+
+#: ui/app.slint
 msgid "Calendar storage is unavailable."
 msgstr ""
 
