@@ -1266,6 +1266,10 @@ msgid "Searched messages"
 msgstr ""
 
 #: ui/app.slint
+msgid "Searched mail servers"
+msgstr ""
+
+#: ui/app.slint
 msgid "Read a message"
 msgstr ""
 

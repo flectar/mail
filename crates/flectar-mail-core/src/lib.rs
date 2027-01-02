@@ -3,6 +3,7 @@
 //! [`CoreEvent`]s to the Slint UI.
 
 pub mod accounts;
+pub mod agent_server_search;
 pub mod agents;
 pub mod ai;
 mod answered_archive;
@@ -17191,10 +17192,32 @@ impl Core {
         limit: usize,
     ) -> Result<models::ServerSearchPage> {
         self.credentials.ask_again();
-        let mut page = models::ServerSearchPage::default();
         let Some(tree) = search::parse(&query).tree else {
-            return Ok(page);
+            return Ok(models::ServerSearchPage::default());
         };
+        let page = self
+            .search_server_for(tree, account_ids, cursors, limit)
+            .await?;
+        let message_ids = page
+            .messages
+            .iter()
+            .map(|message| message.id)
+            .collect::<Vec<_>>();
+        self.remember_found(&query, &message_ids);
+        Ok(page)
+    }
+
+    /// [`Self::search_server`] for a query as `tree`, when it is not a search
+    /// of the user: it isn't remembered for the mail list, and a keyring that
+    /// the user closed does not ask again.
+    pub(crate) async fn search_server_for(
+        &self,
+        tree: search::Expr,
+        account_ids: Vec<i64>,
+        cursors: Vec<(i64, models::ServerSearchCursor)>,
+        limit: usize,
+    ) -> Result<models::ServerSearchPage> {
+        let mut page = models::ServerSearchPage::default();
         let limit = limit.clamp(1, 100);
         let accounts = self.db.read(|conn| repo::accounts::list(conn)).await?;
         let mut searches = Vec::new();
@@ -17240,7 +17263,6 @@ impl Core {
                 Err(error) => page.failed.push((account_id, error.to_string())),
             }
         }
-        self.remember_found(&query, &message_ids);
         (page.threads, page.messages) = self
             .db
             .read(move |conn| {

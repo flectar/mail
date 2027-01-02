@@ -6647,6 +6647,81 @@ async fn a_server_search_keeps_what_it_finds_and_goes_on_where_it_stopped() {
     assert_eq!(positions, [json!(0), json!(2), json!(0), json!(2)]);
 }
 
+/// The server leaves out the folders that a search leaves out, so none of
+/// their mail is kept here, and a page of only such mail doesn't show.
+#[tokio::test]
+async fn a_server_search_keeps_no_mail_of_a_folder_it_leaves_out() {
+    let (_dir, ctx, config) = fixture().await;
+    ctx.db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, jmap_id) VALUES
+                   (7, 1, 'Private', 'private-remote');",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let filed = |id: &str, mailboxes: Value| {
+        let mut email = email(id, id);
+        email["mailboxIds"] = mailboxes;
+        email
+    };
+    let mock = MockJmap {
+        emails: vec![
+            filed("p1", json!({"private-remote": true})),
+            filed("p2", json!({"private-remote": true, "inbox-remote": true})),
+            filed("e1", json!({"inbox-remote": true})),
+        ],
+        max_objects_in_get: 10,
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    let mut session = Some(mock.connected);
+    let asked = || {
+        let calls = mock.calls.lock().unwrap();
+        let mut queries = calls.iter().rev();
+        let query = queries.find(|(method, _)| method == "Email/query");
+        query.unwrap().1["filter"].clone()
+    };
+    let kept = async || {
+        let kept = ctx.db.read(|conn| {
+            let mut stmt = conn.prepare("SELECT jmap_id FROM messages ORDER BY jmap_id")?;
+            let kept = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            Ok(kept.collect::<rusqlite::Result<Vec<_>>>()?)
+        });
+        kept.await.unwrap()
+    };
+    let cursor = ServerSearchCursor {
+        left_out: vec![7],
+        ..ServerSearchCursor::default()
+    };
+    let away = json!({"operator": "NOT", "conditions": [{"inMailbox": "private-remote"}]});
+
+    // One page has room for the two emails that are left out, and no more.
+    let tree = crate::search::parse("in:anywhere invoice").tree.unwrap();
+    let found = search_server(&ctx, &config, &mut session, &tree, &cursor, 2)
+        .await
+        .unwrap();
+    assert_eq!(found.message_ids.len(), 1);
+    assert!(found.next.is_none());
+    assert_eq!(kept().await, ["e1"]);
+    assert_eq!(
+        asked(),
+        json!({"operator": "AND", "conditions": [{"text": "invoice"}, away]})
+    );
+
+    // A search of the user leaves out nothing.
+    let user = ServerSearchCursor::default();
+    search_server(&ctx, &config, &mut session, &tree, &user, 5)
+        .await
+        .unwrap();
+    assert_eq!(kept().await, ["e1", "p1", "p2"]);
+    assert_eq!(asked(), json!({"text": "invoice"}));
+    mock.task.abort();
+}
+
 /// `email` with a plain body, and an HTML one when given, as a body download
 /// asks for them. Without HTML, the plain part stands for it too, as RFC 8621
 /// section 4.1.4 has it.

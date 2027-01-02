@@ -50,7 +50,7 @@ impl Found {
 /// A search somebody asked for.
 pub(super) struct Request {
     pub(super) tree: Expr,
-    pub(super) cursor: ServerSearchCursor,
+    pub(super) cursor: Box<ServerSearchCursor>,
     pub(super) limit: usize,
     /// When it stops going on to further pages.
     pub(super) until: Instant,
@@ -94,8 +94,14 @@ pub(super) async fn run(ctx: SyncCtx, config: AccountConfig, mut asked: mpsc::Re
     }
 }
 
-/// The purposes of the account's folders by the server's ids of them.
-type Places = HashMap<String, Option<String>>;
+/// A folder of the account.
+struct Known {
+    id: i64,
+    role: Option<String>,
+}
+
+/// The account's folders by the server's ids of them.
+type Places = HashMap<String, Known>;
 
 async fn places(ctx: &SyncCtx, account_id: i64) -> Result<Places> {
     let folders = ctx
@@ -104,7 +110,13 @@ async fn places(ctx: &SyncCtx, account_id: i64) -> Result<Places> {
         .await?;
     Ok(folders
         .into_iter()
-        .map(|folder| (folder.ews_id, folder.role))
+        .map(|folder| {
+            let known = Known {
+                id: folder.id,
+                role: folder.role,
+            };
+            (folder.ews_id, known)
+        })
         .collect())
 }
 
@@ -132,9 +144,10 @@ pub(super) fn wanted(tree: &Expr, item: &Item, role: Option<&str>) -> bool {
 /// Searches the account's mail in Microsoft Graph for `tree` from `cursor`:
 /// the newest `limit` messages it finds that aren't kept here, which are kept
 /// as their headers, and the ones kept here already that it passes. Bodies
-/// come when opened. It ends before its next page, with nothing, once nobody
-/// waits for it, which `goes_on` tells, and with what it has at `until`, or when
-/// the server asks the account to wait.
+/// come when opened. It passes over what is in the folders that `cursor` leaves
+/// out. It ends before its next page, with nothing, once nobody waits for it,
+/// which `goes_on` tells, and with what it has at `until`, or when the server
+/// asks the account to wait.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn search_server(
     ctx: &SyncCtx,
@@ -173,13 +186,14 @@ pub(super) async fn search_server(
     if refreshed {
         places = read_folders(ctx, account_id, graph).await?;
     }
+    let left_out = |known: &Known| cursor.left_out.contains(&known.id);
     let folder = match server::search_folders(tree) {
         Folders::Roles(named) => {
             // A message is in one folder.
             let role = named[0];
             let placed = places
                 .iter()
-                .find(|(_, place)| place.as_deref() == Some(role));
+                .find(|(_, known)| known.role.as_deref() == Some(role) && !left_out(known));
             match placed {
                 Some((id, _)) if named.iter().all(|other| *other == role) => Some(id.clone()),
                 _ => return Ok(nothing),
@@ -255,7 +269,9 @@ pub(super) async fn search_server(
                 item.folder_id
                     .as_ref()
                     .and_then(|id| places.get(id))
-                    .is_some_and(|role| wanted(tree, item, role.as_deref()))
+                    .is_some_and(|known| {
+                        !left_out(known) && wanted(tree, item, known.role.as_deref())
+                    })
             })
             .collect::<Vec<_>>();
         let matching_ids = matching

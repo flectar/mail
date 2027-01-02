@@ -144,6 +144,7 @@ async fn forward(data_dir: &std::path::Path, request: &Request) -> Response {
 
 #[cfg(test)]
 mod tests {
+    mod mail_servers;
     mod rules;
     mod sync;
 
@@ -432,7 +433,6 @@ mod tests {
             };
 
             let data_dir = paths.data_dir.clone();
-            let data_dir = data_dir.as_path();
             let core = Arc::new(flectar_mail_core::Core::start_mail_ui(paths).await.unwrap());
             core.import_account_configs(vec![PortableAccountConfig {
                 email: "alex@example.com".into(),
@@ -464,6 +464,12 @@ mod tests {
             })
             .await
             .unwrap();
+            Self::connect(core, &data_dir).await
+        }
+
+        /// Connects the host to the app of `core`, whose data folder is
+        /// `data_dir`.
+        async fn connect(core: Arc<flectar_mail_core::Core>, data_dir: &std::path::Path) -> Self {
             let app = super::super::server::AgentServer::start(
                 &tokio::runtime::Handle::current(),
                 data_dir,
