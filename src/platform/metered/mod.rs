@@ -13,8 +13,6 @@ mod android;
 mod apple;
 #[cfg(linux_desktop)]
 mod linux;
-#[cfg(target_env = "ohos")]
-mod polled;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -52,8 +50,9 @@ pub(crate) fn watch(
     }
     #[cfg(target_env = "ohos")]
     {
-        let _ = woke;
-        polled::watch(metered_alone(reported), runtime)
+        let _ = (woke, runtime);
+        crate::platform::follow_network(reported);
+        true
     }
     #[cfg(not(any(
         linux_desktop,
@@ -72,23 +71,15 @@ pub(crate) fn watch(
 /// while the app is in front, for a check in the background.
 #[cfg_attr(not(background_checks), allow(dead_code))]
 pub(crate) fn cost() -> Option<Report> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_env = "ohos"))]
     {
-        android::cost()
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        None
-    }
-}
-
-/// For a watcher that only learns whether the connection is metered.
-#[cfg(target_env = "ohos")]
-fn metered_alone(reported: impl Fn(Report)) -> impl Fn(bool) {
-    move |metered| {
-        reported(Report {
+        crate::platform::connection_metered().map(|metered| Report {
             metered: Some(metered),
             ..Report::default()
-        });
+        })
+    }
+    #[cfg(not(any(target_os = "android", target_env = "ohos")))]
+    {
+        None
     }
 }

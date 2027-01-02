@@ -4,6 +4,7 @@
 
 use super::bundled_spelling::{BUNDLED, BundledSpelling, STAMP};
 use crate::spelling::Checker;
+use flectar_mail_core::connectivity::Report;
 use flectar_mail_core::models::AppIcon;
 use std::{
     path::PathBuf,
@@ -64,6 +65,34 @@ pub(crate) fn connection_metered() -> Option<bool> {
     METERED.get().map(|read| read())
 }
 
+static NETWORK: super::network_watch::NetworkWatch = super::network_watch::NetworkWatch::new();
+
+/// Supply the system network watcher's registration bridge, once. The host
+/// registers Network Kit's default-network callbacks while the app is in
+/// front and reports each change through [`network_changed`].
+pub fn configure_network_watch(register: impl Fn(bool) -> bool + Send + Sync + 'static) {
+    NETWORK.configure(register);
+}
+
+/// Report the default network the system just described.
+pub fn network_changed(available: bool, metered: Option<bool>, network: Option<u64>) {
+    NETWORK.told(Report {
+        available: Some(available),
+        metered,
+        network,
+    });
+}
+
+/// Tell `reported` about the network now and whenever it changes from the
+/// host's Network Kit callbacks.
+pub(crate) fn follow_network(reported: impl Fn(Report) + Send + Sync + 'static) {
+    NETWORK.follow(reported, app_is_active, super::metered::cost);
+}
+
+fn follow_network_in_front() {
+    NETWORK.register(app_is_active, super::metered::cost);
+}
+
 /// Whether the app is in front of the user, as the page reports it from the
 /// ability and window lifecycle.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -73,6 +102,7 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// session, and returning forgets the mail the user has now seen.
 pub fn set_app_active(active: bool) {
     ACTIVE.store(active, Ordering::Relaxed);
+    follow_network_in_front();
     if active {
         crate::motion::system_changed();
         #[cfg(background_checks)]

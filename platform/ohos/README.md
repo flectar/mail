@@ -292,6 +292,13 @@ hand packing necessary — they are handled (and asserted) in the script, do not
 - **Notification actions**: a button starts the app's `EntryAbility` with the
   action payload; OHOS has no public static-subscriber API to run it without
   the window, so the action is performed as the window opens.
+- **Network changes and metered state**: the host registers Network Kit's
+  default-network callbacks (`OH_NetConn_RegisterDefaultNetConnCallback`) while
+  the app is in front. Available/network/metered reports reach the shared
+  connectivity watcher so accounts and downloads react when the network comes
+  back or changes; the existing Network Kit metered reader remains the
+  fallback for the metered indicator. Registration is released when the app
+  leaves the front.
 - **System pickers**: the document picker opens in a window over the
   XComponent without hiding it, and frames presented into the covered surface
   leave the window unresponsive once the picker closes. Each pending picker

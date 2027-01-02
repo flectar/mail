@@ -51,9 +51,9 @@ pub use crate::compose_paste::MAX_HTML_BYTES as MAX_CLIPBOARD_HTML_BYTES;
 #[cfg(any(test, target_os = "android", target_env = "ohos"))]
 mod memory_levels;
 
-/// Which window hears what Android tells of the network, whose rules every
+/// Which window hears what the system tells of the network, whose rules every
 /// platform tests.
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, target_os = "android", target_env = "ohos"))]
 mod network_watch;
 
 /// Which key signed an Android copy, whose rules every platform tests.
