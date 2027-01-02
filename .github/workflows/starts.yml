@@ -1,0 +1,51 @@
+name: Starts of three builds
+on:
+  push:
+    branches: [tmp/mac-ahead]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  starts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      SHORT: "0"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-order
+          path: zips/plain
+          run-id: "53171604373"
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-ordered
+          path: zips/ordered
+          run-id: 53220359614
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mac-menu
+          path: zips/menu
+          run-id: 53220359614
+          github-token: ${{ github.token }}
+      - run: |
+          find zips -name '*.zip' -exec ls -l {} +
+          for b in plain ordered menu; do ditto -x -k "$(find zips -path "*$b/*.zip")" $b; done
+      - run: python3 -I kit/ahead.py plain/*.app ordered/*.app menu/*.app out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: ${{ matrix.os }}
+          path: out
+          retention-days: 14
