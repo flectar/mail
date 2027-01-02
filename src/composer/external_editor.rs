@@ -1785,4 +1785,39 @@ mod tests {
         session.open_waiting_external_editor();
         assert!(!ui.get_external_editor_open());
     }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn done_has_the_focus_unless_something_else_is_written() {
+        use i_slint_core::{input::FocusReason, items::TextInput, window::WindowInner};
+        let (setup, _events) = super::super::tests::setup_that_waits();
+        let writing = super::super::cursor_tests::Writing::on(setup, "Hello");
+        let (ui, window) = (writing.host.ui(), writing.host.window());
+        apply(&writing._setup.app, "true %f");
+        ui.invoke_open_external_editor();
+        writing.settle();
+        writing.key(" ");
+        assert!(!ui.get_external_editor_open());
+        writing.key("!");
+        assert_eq!(ui.get_body().as_str(), "Hello!");
+
+        ui.set_subject("Plans".into());
+        writing.settle();
+        let subject = super::super::tests::find_item(window, |item| {
+            item.downcast::<TextInput>()
+                .is_some_and(|input| input.as_pin_ref().text() == "Plans")
+        })
+        .unwrap();
+        let window = WindowInner::from_pub(window);
+        window.set_focus_item(&subject, true, FocusReason::PointerClick);
+        writing.key(slint::platform::Key::End);
+        ui.invoke_open_external_editor();
+        writing.settle();
+        writing.key("1");
+        ui.invoke_finish_external_editor();
+        writing.settle();
+        writing.key("2");
+        assert_eq!(ui.get_subject().as_str(), "Plans12");
+        assert_eq!(ui.get_body().as_str(), "Hello!");
+    }
 }

@@ -886,7 +886,8 @@ export component EmailComposer inherits Rectangle {
         }
     }
     changed external-editor-focus => {
-        if root.open && !root.external-editor-open {
+        // Someone may be writing the subject or an address meanwhile.
+        if root.open && !root.external-editor-open && !TextInputInterface.text-input-focused {
             body-input.focus();
         }
     }
@@ -1358,6 +1359,12 @@ export component EmailComposer inherits Rectangle {
                     text: @tr("Done");
                     primary: true;
                     clicked => { root.finish-external-editor(); }
+                    // The text it was in can't be changed for now.
+                    init => {
+                        if body-input.has-focus || !TextInputInterface.text-input-focused {
+                            self.focus();
+                        }
+                    }
                 }
             }
         }
