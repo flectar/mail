@@ -1911,7 +1911,7 @@ mod tests {
 
     #[cfg(all(desktop, unix))]
     #[test]
-    fn done_has_the_focus_unless_something_else_is_written() {
+    fn typing_on_changes_nothing_while_the_editor_opens() {
         use i_slint_core::{input::FocusReason, items::TextInput, window::WindowInner};
         let (setup, _events) = super::super::tests::setup_that_waits();
         let writing = super::super::cursor_tests::Writing::on(setup, "Hello");
@@ -1919,6 +1919,11 @@ mod tests {
         apply(&writing._setup.app, "true %f");
         ui.invoke_open_external_editor();
         writing.settle();
+        for key in [" ", "a", "\n"] {
+            writing.key(key);
+            assert!(ui.get_external_editor_open(), "{key:?}");
+        }
+        writing.key(slint::platform::Key::Tab);
         writing.key(" ");
         assert!(!ui.get_external_editor_open());
         writing.key("!");

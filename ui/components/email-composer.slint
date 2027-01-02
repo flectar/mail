@@ -1308,6 +1308,24 @@ export component EmailComposer inherits Rectangle {
             accessible-role: text;
             accessible-label: external-editor-text.text;
             accessible-live-region: polite;
+            // The text it was in can't be changed for now. Who types on before
+            // the editor shows changes nothing, and Tab goes on to the buttons.
+            FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                init => {
+                    if body-input.has-focus || !TextInputInterface.text-input-focused {
+                        self.focus();
+                    }
+                }
+                key-pressed(event) => {
+                    if event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.Escape
+                        || event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                        return reject;
+                    }
+                    accept
+                }
+            }
             external-editor-row := HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 12px;
@@ -1363,12 +1381,6 @@ export component EmailComposer inherits Rectangle {
                     text: @tr("Done");
                     primary: true;
                     clicked => { root.finish-external-editor(); }
-                    // The text it was in can't be changed for now.
-                    init => {
-                        if body-input.has-focus || !TextInputInterface.text-input-focused {
-                            self.focus();
-                        }
-                    }
                 }
             }
         }
