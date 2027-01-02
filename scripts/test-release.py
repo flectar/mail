@@ -753,6 +753,8 @@ class ReleaseTests(unittest.TestCase):
         capabilities = rf"Software\Clients\Mail\{name}\Capabilities"
         self.assertEqual(entries[(rf"Software\RegisteredApplications", name)], capabilities)
         self.assertEqual(entries[(capabilities, "ApplicationName")], name)
+        # Windows asks which app opens a link by the program's own name.
+        self.assertIn(f'.set("FileDescription", "{name}")', (root / "build.rs").read_text())
         self.assertEqual(entries[(capabilities, "ApplicationDescription")], description)
         for scheme in ("mailto", "mid"):
             self.assertEqual(entries[(rf"{capabilities}\URLAssociations", scheme)], prog_id)
