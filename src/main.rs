@@ -6535,6 +6535,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     mail_rules::core_ready(&startup_runtime, core.file_core());
                     ignored_mail::core_ready(&app, core.file_core());
                     composer::tell_what_came_back(&app);
+                    composer::take_what_editors_left(&app);
                     network::watch(core.file_core(), app.as_weak(), &startup_runtime);
                     translation::core_ready(core.file_core());
                     ai_features::core_ready();

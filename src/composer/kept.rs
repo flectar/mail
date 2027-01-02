@@ -617,6 +617,12 @@ impl ComposeSession {
             Some(Ok(())) => {
                 self.kept.failures.set(0);
                 self.kept.retry_at.set(None);
+                #[cfg(desktop)]
+                if let Some(host) = self.host()
+                    && *self.kept.written.borrow() == Some(self.stamp(&host))
+                {
+                    self.note_external_save();
+                }
                 // A later notice stays.
                 if let Some(shown) = self.kept.failure_shown.take()
                     && let Some(host) = self.host()

@@ -62,7 +62,9 @@ pub(crate) use answered::{
     Archived, answer_keys, is_offered, not_archived, offer as offer_archive, open_answer_archives,
     sent, takes,
 };
-pub(crate) use external_editor::apply as apply_external_editor;
+pub(crate) use external_editor::{
+    apply as apply_external_editor, take_what_is_left as take_what_editors_left,
+};
 pub(crate) use kept::{OwnSave, tell_what_came_back};
 #[cfg(mobile)]
 pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
@@ -520,7 +522,7 @@ pub(super) fn install(
     });
     COMPOSERS.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&composers)));
     answered::install(app, state, runtime);
-    external_editor::install(app, state, runtime, &composers.temp_dir);
+    external_editor::install(app, state, runtime);
     #[cfg(desktop)]
     crate::agents::on_send_review(|draft_id, agent| {
         let posted = slint::invoke_from_event_loop(move || {
@@ -992,6 +994,7 @@ pub(super) fn save_open_messages(limit: std::time::Duration) {
             crate::input_method::finish_word(host.window());
             // What an external editor saved a moment ago goes along.
             session.finish_external_editor();
+            session.leave_file_to_next_start();
             session.make_waiting_changes();
             session.take_original_until(originals_until);
             // A reply that waited in Send goes out, as every other send does.

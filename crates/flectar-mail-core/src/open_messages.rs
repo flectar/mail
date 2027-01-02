@@ -594,6 +594,19 @@ impl Core {
             .await
     }
 
+    /// Messages came back another way, which nobody was told yet.
+    pub async fn note_came_back(&self) -> Result<()> {
+        self.db
+            .write(|conn| {
+                conn.execute(
+                    "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?1, '1')",
+                    [CAME_BACK],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
     /// Somebody saw that messages came back.
     pub async fn told_came_back(&self) -> Result<()> {
         self.db

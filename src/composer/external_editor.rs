@@ -5,6 +5,9 @@
 //! the command from Settings on it. Until Done the message can't be changed
 //! here, and each save there replaces its text as an edit that undo takes back.
 
+#[cfg(desktop)]
+mod left;
+
 use super::*;
 use crate::ExternalEditor;
 #[cfg(desktop)]
@@ -31,6 +34,14 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 /// takes what the editor puts beside the message and goes as a whole.
 #[cfg(desktop)]
 const EDIT_FOLDER_PREFIX: &str = "message-in-editor-";
+#[cfg(desktop)]
+const FILE_NAME: &str = "message.eml";
+
+#[cfg(desktop)]
+thread_local! {
+    /// When the app started. What is left from before is looked at once.
+    static STARTED: Cell<Option<SystemTime>> = const { Cell::new(None) };
+}
 
 /// How long Settings waits after the last keystroke in the external editor
 /// command field before writing it to disk.
@@ -47,35 +58,64 @@ pub(super) struct Active {
     /// The last text written to or read from `file`, to tell whether it
     /// changed since.
     last_text: String,
-    _folder: tempfile::TempDir,
+    /// The note beside the folder says so. It waits until the message is
+    /// kept with that text, as the file has it until then.
+    is_noted: bool,
+    /// The folder stays for the next start.
+    is_left: bool,
+    account_id: i64,
+    folder: tempfile::TempDir,
+}
+
+#[cfg(desktop)]
+impl Active {
+    fn note(&mut self) {
+        left::Taken::open(self.account_id, &self.last_text).note(self.folder.path());
+        self.is_noted = true;
+    }
+
+    /// Leaves the file for the next start, which has more than the app could
+    /// read.
+    fn leave_to_next_start(mut self) {
+        self.note();
+        self.folder.disable_cleanup(true);
+        self.is_left = true;
+    }
 }
 
 #[cfg(desktop)]
 impl Drop for Active {
     fn drop(&mut self) {
         self.abort.abort();
+        // An editor may make the folder again to save once more.
+        if !self.is_left {
+            left::Taken::closed(self.account_id, &self.last_text).note(self.folder.path());
+        }
     }
 }
 
-/// Removes the folders that a crash left behind, all from before `start`.
-#[cfg(desktop)]
-fn remove_left_folders(temp_dir: &Path, start: SystemTime) {
-    let Ok(entries) = std::fs::read_dir(temp_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let is_ours = entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(EDIT_FOLDER_PREFIX);
-        let is_older = || {
-            let changed = entry.metadata().and_then(|meta| meta.modified());
-            changed.is_ok_and(|changed| changed < start)
+/// The mail store opened: what editors saved after the app let go of it goes
+/// to Drafts, which is told as for the messages that a crash left.
+pub(crate) fn take_what_is_left(app: &AppWindow) {
+    #[cfg(desktop)]
+    with_composers(|composers| {
+        let (Some(core), Some(start)) = (composers.core(), STARTED.take()) else {
+            return;
         };
-        if is_ours && is_older() {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
+        let app = app.as_weak();
+        let temp_dir = composers.temp_dir.clone();
+        composers.runtime.spawn(async move {
+            if !left::take(&core, temp_dir, start).await {
+                return;
+            }
+            if let Err(error) = core.file_core().note_came_back().await {
+                tracing::warn!(%error, "could not note that messages came back");
+            }
+            let _ = app.upgrade_in_event_loop(|app| tell_what_came_back(&app));
+        });
+    });
+    #[cfg(mobile)]
+    let _ = app;
 }
 
 /// Connects the external-editor preference in Settings and reports whether
@@ -84,7 +124,6 @@ pub(super) fn install(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
-    temp_dir: &std::path::Path,
 ) {
     let ui = app.global::<ExternalEditor>();
     ui.set_available(is_available());
@@ -92,9 +131,7 @@ pub(super) fn install(
 
     #[cfg(desktop)]
     {
-        let left = temp_dir.to_path_buf();
-        let start = SystemTime::now();
-        runtime.spawn_blocking(move || remove_left_folders(&left, start));
+        STARTED.set(Some(SystemTime::now()));
 
         let pending = Rc::new(RefCell::new(None::<String>));
         let debounce = Rc::new(Timer::default());
@@ -153,7 +190,7 @@ pub(super) fn install(
 
     #[cfg(mobile)]
     {
-        let _ = (state, runtime, temp_dir);
+        let _ = (state, runtime);
         ui.on_set_command(|_| {});
         ui.on_flush(|| {});
     }
@@ -667,7 +704,7 @@ impl ComposeSession {
                     .tempdir_in(&composers.temp_dir)
             })
             .and_then(|folder| {
-                let file = folder.path().join("message.eml");
+                let file = folder.path().join(FILE_NAME);
                 std::fs::write(&file, to_editor_file(&initial_text))?;
                 Ok((folder, file))
             });
@@ -720,13 +757,18 @@ impl ComposeSession {
             composers
                 .runtime
                 .spawn(watch(editor, file.clone(), id, stamp, initial_text.clone()));
-        *self.external_editor.borrow_mut() = Some(Active {
+        let mut active = Active {
             id,
             file,
             abort: task.abort_handle(),
             last_text: initial_text,
-            _folder: folder,
-        });
+            is_noted: false,
+            is_left: false,
+            account_id: i64::from(host.ui().get_account_id()),
+            folder,
+        };
+        active.note();
+        *self.external_editor.borrow_mut() = Some(active);
     }
 
     #[cfg(mobile)]
@@ -765,6 +807,24 @@ impl ComposeSession {
     #[cfg(mobile)]
     pub(super) fn finish_external_editor(self: &Rc<Self>) {}
 
+    /// The message is kept as it is now, with what the editor saved.
+    #[cfg(desktop)]
+    pub(super) fn note_external_save(&self) {
+        if let Some(active) = self.external_editor.borrow_mut().as_mut()
+            && !active.is_noted
+        {
+            active.note();
+        }
+    }
+
+    /// The app ends. A file that can't be read stays for the next start.
+    pub(super) fn leave_file_to_next_start(&self) {
+        #[cfg(desktop)]
+        if let Some(active) = self.external_editor.borrow_mut().take() {
+            active.leave_to_next_start();
+        }
+    }
+
     /// Gives the message free as it is, and removes the editor's file.
     #[cfg(desktop)]
     pub(super) fn leave_external_editor(&self) {
@@ -796,6 +856,7 @@ impl ComposeSession {
         self.show_unreadable_save(false);
         if let Some(active) = self.external_editor.borrow_mut().as_mut() {
             active.last_text.clone_from(&text);
+            active.is_noted = false;
         }
         self.takes_external_save.set(true);
         self.apply_external_editor_text(text);
@@ -810,6 +871,11 @@ impl ComposeSession {
             return;
         }
         let is_changed = text.is_some();
+        if let Some(text) = &text
+            && let Some(active) = self.external_editor.borrow_mut().as_mut()
+        {
+            active.last_text.clone_from(text);
+        }
         self.leave_external_editor();
         if let Some(text) = text {
             self.apply_external_editor_text(text);
@@ -1014,23 +1080,6 @@ mod tests {
             std::fs::write(&file, bytes).unwrap();
             assert_eq!(read_saved(&file), Saved::Unreadable);
         }
-    }
-
-    #[cfg(desktop)]
-    #[test]
-    fn only_folders_of_an_edit_go_at_the_start() {
-        let dir = tempfile::tempdir().unwrap();
-        let left = dir.path().join(format!("{EDIT_FOLDER_PREFIX}1"));
-        std::fs::create_dir(&left).unwrap();
-        std::fs::write(left.join(".message.eml.swp"), "text").unwrap();
-        let other = dir.path().join("email-1.html");
-        std::fs::write(&other, "<p></p>").unwrap();
-        // The cleanup may come late, when a message is in an editor already.
-        remove_left_folders(dir.path(), SystemTime::UNIX_EPOCH);
-        assert!(left.join(".message.eml.swp").exists());
-        remove_left_folders(dir.path(), SystemTime::now() + Duration::from_secs(60));
-        assert!(!left.exists());
-        assert!(other.exists());
     }
 
     #[test]
@@ -1417,6 +1466,53 @@ mod tests {
         assert!(!file.exists());
     }
 
+    /// The note of what the app has says which text a crash would leave here alone.
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn a_save_counts_as_taken_once_the_message_is_kept_with_it() {
+        let (setup, core) = super::super::kept_drafts_tests::setup_with_core();
+        let app = &setup.app;
+        let (session, file) = in_editor(app, &setup.composers);
+        let folder = file.parent().unwrap().to_path_buf();
+        let is_left = || {
+            let later = SystemTime::now() + Duration::from_secs(60);
+            let other = tempfile::tempdir().unwrap();
+            let copy = other.path().join(folder.file_name().unwrap());
+            std::fs::create_dir(&copy).unwrap();
+            std::fs::copy(&file, copy.join(FILE_NAME)).unwrap();
+            let _ = std::fs::copy(folder.with_extension("taken"), copy.with_extension("taken"));
+            let taken = left::take(&core, other.path().to_path_buf(), later);
+            setup._runtime.block_on(taken)
+        };
+        assert!(!is_left());
+        std::fs::write(&file, "Saved\n").unwrap();
+        session.take_external_save("Saved".into());
+        assert!(is_left());
+        session.keep_now(super::super::kept::Upload::No);
+        session.settle_kept();
+        assert!(!is_left());
+        std::fs::write(&file, "Later\n").unwrap();
+        assert!(is_left());
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn quitting_leaves_a_file_that_cannot_be_read_to_the_next_start() {
+        let (setup, core) = super::super::kept_drafts_tests::setup_with_core();
+        let (session, file) = in_editor(&setup.app, &setup.composers);
+        std::fs::write(&file, b"Gr\xfc\xdfe\n").unwrap();
+        super::super::save_open_messages(Duration::ZERO);
+        // The app ends, which lets go of everything that is left.
+        session.leave_external_editor();
+        assert!(file.exists());
+        let temp = file.parent().unwrap().parent().unwrap().to_path_buf();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        assert!(setup._runtime.block_on(left::take(&core, temp, later)));
+        assert!(!file.exists());
+        let drafts = super::super::kept_drafts_tests::drafts(&setup, &core);
+        assert_eq!(drafts.len(), 1);
+    }
+
     #[cfg(all(desktop, unix))]
     #[test]
     fn a_picture_leaves_nothing_in_the_file() {
@@ -1497,5 +1593,16 @@ mod tests {
         assert_eq!(ext.get_command().as_str(), "");
         apply(&setup.app, &saved);
         assert_eq!(ext.get_command().as_str(), "ghostty -e vim %f");
+    }
+
+    /// A message open in an editor that runs until the edit is over.
+    #[cfg(all(desktop, unix))]
+    fn in_editor(app: &AppWindow, composers: &Composers) -> (Rc<ComposeSession>, PathBuf) {
+        app.invoke_open_compose("".into());
+        let session = composers.sessions.borrow()[0].clone();
+        apply(app, r#"sh -c 'while [ -e "$0" ]; do sleep 0.1; done' %f"#);
+        session.host().unwrap().ui().invoke_open_external_editor();
+        let file = file_of(&session);
+        (session, file)
     }
 }
