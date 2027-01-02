@@ -415,6 +415,10 @@ export component DatePickerPanel inherits Rectangle {
                 return reject;
             }
             root.keyboard = true;
+            // The key that chose a month chooses no day.
+            if event.repeat && (event.text == Key.Return || event.text == Key.Space) {
+                return accept;
+            }
             if root.months-view {
                 if event.text == Key.LeftArrow {
                     root.show-month(root.shown - 1);

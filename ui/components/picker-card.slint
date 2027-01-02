@@ -197,7 +197,7 @@ export component PickerCard inherits Rectangle {
                 }
                 // A button with the focus takes Return itself.
                 if event.text == Key.Return && (keys.has-focus || search-field.has-focus) {
-                    if root.highlighted >= 0 && root.highlighted < root.row-count {
+                    if !event.repeat && root.highlighted >= 0 && root.highlighted < root.row-count {
                         root.picked(root.highlighted);
                     }
                     return accept;

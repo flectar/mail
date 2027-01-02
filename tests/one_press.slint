@@ -1,0 +1,83 @@
+// The window that one_press.rs holds keys down in.
+import { Button } from "../ui/components/button.slint";
+import { CheckBox, Switch, TextLink } from "../ui/components/controls.slint";
+import { DatePickerPanel } from "../ui/components/date-field.slint";
+import { DateTimeFields } from "../ui/components/date-time-fields.slint";
+import { FocusVisibleScope } from "../ui/components/focus-visible-scope.slint";
+import { PopupMenu, PopupMenuSpace } from "../ui/components/popup-menu.slint";
+
+export { DateTimeFields }
+
+export component Keys inherits Window {
+    width: 600px;
+    height: 700px;
+    // What was pressed, one letter each.
+    in-out property <string> pressed;
+    in-out property <string> chosen;
+    out property <bool> menu-open: menu.is-open;
+    out property <bool> months: dates.months-view;
+    in-out property <string> text <=> field.text;
+
+    public function focus-on(name: string) {
+        if name == "button" { button.focus(); }
+        if name == "check" { check.focus(); }
+        if name == "link" { link.focus(); }
+        if name == "text" { reader.focus(); }
+        if name == "to-field" { to-field.focus(); }
+        if name == "to-button" { to-button.focus(); }
+        if name == "to-menu" { to-menu.focus(); }
+        if name == "list" { first-row.focus(); }
+        if name == "field" { field.focus(); }
+        if name == "dates" { dates.focus(); }
+    }
+    public function set-space() {
+        PopupMenuSpace.window-width = root.width;
+        PopupMenuSpace.window-height = root.height;
+    }
+
+    button := Button { y: 0px; height: 30px; text: "Press"; clicked => { root.pressed += "b"; } }
+    // Gets the focus with Tab from the button.
+    Switch { y: 40px; toggled => { root.pressed += "s"; } }
+    check := CheckBox { y: 80px; height: 30px; text: "Check"; toggled => { root.pressed += "c"; } }
+    link := TextLink { y: 120px; text: "Link"; clicked => { root.pressed += "l"; } }
+    reader := FocusVisibleScope {
+        y: 150px;
+        height: 20px;
+        scrolls: true;
+        key-pressed(event) => { root.pressed += "p"; accept }
+    }
+    // Opens a form with n, as a shortcut does.
+    to-field := FocusScope {
+        y: 180px;
+        height: 20px;
+        key-pressed(event) => { field.focus(); accept }
+    }
+    to-button := Button { y: 210px; height: 30px; text: "Next"; clicked => { button.focus(); } }
+    to-menu := Button { y: 250px; height: 30px; text: "Menu"; clicked => { menu.open-at(10px, 10px, true); } }
+    // Two rows whose letters go from one to the other.
+    first-row := FocusScope {
+        y: 290px;
+        height: 20px;
+        key-pressed(event) => { root.pressed += "1"; second-row.focus(); accept }
+    }
+    second-row := FocusScope {
+        y: 320px;
+        height: 20px;
+        key-pressed(event) => { root.pressed += "2"; first-row.focus(); accept }
+    }
+    field := TextInput { y: 350px; height: 20px; }
+    dates := DatePickerPanel {
+        y: 380px;
+        focused: "2027-01-05";
+        months-view: true;
+        chosen(iso) => { root.chosen = "a day"; }
+    }
+    menu := PopupMenu {
+        label: "Menu";
+        entries: [
+            { title: "Move to", submenu: "move" },
+            { id: "inbox", title: "Inbox", parent: "move" },
+        ];
+        activated(id, index) => { root.chosen = id; }
+    }
+}

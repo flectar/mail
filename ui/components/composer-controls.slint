@@ -461,7 +461,7 @@ export component RecipientRow inherits Rectangle {
                                 root.remove-chip(root.selected-chip);
                                 return accept;
                             }
-                            if (event.text == Key.Return && root.selected-chip >= 0) {
+                            if (!event.repeat && event.text == Key.Return && root.selected-chip >= 0) {
                                 root.edit-chip(root.selected-chip, root.chips[root.selected-chip].raw);
                                 return accept;
                             }
@@ -471,12 +471,15 @@ export component RecipientRow inherits Rectangle {
                             return accept;
                         }
                         // Return makes a chip of what's typed, and Tab moves on
-                        // once losing the focus has made one.
+                        // once losing the focus has made one. Holding Return does
+                        // no more than pressing it.
                         if (event.text == Key.Return) {
-                            if (root.draft == "") {
-                                root.finished();
-                            } else {
-                                root.commit-draft();
+                            if (!event.repeat) {
+                                if (root.draft == "") {
+                                    root.finished();
+                                } else {
+                                    root.commit-draft();
+                                }
                             }
                             return accept;
                         }
