@@ -6,7 +6,7 @@
 //! instead. Text that only resembles one of them is the user's own, and stays.
 
 use super::*;
-use flectar_mail_core::signatures::insertion_point;
+use flectar_mail_core::signatures::{insertion_point, managed_signature};
 
 /// What is known of the signature a message opened with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,7 +93,7 @@ impl ComposeSession {
         if !line && (wants_line || text.trim() == block.trim()) {
             return None;
         }
-        (account_mail_preferences::managed_signature(text, block) == Some(range.start))
+        (managed_signature(text, block) == Some(range.start))
             .then(|| (index, range.clone(), block.to_owned()))
     }
 

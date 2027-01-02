@@ -140,12 +140,12 @@ impl ComposeSession {
 /// know, such as an edited one, from its `-- ` line to the quotation below it. The signature in
 /// a forwarded message is part of that message.
 pub(super) fn signature_in(text: &str, managed: Option<&str>) -> Option<std::ops::Range<usize>> {
-    use flectar_mail_core::signatures::insertion_point;
+    use flectar_mail_core::signatures::{insertion_point, managed_signature};
     let original = insertion_point(text);
     let forwards = text[original..].trim_start().starts_with("---------- ");
     let own = &text[..if forwards { original } else { text.len() }];
     if let Some(block) = managed
-        && let Some(start) = account_mail_preferences::managed_signature(text, block)
+        && let Some(start) = managed_signature(text, block)
         && start < own.len()
     {
         return Some(start..start + block.len());
