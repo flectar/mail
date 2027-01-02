@@ -12,6 +12,7 @@ use jiff::tz::TimeZone;
 
 use super::{
     CalendarParts, Component, IcsEvent, iana_wall, line_tzid, property_is, resolve_dt, split_value,
+    windows_zones,
 };
 
 /// What its RECURRENCE-ID is called in the event of its own, which would
@@ -126,7 +127,7 @@ impl Kept {
             .filter(|component| component.kind == "VEVENT")
             .find_map(|event| line_of(event, KEPT))?;
         let named = named_in(line, &calendar)?;
-        let zone = line_tzid(line).and_then(|id| jiff::tz::db().get(&id).ok());
+        let zone = line_tzid(line).and_then(|id| windows_zones::clock(&id).ok());
         let start = match (named.form, zone) {
             (Form::Date, _) => Start::Midnight,
             (Form::Utc, _) => Start::Utc(named.at),
@@ -432,5 +433,13 @@ mod tests {
         ] {
             assert_eq!(kept.same(named(name)), same, "{name} and {kept:?}");
         }
+    }
+
+    #[test]
+    fn a_kept_occurrence_is_in_the_zone_windows_names() {
+        let kept = kept("20261116", ";TZID=Tokyo Standard Time:20261116T080000");
+        // Still the 15th in UTC, where another hour may be meant.
+        assert_eq!(kept.same(named(":20261115T230000Z")), Some(Same::Start));
+        assert_eq!(kept.same(named(":20261115T220000Z")), Some(Same::Day));
     }
 }

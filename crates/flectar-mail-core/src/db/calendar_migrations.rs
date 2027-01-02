@@ -186,6 +186,7 @@ CREATE INDEX idx_calendar_actions_due
     )),
     Migration::Plain(include_str!("migrations/calendar_026_jmap_gave_way_to.sql")),
     Migration::Plain(include_str!("migrations/calendar_027_kept_events.sql")),
+    Migration::Rows(super::repo::calendar::reread_windows_times),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -235,7 +236,7 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn fresh() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -1906,5 +1907,955 @@ mod tests {
                 .unwrap(),
             LATEST_VERSION + 1
         );
+    }
+
+    /// A calendar with these events `name` at `times`.
+    fn calendar_with(events: &[(&str, &str)]) -> String {
+        let events: String = events
+            .iter()
+            .map(|(name, times)| format!("BEGIN:VEVENT\r\nUID:{name}\r\n{times}\r\nEND:VEVENT\r\n"))
+            .collect();
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n")
+    }
+
+    fn starts(conn: &Connection) -> Vec<(String, i64)> {
+        conn.prepare("SELECT ical_uid, starts_at FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// The version that `reread_windows_times` makes.
+    const WINDOWS_TIMES: i64 = 32;
+
+    /// A store before that step, with a calendar of each kind.
+    fn before_windows_times() -> Connection {
+        let conn = staged(WINDOWS_TIMES - 1);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url, remote_account_id)
+             VALUES (1, 1, 'generic', 'https://dav.test/', NULL),
+                    (2, 1, 'microsoft', 'https://graph.test/', NULL),
+                    (3, 1, 'google', 'https://google.test/', NULL),
+                    (4, 1, 'jmap', 'https://jmap.test/', 'mine'),
+                    (5, 1, 'exchange', 'https://ews.test/', NULL);
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             SELECT id, 1, id, 'calendar-' || id FROM calendar_connections;",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn at(value: &str) -> i64 {
+        crate::calendar::parse_dt(value).unwrap().0
+    }
+
+    /// Stores the event `uid` with the copy `raw` and these columns, those of
+    /// one on the server of the first calendar unless they say otherwise.
+    fn store(conn: &Connection, uid: &str, raw: &str, columns: &str) {
+        conn.execute(
+            "INSERT INTO calendar_events (account_id, calendar_id, caldav_href, ical_uid,
+                starts_at, ical_raw)
+             VALUES (1, 1, ?1, ?1, 0, ?2)",
+            [uid, raw],
+        )
+        .unwrap();
+        let sql = format!("UPDATE calendar_events SET {columns} WHERE ical_uid = ?1");
+        assert_eq!(conn.execute(&sql, [uid]).unwrap(), 1);
+    }
+
+    /// The rows of `table`, each with its columns by name.
+    fn rows(conn: &Connection, table: &str) -> Vec<BTreeMap<String, rusqlite::types::Value>> {
+        let mut all = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY id"))
+            .unwrap();
+        let names: Vec<String> = all.column_names().map(str::to_owned).collect();
+        all.query_map([], |row| {
+            names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| Ok((name.clone(), row.get(index)?)))
+                .collect()
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    fn times(conn: &Connection) -> Vec<(String, i64, Option<i64>)> {
+        conn.prepare("SELECT ical_uid, starts_at, ends_at FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn stored_events_take_the_time_of_the_windows_zone_they_name() {
+        let mut conn = before_windows_times();
+        let pacific = "DTSTART;TZID=Pacific Standard Time:20270105T100000";
+        let right = at("20270105T180000Z");
+        // As a clock an hour ahead of UTC and this device's read it.
+        let (elsewhere, here) = (at("20270105T090000Z"), at("20270105T100000"));
+        let edited = at("20270107T123000Z");
+        let dates = [
+            "RECURRENCE-ID;TZID=Pacific Standard Time:20270104T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270105T100000",
+            "RECURRENCE-ID;TZID=Pacific Standard Time:20270111T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270112T100000",
+        ];
+        let defined = format!(
+            "{pacific}\r\nEND:VEVENT\r\nBEGIN:VTIMEZONE\r\nTZID:Pacific Standard Time\r\n\
+             BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0100\r\n\
+             TZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:other"
+        );
+        // (name, its copy's events, calendar, on its server, made here,
+        // fields changed, stored, then)
+        let rows = [
+            (
+                "dav",
+                vec![pacific],
+                Some(1),
+                true,
+                false,
+                0,
+                elsewhere,
+                right,
+            ),
+            (
+                "title",
+                vec![pacific],
+                Some(1),
+                true,
+                false,
+                1,
+                elsewhere,
+                right,
+            ),
+            (
+                "moved",
+                vec![pacific],
+                Some(1),
+                true,
+                false,
+                9,
+                edited,
+                edited,
+            ),
+            (
+                "mail",
+                vec![pacific],
+                None,
+                false,
+                false,
+                0,
+                elsewhere,
+                right,
+            ),
+            (
+                "date",
+                vec![dates[0]],
+                None,
+                false,
+                false,
+                0,
+                elsewhere,
+                right,
+            ),
+            ("dates", dates.to_vec(), None, false, false, 0, here, right),
+            (
+                "unsure",
+                dates.to_vec(),
+                None,
+                false,
+                false,
+                0,
+                edited,
+                edited,
+            ),
+            ("device", vec![pacific], None, false, true, 0, here, right),
+            (
+                "device moved",
+                vec![pacific],
+                None,
+                false,
+                true,
+                0,
+                edited,
+                edited,
+            ),
+            (
+                "file",
+                vec![pacific],
+                Some(2),
+                false,
+                true,
+                0,
+                elsewhere,
+                right,
+            ),
+            (
+                "outlook",
+                vec![pacific],
+                Some(2),
+                true,
+                true,
+                0,
+                elsewhere,
+                elsewhere,
+            ),
+            (
+                "defined",
+                vec![defined.as_str()],
+                Some(1),
+                true,
+                false,
+                0,
+                elsewhere,
+                elsewhere,
+            ),
+            (
+                "unknown",
+                vec!["DTSTART;TZID=My own time:20270105T100000"],
+                Some(1),
+                true,
+                false,
+                0,
+                elsewhere,
+                elsewhere,
+            ),
+        ];
+        for (name, times, calendar, on_server, local, fields, stored, _) in &rows {
+            let events: Vec<_> = times.iter().map(|times| (*name, *times)).collect();
+            conn.execute(
+                "INSERT INTO calendar_events (account_id, calendar_id, caldav_href, ical_uid,
+                    is_local, dirty, edited_fields, starts_at, ical_raw, organizer)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5 <> 0, ?5, ?6, ?7, 'host@example.com')",
+                rusqlite::params![
+                    calendar,
+                    on_server.then_some(name),
+                    name,
+                    local,
+                    fields,
+                    stored,
+                    calendar_with(&events)
+                ],
+            )
+            .unwrap();
+        }
+        let copies = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT ical_raw FROM calendar_events ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let own = copies(&conn);
+
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let now: Vec<_> = rows.iter().map(|row| (row.0.to_owned(), row.7)).collect();
+        assert_eq!(starts(&conn), now);
+        assert_eq!(copies(&conn), own);
+        crate::db::repo::calendar::reread_windows_times(&conn).unwrap();
+        assert_eq!(starts(&conn), now);
+    }
+
+    #[test]
+    fn stored_times_stay_as_they_were_when_the_step_stops_halfway() {
+        let mut conn = before_windows_times();
+        let raw = calendar_with(&[("a", "DTSTART;TZID=Pacific Standard Time:20270105T100000")]);
+        let here = at("20270105T100000") + 60_000;
+        for uid in ["first", "second"] {
+            let raw = raw.replace("UID:a", &format!("UID:{uid}"));
+            store(&conn, uid, &raw, &format!("starts_at = {here}"));
+        }
+        let stored = starts(&conn);
+        conn.execute_batch(
+            "CREATE TRIGGER stops BEFORE UPDATE ON calendar_events WHEN NEW.ical_uid = 'second'
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+        )
+        .unwrap();
+        assert!(upgrade_to(&mut conn, WINDOWS_TIMES).is_err());
+        assert_eq!(starts(&conn), stored);
+        conn.execute_batch("DROP TRIGGER stops").unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let right = at("20270105T180000Z");
+        assert_eq!(
+            starts(&conn),
+            [("first".to_owned(), right), ("second".to_owned(), right)]
+        );
+    }
+
+    #[test]
+    fn a_stored_meeting_keeps_the_time_a_newer_message_gave_it() {
+        const HOUR: i64 = 3_600_000;
+        let mut conn = before_windows_times();
+        let stamp = "DTSTAMP:20270101T080000Z\r\n";
+        let (stamped, later) = (at("20270101T080000Z"), at("20270102T080000Z"));
+        let here = at("20270105T100000");
+        let moved = at("20270107T123000Z");
+        let elsewhere = at("20270105T093000Z");
+        let right = at("20270105T180000Z");
+        // (name, whether its copy says when it was written, columns)
+        for (name, has_stamp, columns) in [
+            (
+                "sequence",
+                true,
+                format!("sequence = 2, starts_at = {moved}"),
+            ),
+            (
+                "stamp",
+                true,
+                format!("sequence = 1, dtstamp = {later}, starts_at = {moved}"),
+            ),
+            (
+                "no stamp",
+                false,
+                format!("sequence = 1, dtstamp = {later}, starts_at = {moved}"),
+            ),
+            // Its calendar isn't kept here any more.
+            (
+                "message",
+                true,
+                format!(
+                    "sequence = 2, starts_at = {moved}, calendar_id = NULL, caldav_href = NULL,
+                     message_id = 5, organizer = 'host@example.com'"
+                ),
+            ),
+            // Nor is that of one without an organizer, which the user moved.
+            (
+                "own",
+                true,
+                format!(
+                    "sequence = 1, starts_at = {moved}, calendar_id = NULL, caldav_href = NULL,
+                     message_id = 6"
+                ),
+            ),
+            // A newer version that moved its end alone.
+            ("longer", true, format!("sequence = 2, starts_at = {here}")),
+            // No newer than its copy.
+            (
+                "same",
+                true,
+                format!("sequence = 1, dtstamp = {stamped}, starts_at = {elsewhere}"),
+            ),
+        ] {
+            let raw = calendar_with(&[(
+                name,
+                &format!(
+                    "SEQUENCE:1\r\n{}DTSTART;TZID=Pacific Standard Time:20270105T100000\r\n\
+                     DTEND;TZID=Pacific Standard Time:20270105T110000",
+                    if has_stamp { stamp } else { "" }
+                ),
+            )]);
+            store(&conn, name, &raw, &columns);
+        }
+        conn.execute_batch(
+            "UPDATE calendar_events SET ends_at = starts_at + 5400000;
+             UPDATE calendar_events SET ends_at = starts_at + 3600000 WHERE ical_uid = 'same';",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let long = HOUR + HOUR / 2;
+        assert_eq!(
+            times(&conn),
+            [
+                ("sequence", moved, long),
+                ("stamp", moved, long),
+                ("no stamp", moved, long),
+                ("message", moved, long),
+                ("own", moved, long),
+                ("longer", right, long),
+                ("same", right, HOUR),
+            ]
+            .map(|(name, start, length)| (
+                name.to_owned(),
+                start,
+                Some(start + length)
+            ))
+        );
+    }
+
+    #[test]
+    fn a_moved_meeting_takes_the_windows_zone_its_newer_message_names() {
+        const MINUTE: i64 = 60_000;
+        let mut conn = before_windows_times();
+        let pacific = |day: &str, hour: u32| {
+            format!(
+                "DTSTART;TZID=Pacific Standard Time:{day}T{hour}0000\r\n\
+                 DTEND;TZID=Pacific Standard Time:{day}T{hour}3000"
+            )
+        };
+        let defined = format!(
+            "{}\r\nEND:VEVENT\r\nBEGIN:VTIMEZONE\r\nTZID:Pacific Standard Time\r\n\
+             BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:-0800\r\n\
+             TZOFFSETTO:-0800\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:other",
+            pacific("20270105", 14)
+        );
+        let moved = Some(pacific("20270105", 14));
+        // The first message had it at ten, and the next one at two.
+        let here = at("20270105T140000");
+        let right = at("20270105T220000Z");
+        let elsewhere = at("20270107T123000Z");
+        let rule = "\r\nRRULE:FREQ=WEEKLY\r\nEXDATE:20270119T100000Z";
+        // (name, its message's event, more columns, stored, then)
+        let rows = [
+            ("moved", moved.clone(), "", here, right),
+            (
+                "series",
+                Some(pacific("20270105", 14) + rule),
+                "",
+                here,
+                right,
+            ),
+            ("defined", Some(defined), "", here, here),
+            ("message gone", None, "", here, here),
+            ("moved again", moved.clone(), "", elsewhere, elsewhere),
+            (
+                "by hand",
+                moved,
+                ", dirty = 1, edited_fields = 8",
+                here,
+                here,
+            ),
+        ];
+        let copy = |name: &str| {
+            let more = if name == "series" { rule } else { "" };
+            let times = format!("SEQUENCE:1\r\n{}{more}", pacific("20270105", 10));
+            calendar_with(&[(name, &times)])
+        };
+        for (message, (name, event, more, stored, _)) in rows.iter().enumerate() {
+            store(
+                &conn,
+                name,
+                &copy(name),
+                &format!(
+                    "sequence = 2, message_id = {message}, organizer = 'host@example.com',
+                     starts_at = {stored}, ends_at = {stored} + {}{more}",
+                    30 * MINUTE
+                ),
+            );
+            if let Some(event) = event {
+                conn.execute(
+                    "INSERT INTO message_calendars (message_id, account_id, calendar)
+                     VALUES (?1, 1, ?2)",
+                    rusqlite::params![
+                        message as i64,
+                        calendar_with(&[(*name, &format!("SEQUENCE:2\r\n{event}"))])
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        conn.execute(
+            "INSERT INTO pending_actions (account_id, kind, payload, created_at)
+             SELECT 1, 'cal_answer', json_object('eventId', id, 'occurrence', ?1), 1
+             FROM calendar_events WHERE ical_uid = 'series'",
+            [at("20270112T140000")],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let now: Vec<_> = rows
+            .iter()
+            .map(|(name, _, _, _, start)| ((*name).to_owned(), *start, Some(start + 30 * MINUTE)))
+            .collect();
+        assert_eq!(times(&conn), now);
+        // The date still to be answered follows the message. Those left out of
+        // the older copy stay.
+        let occurrence: i64 = conn
+            .query_row(
+                "SELECT json_extract(payload, '$.occurrence') FROM pending_actions",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(occurrence, at("20270112T220000Z"));
+        let kept: String = conn
+            .query_row(
+                "SELECT ical_raw FROM calendar_events WHERE ical_uid = 'series'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, copy("series"));
+    }
+
+    #[test]
+    fn a_date_left_out_never_changes_places_with_its_neighbour() {
+        let mut conn = before_windows_times();
+        // Twice or three times a day, an hour apart, or once.
+        let rule = |name: &str| match name {
+            "once in summer" | "once between" => "FREQ=DAILY;COUNT=400",
+            "between two" => "FREQ=DAILY;BYHOUR=9,10,11;COUNT=400",
+            _ => "FREQ=DAILY;BYHOUR=9,10;COUNT=400",
+        };
+        let series = |name: &str, more: &str| {
+            calendar_with(&[(
+                name,
+                &format!(
+                    "DTSTART;TZID=Pacific Standard Time:20270105T090000\r\n\
+                     DTEND;TZID=Pacific Standard Time:20270105T093000\r\n\
+                     RRULE:{}{more}",
+                    rule(name)
+                ),
+            )])
+        };
+        let right = at("20270105T170000Z");
+        let here = at("20270105T090000");
+        let elsewhere = at("20270105T080000Z");
+        let utc = |ms: i64| {
+            chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .format("%Y%m%dT%H%M%SZ")
+                .to_string()
+        };
+        let left_out = "\r\nEXDATE;TZID=Pacific Standard Time:20270105T100000";
+        let cancelled = "\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:cancelled\r\nSTATUS:CANCELLED\r\n\
+             RECURRENCE-ID;TZID=Pacific Standard Time:20270105T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270105T100000";
+        // As the version before wrote it, and one between the two.
+        let by_this_clock = format!("\r\nEXDATE:{}", utc(at("20270105T100000")));
+        let between = format!("\r\nEXDATE:{}", utc(at("20270105T093000")));
+        let rows = [
+            // Read on a clock an hour ahead of the one it names.
+            ("between two", left_out.to_owned(), at("20270105T160000Z")),
+            ("left out", left_out.to_owned(), right),
+            ("left out here", left_out.to_owned(), here),
+            ("cancelled", cancelled.to_owned(), right),
+            ("by this clock", by_this_clock.clone(), here),
+            ("between", between, here),
+            // Read on a clock an hour ahead of UTC in January, two in July.
+            (
+                "between elsewhere",
+                "\r\nEXDATE:20270105T083000Z".to_owned(),
+                elsewhere,
+            ),
+            // Half an hour from the one of its day, so it is from before the
+            // series had these times.
+            (
+                "once between",
+                "\r\nEXDATE:20270105T083000Z".to_owned(),
+                elsewhere,
+            ),
+            (
+                "summer",
+                "\r\nEXDATE:20270706T080000Z".to_owned(),
+                elsewhere,
+            ),
+            (
+                "once in summer",
+                "\r\nEXDATE:20270706T070000Z".to_owned(),
+                elsewhere,
+            ),
+        ];
+        for (name, more, stored) in &rows {
+            store(
+                &conn,
+                name,
+                &series(name, more),
+                &format!("starts_at = {stored}, rrule = '{}'", rule(name)),
+            );
+        }
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let copies: Vec<String> = conn
+            .prepare("SELECT ical_raw FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for ((name, more, _), copy) in rows.iter().zip(copies) {
+            let more = match *name {
+                "by this clock" => "\r\nEXDATE:20270105T180000Z",
+                "once in summer" => "\r\nEXDATE:20270706T160000Z",
+                _ => more,
+            };
+            assert_eq!(copy, series(name, more));
+        }
+    }
+
+    #[test]
+    fn a_waiting_change_of_the_end_alone_keeps_the_length() {
+        const MINUTE: i64 = 60_000;
+        let mut conn = before_windows_times();
+        let here = at("20270105T100000");
+        let moved = at("20270107T123000Z");
+        let right = at("20270105T180000Z");
+        // (name, its end in the copy, columns, start, minutes)
+        let rows = [
+            (
+                "longer",
+                None,
+                format!("dirty = 1, edited_fields = 8, starts_at = {here}"),
+                right,
+            ),
+            (
+                "moved",
+                None,
+                format!("dirty = 1, edited_fields = 8, starts_at = {moved}"),
+                moved,
+            ),
+            (
+                "all day",
+                None,
+                format!("dirty = 1, edited_fields = 8, all_day = 1, starts_at = {here}"),
+                here,
+            ),
+            // That change has gone up already, as the version before wrote it.
+            (
+                "sent",
+                Some("DTEND:20270105T113000Z"),
+                format!("starts_at = {here}"),
+                right,
+            ),
+        ];
+        for (name, end, columns, _) in &rows {
+            let raw = calendar_with(&[(
+                name,
+                &format!(
+                    "DTSTART;TZID=Pacific Standard Time:20270105T100000\r\n{}",
+                    end.unwrap_or("DTEND;TZID=Pacific Standard Time:20270105T110000")
+                ),
+            )]);
+            store(&conn, name, &raw, columns);
+        }
+        conn.execute(
+            "UPDATE calendar_events SET ends_at = starts_at + ?1",
+            [90 * MINUTE],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let now: Vec<_> = rows
+            .iter()
+            .map(|(name, _, _, start)| ((*name).to_owned(), *start, Some(start + 90 * MINUTE)))
+            .collect();
+        assert_eq!(times(&conn), now);
+    }
+
+    #[test]
+    fn a_waiting_answer_to_a_lone_date_names_it_as_its_copy_does() {
+        let mut conn = before_windows_times();
+        let dates = [
+            "RECURRENCE-ID;TZID=Pacific Standard Time:20270104T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270105T100000",
+            "RECURRENCE-ID;TZID=Pacific Standard Time:20270111T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270112T100000",
+        ];
+        let raw = calendar_with(&dates.map(|times| ("date", times)));
+        let here = at("20270105T100000");
+        store(&conn, "date", &raw, &format!("starts_at = {here}"));
+        conn.execute(
+            "INSERT INTO pending_actions (account_id, kind, payload, created_at)
+             SELECT 1, 'cal_answer', json_object('eventId', id, 'occurrence', ?1), 1
+             FROM calendar_events",
+            [at("20270104T100000")],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let named: i64 = conn
+            .query_row(
+                "SELECT json_extract(payload, '$.occurrence') FROM pending_actions",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(named, at("20270104T180000Z"));
+    }
+
+    #[test]
+    fn dates_named_anew_are_no_change_of_the_server() {
+        let mut conn = before_windows_times();
+        let here = at("20270105T100000");
+        let copy = |name: &str| {
+            calendar_with(&[(
+                name,
+                &format!(
+                    "DTSTART;TZID=Pacific Standard Time:20270105T100000\r\n\
+                     RRULE:FREQ=WEEKLY;COUNT=4\r\nEXDATE:{}",
+                    chrono::DateTime::from_timestamp_millis(at("20270112T100000"))
+                        .unwrap()
+                        .format("%Y%m%dT%H%M%SZ")
+                ),
+            )])
+        };
+        let rows = [
+            ("title", "dirty = 1, edited_fields = 1", true),
+            ("answer", "dirty = 1", false),
+            ("still", "dirty = 0", false),
+        ];
+        for (name, columns, _) in &rows {
+            let columns = format!("{columns}, starts_at = {here}, rrule = 'FREQ=WEEKLY;COUNT=4'");
+            store(&conn, name, &copy(name), &columns);
+        }
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        for (name, _, kept) in rows {
+            let (own, server): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT ical_raw, server_raw FROM calendar_events WHERE ical_uid = ?1",
+                    [name],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert!(own.contains("EXDATE:20270112T180000Z"), "{own}");
+            assert_eq!(server, kept.then(|| copy(name)), "{name}");
+        }
+    }
+
+    /// Every kind of stored event there is, in every kind of calendar and
+    /// state, before and after the step, on this device's clock. What was
+    /// right stays letter by letter, and in the zone the events name, all of
+    /// it does.
+    #[test]
+    fn the_step_for_windows_zones_leaves_every_right_event_as_it_was() {
+        use rusqlite::types::Value;
+        const CHILD: &str = "FLECTAR_TEST_WINDOWS_TIMES_ZONE";
+        const HOUR: i64 = 3_600_000;
+        if std::env::var_os(CHILD).is_none() {
+            for zone in ["UTC", "Europe/Madrid", "America/Los_Angeles"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "db::calendar_migrations::tests::the_step_for_windows_zones_leaves_every_right_event_as_it_was",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, zone)
+                    .env("TZ", zone)
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && said.contains("1 passed"),
+                    "{zone}: {said}{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        let own_zone = std::env::var(CHILD).unwrap() == "America/Los_Angeles";
+        let utc = |ms: i64| {
+            chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .format("%Y%m%dT%H%M%SZ")
+                .to_string()
+        };
+        // The start the version before stored, and the one it has now.
+        let (here, right) = (at("20270705T100000"), at("20270705T170000Z"));
+        let moved = at("20270707T123000Z");
+        let pacific = "DTSTART;TZID=Pacific Standard Time:20270705T100000\r\n\
+             DTEND;TZID=Pacific Standard Time:20270705T110000";
+        // The dates that were left out here have the time they had then.
+        let series = format!(
+            "{pacific}\r\nRRULE:FREQ=WEEKLY;COUNT=30\r\n\
+             EXDATE;TZID=Pacific Standard Time:20270712T100000\r\n\
+             EXDATE:{}\r\nEXDATE:{}\r\nEXDATE:{}",
+            utc(at("20270719T100000")),
+            utc(at("20271213T100000")),
+            // None of them, and it stays none.
+            utc(at("20270802T103000"))
+        );
+        let series_now = series
+            .replace(&utc(at("20270719T100000")), "20270719T170000Z")
+            .replace(&utc(at("20271213T100000")), "20271213T180000Z");
+        let defined = format!(
+            "{pacific}\r\nEND:VEVENT\r\nBEGIN:VTIMEZONE\r\nTZID:Pacific Standard Time\r\n\
+             BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0100\r\n\
+             TZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:other"
+        );
+        let lone = format!("RECURRENCE-ID;TZID=Pacific Standard Time:20270704T100000\r\n{pacific}");
+        let changed_date = format!(
+            "{pacific}\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:NAME\r\n\
+             RECURRENCE-ID;TZID=Pacific Standard Time:20270712T100000\r\n\
+             DTSTART;TZID=Pacific Standard Time:20270713T100000"
+        );
+        // (name, times, the start stored, whether it was read on the wrong
+        // clock, its copy then when that changes)
+        let contents = [
+            ("single", Some(pacific.to_owned()), here, true, None),
+            ("series", Some(series), here, true, Some(series_now)),
+            ("changed date", Some(changed_date), here, true, None),
+            ("lone", Some(lone), here, true, None),
+            (
+                "cancelled",
+                Some(format!("STATUS:CANCELLED\r\n{pacific}")),
+                here,
+                true,
+                None,
+            ),
+            (
+                "right already",
+                Some(pacific.to_owned()),
+                right,
+                false,
+                None,
+            ),
+            (
+                "all day",
+                Some("DTSTART;VALUE=DATE:20270705\r\nDTEND;VALUE=DATE:20270706".to_owned()),
+                at("20270705"),
+                false,
+                None,
+            ),
+            (
+                "in utc",
+                Some("DTSTART:20270705T170000Z".to_owned()),
+                right,
+                false,
+                None,
+            ),
+            (
+                "by its city",
+                Some("DTSTART;TZID=America/Los_Angeles:20270705T100000".to_owned()),
+                right,
+                false,
+                None,
+            ),
+            (
+                "floating",
+                Some("DTSTART:20270705T100000".to_owned()),
+                here,
+                false,
+                None,
+            ),
+            (
+                "defined",
+                Some(defined),
+                at("20270705T090000Z"),
+                false,
+                None,
+            ),
+            (
+                "unknown zone",
+                Some("DTSTART;TZID=My own time:20270705T100000".to_owned()),
+                here,
+                false,
+                None,
+            ),
+            ("no copy", None, here, false, None),
+            (
+                "unreadable",
+                Some("DTSTART;TZID=Pacific Standard Time:soon".to_owned()),
+                here,
+                false,
+                None,
+            ),
+        ];
+        // (name, calendar, on its server, columns)
+        let places = [
+            ("dav", "1", true, "organizer = 'host@example.com'"),
+            ("outlook", "2", true, "is_local = 0"),
+            ("to outlook", "2", false, "is_local = 1"),
+            ("google", "3", true, "is_local = 0"),
+            ("jmap", "4", true, "is_local = 0"),
+            ("exchange", "5", true, "is_local = 0"),
+            ("mail", "NULL", false, "organizer = 'host@example.com'"),
+            ("device", "NULL", false, "is_local = 1"),
+        ];
+        // (name, columns, whether its time stays)
+        let moved_to = format!("starts_at = {moved}, ends_at = {moved} + 3600000");
+        let states = [
+            ("still", "dirty = 0".to_owned(), false),
+            ("title", "dirty = 1, edited_fields = 1".into(), false),
+            (
+                "answer",
+                "dirty = 1, rsvp_status = 'ACCEPTED'".into(),
+                false,
+            ),
+            ("deleted", "deleted = 1".into(), false),
+            (
+                "moved",
+                format!("dirty = 1, edited_fields = 8, sequence = 1, {moved_to}"),
+                true,
+            ),
+            ("newer", format!("sequence = 3, {moved_to}"), true),
+        ];
+        let mut conn = before_windows_times();
+        let mut changed = Vec::new();
+        for (content, times, start, wrong, now) in &contents {
+            for (place, calendar, on_server, more) in places {
+                for (state, columns, stays) in &states {
+                    let name = format!("{content}, {place}, {state}");
+                    let copy = |times: &str| {
+                        let times = times.replace("UID:NAME", &format!("UID:{name}"));
+                        calendar_with(&[(&name, &times)])
+                    };
+                    let raw = times.as_deref().map(copy);
+                    let columns = format!(
+                        "starts_at = {start}, ends_at = {start} + {HOUR}, all_day = {},
+                         calendar_id = {calendar}, {more}, {columns}",
+                        *content == "all day",
+                    );
+                    store(&conn, &name, raw.as_deref().unwrap_or_default(), &columns);
+                    conn.execute(
+                        "UPDATE calendar_events SET ical_raw = ?2,
+                            caldav_href = CASE WHEN ?3 THEN caldav_href END
+                         WHERE ical_uid = ?1",
+                        rusqlite::params![name, raw, on_server],
+                    )
+                    .unwrap();
+                    let changes = *wrong && !stays && place != "outlook" && !own_zone;
+                    changed.push(changes.then(|| {
+                        let now = now.as_deref().map(copy);
+                        // An edit goes up over what the server has.
+                        let server =
+                            raw.filter(|_| now.is_some() && on_server && *state == "title");
+                        (now, server)
+                    }));
+                }
+            }
+        }
+        for (kind, state) in [
+            ("cal_occurrence", "pending"),
+            ("cal_occurrence", "failed"),
+            ("cal_answer", "pending"),
+            ("cal_acknowledge", "pending"),
+        ] {
+            conn.execute(
+                "INSERT INTO pending_actions (account_id, kind, state, payload, created_at)
+                 SELECT 1, ?1, ?2, json_object('eventId', id, 'occurrence', ?3), 1
+                 FROM calendar_events WHERE ical_uid LIKE 'series, %'",
+                rusqlite::params![kind, state, at("20270726T100000")],
+            )
+            .unwrap();
+        }
+        let mut events = rows(&conn, "calendar_events");
+        let mut waiting = rows(&conn, "pending_actions");
+        assert_eq!(events.len(), changed.len());
+        for (event, now) in events.iter_mut().zip(changed) {
+            let Some((copy, server)) = now else {
+                continue;
+            };
+            event.insert("starts_at".into(), Value::Integer(right));
+            event.insert("ends_at".into(), Value::Integer(right + HOUR));
+            if let Some(copy) = copy {
+                event.insert("ical_raw".into(), Value::Text(copy));
+                let id = &event["id"];
+                for action in &mut waiting {
+                    let Value::Text(payload) = &action["payload"] else {
+                        unreachable!();
+                    };
+                    let mut payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+                    if Value::Integer(payload["eventId"].as_i64().unwrap()) == *id {
+                        payload["occurrence"] = at("20270726T170000Z").into();
+                        action.insert("payload".into(), Value::Text(payload.to_string()));
+                    }
+                }
+            }
+            if let Some(server) = server {
+                event.insert("server_raw".into(), Value::Text(server));
+            }
+        }
+
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        // A second time nothing is left to do.
+        for _ in 0..2 {
+            for (now, event) in rows(&conn, "calendar_events").iter().zip(&events) {
+                assert_eq!(now, event);
+            }
+            assert_eq!(rows(&conn, "pending_actions"), waiting);
+            crate::db::repo::calendar::reread_windows_times(&conn).unwrap();
+        }
     }
 }
