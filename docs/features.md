@@ -2034,7 +2034,8 @@ is free again once the editor closes after a save, or when you click **Done**.
 With `--wait`, as some editors call it, the command lasts as long as the file is
 open there, so Flectar Mail sees it close. Save the file as UTF-8. A Mac may need
 the editor's full path, such as `/opt/homebrew/bin/code`. Each device keeps its
-own command. The Flatpak can't start other programs, so the setting isn't there.
+own command. The Flatpak and the snap can't start other programs, so the setting
+isn't there.
 
 If a message can't be sent, the notice says why, the message stays in Drafts,
 and **Open draft** brings it back to fix and send again. A server can also take

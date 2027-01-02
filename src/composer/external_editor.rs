@@ -160,13 +160,21 @@ pub(super) fn install(
 }
 
 fn is_available() -> bool {
-    can_start_programs(crate::exchange_setup::in_flatpak())
+    can_start_programs(
+        crate::exchange_setup::in_flatpak() || in_snap(std::env::var_os("SNAP_NAME")),
+    )
 }
 
-/// Whether the app can start the person's own programs, which the Flatpak's
-/// sandbox has none of.
-fn can_start_programs(in_flatpak: bool) -> bool {
-    cfg!(desktop) && !in_flatpak
+/// Whether the app runs as our snap. Programs that another snap starts get
+/// that one's name.
+fn in_snap(name: Option<std::ffi::OsString>) -> bool {
+    cfg!(linux_desktop) && name.is_some_and(|name| name == "flectar-mail")
+}
+
+/// Whether the app can start the person's own programs, which the sandboxes of
+/// the Flatpak and the snap keep away.
+fn can_start_programs(in_sandbox: bool) -> bool {
+    cfg!(desktop) && !in_sandbox
 }
 
 fn is_ready(app: &AppWindow) -> bool {
@@ -886,9 +894,13 @@ mod tests {
     }
 
     #[test]
-    fn the_flatpak_and_phones_have_no_external_editor() {
+    fn sandboxes_and_phones_have_no_external_editor() {
         assert!(!can_start_programs(true));
         assert_eq!(can_start_programs(false), cfg!(desktop));
+        assert_eq!(in_snap(Some("flectar-mail".into())), cfg!(linux_desktop));
+        // The app itself, started by a program from a snap.
+        assert!(!in_snap(Some("other".into())));
+        assert!(!in_snap(None));
     }
 
     #[test]

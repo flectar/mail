@@ -1,8 +1,8 @@
 // External editor (src/composer/external_editor.rs): edit a message's text
 // in an external desktop editor.
 export global ExternalEditor {
-    // Whether the app can start other programs here, as not on a phone or in
-    // the Flatpak.
+    // Whether the app can start other programs here, as not on a phone, in
+    // the Flatpak or in the snap.
     in property <bool> available: false;
     // A command is set, which the menu item and the key wait for.
     in property <bool> ready: false;
