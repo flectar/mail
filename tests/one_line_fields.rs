@@ -467,7 +467,11 @@ fn undo(ui: &FieldsHarness) {
 }
 
 fn redo(ui: &FieldsHarness) {
-    press_with(ui, &[Key::Control, Key::Shift], "z");
+    if cfg!(windows) {
+        press_with(ui, &[Key::Control], "y");
+    } else {
+        press_with(ui, &[Key::Control, Key::Shift], "z");
+    }
 }
 
 /// Selects the letters from `start` to `end`, with the cursor at `end`.
@@ -612,5 +616,166 @@ fn a_new_edit_ends_what_can_be_redone() {
         type_keys(&ui, "c");
         redo(&ui);
         assert_eq!(text(&ui), "c");
+    }
+}
+
+/// The app empties a field and takes the keyboard out of it in one go, which
+/// puts the unfinished word into the empty text.
+#[test]
+fn undo_forgets_a_text_the_app_replaced_as_the_field_was_left() {
+    let (ui, _) = shown_harness();
+    focused(&ui, "Name");
+    type_keys(&ui, "ab");
+    press(&ui, Key::LeftArrow);
+    type_keys(&ui, "X");
+    compose(&ui, "ㅎ");
+    ui.set_name("".into());
+    focused(&ui, "Subject");
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_name(), "ㅎ");
+
+    focused(&ui, "Name");
+    for _ in 0..4 {
+        undo(&ui);
+        assert_eq!(ui.get_name(), "");
+    }
+    redo(&ui);
+    assert_eq!(ui.get_name(), "ㅎ");
+}
+
+slint::slint! {
+    #[edition = "1.19"]
+    export component Emptying inherits Window {
+        out property <string> content: field.text;
+        forward-focus: field;
+
+        field := TextInput {
+            key-pressed(event) => {
+                if event.text == "q" { self.text = ""; }
+                reject
+            }
+        }
+    }
+}
+
+/// A field empties itself as it is told of a key, and still takes the key.
+#[test]
+fn undo_forgets_a_text_replaced_as_a_key_comes() {
+    slint::platform::set_platform(Box::new(Headless::default())).unwrap();
+    let ui = Emptying::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(300, 200));
+    ui.show().unwrap();
+    let key = |text: SharedString| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    };
+    key("a".into());
+    key("b".into());
+    key(Key::LeftArrow.into());
+    key("X".into());
+    key("q".into());
+    assert_eq!(ui.get_content(), "q");
+    for _ in 0..3 {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        key("z".into());
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+        assert_eq!(ui.get_content(), "");
+    }
+}
+
+/// The mouse button is held in front of "abcd" as a letter is composed there,
+/// and the mouse goes on to behind the b.
+#[track_caller]
+fn drag_past_a_composed_letter(label: &str) {
+    let (ui, _) = shown_harness();
+    let field = focused(&ui, label);
+    type_keys(&ui, "abcd");
+    let place = |letters: &str| {
+        let input = field.downcast::<TextInput>().unwrap();
+        let adapter = WindowInner::from_pub(ui.window()).window_adapter();
+        let rect = adapter.renderer().text_input_cursor_rect_for_byte_offset(
+            input.as_pin_ref(),
+            &field,
+            letters.len(),
+            TextCursorAffinity::NextCharacter,
+        );
+        let origin = field.map_to_window(field.geometry().origin);
+        LogicalPosition::new(origin.x + rect.origin.x, origin.y + rect.center().y)
+    };
+    let button = PointerEventButton::Left;
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: place(""),
+        button,
+    });
+    compose(&ui, "ㅎ");
+    let position = place("ㅎab");
+    for _ in 0..2 {
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        slint::platform::update_timers_and_animations();
+        let input = field.downcast::<TextInput>().unwrap();
+        let input = input.as_pin_ref();
+        assert_eq!(input.preedit_text(), "ㅎ");
+        assert_eq!(input.anchor_position_byte_offset(), 0);
+        // From then on the letter shows behind the cursor.
+        assert_eq!(input.cursor_position_byte_offset(), 2);
+    }
+    ui.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+#[test]
+fn a_drag_past_a_composed_letter_in_a_password() {
+    drag_past_a_composed_letter("Password");
+}
+
+#[test]
+fn a_drag_past_a_composed_letter_in_a_text_that_shows() {
+    drag_past_a_composed_letter("Name");
+}
+
+#[test]
+fn a_place_within_a_letter_of_a_password_is_behind_it() {
+    let (ui, _) = shown_harness();
+    let field = focused(&ui, "Password");
+    type_keys(&ui, "aä€");
+    let input = field.downcast::<TextInput>().unwrap();
+    let adapter = WindowInner::from_pub(ui.window()).window_adapter();
+    let at = |place| {
+        let rect = adapter.renderer().text_input_cursor_rect_for_byte_offset(
+            input.as_pin_ref(),
+            &field,
+            place,
+            TextCursorAffinity::NextCharacter,
+        );
+        rect.origin.x
+    };
+    assert!(at(1) < at(3) && at(3) < at(6));
+    assert_eq!(at(2), at(3));
+    assert_eq!((at(4), at(5)), (at(6), at(6)));
+    assert_eq!(at(20), at(6));
+
+    // Nor does a selection that an input method gives within its own word.
+    for selected in [1..2, 1..20] {
+        let event = InternalKeyEvent {
+            event_type: KeyEventType::UpdateComposition,
+            preedit_text: "ㅎ".into(),
+            preedit_selection: Some(selected),
+            ..InternalKeyEvent::default()
+        };
+        ui.window().dispatch_event(WindowEvent::internal(event));
+        slint::platform::update_timers_and_animations();
+        let shown = input.as_pin_ref().visual_representation();
+        let end = shown.text.len();
+        assert_eq!(shown.text.chars().count(), 4);
+        assert_eq!(shown.selection_range, end..end);
+        assert_eq!(shown.cursor_position, Some(end));
     }
 }
