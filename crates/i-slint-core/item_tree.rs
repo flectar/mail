@@ -594,7 +594,7 @@ impl ItemRc {
     /// The part of the window where this item can show, as far as its ancestors leave it
     /// unclipped and no virtual keyboard covers it, in the coordinates of
     /// [`Self::map_to_native_window`].
-    pub(crate) fn clip_rect_in_native_window(&self) -> LogicalRect {
+    pub fn clip_rect_in_native_window(&self) -> LogicalRect {
         let origin = LogicalPoint::default();
         let popup_location = self.map_to_native_window(origin) - self.map_to_window(origin);
         let mut clip = self.absolute_clip_rect_and_geometry().0.translate(popup_location);

@@ -680,6 +680,7 @@ export component DateField inherits Rectangle {
             width: parent.width;
             height: parent.height;
             text <=> root.text;
+            text-kind: verbatim;
             input-label: root.label;
             input-description: root.error != "" ? root.error : root.form-error;
             enabled: root.enabled;

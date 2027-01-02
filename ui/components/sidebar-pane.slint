@@ -23,6 +23,8 @@ export global SidebarPane {
         root.room - LayoutMetrics.list-pane-width - LayoutMetrics.divider-width - LayoutMetrics.detail-pane-min-width));
     out property <length> width: root.adjustable && root.chosen > 0px
         ? root.chosen.clamp(root.narrowest, root.widest) : LayoutMetrics.sidebar-width;
+    // Whether a list and a message keep the least they need beside it.
+    out property <bool> fits: root.room >= root.width + LayoutMetrics.list-pane-width + LayoutMetrics.divider-width + LayoutMetrics.detail-pane-min-width;
     // Keep the chosen width for the next start.
     callback save(length);
 

@@ -89,6 +89,7 @@ run only in such a build.
 | 0071 hidden parts of a cell | An element with `display: none` counts as nothing when a table that is too wide asks whether a cell holds only text it may break. What is below such an element has no styles, so asking it for its width stopped the layout. Drop when `hidden_parts_of_a_cell_do_not_keep_it_wide` passes without it. |
 | 0072 boxes a table is missing | A child of a table, a row group or a row that has another display gets the anonymous row or cell around it that CSS 2.2 17.2.1 and CSS Tables 3 ask for. Such rows and cells were left out before, with all their text. A part that is laid out anew lets go of the boxes it had. Drop when `table_parts_with_another_display_keep_their_place`, `missing_table_rows_and_cells_are_generated` and `table_parts_follow_a_display_that_changes` pass without it. |
 | 0074 unhinted text on Apple | Glyphs aren't hinted on Apple's systems, which draw outlines as designed. The bytecode of Arial and Comic Sans left steps in their curves, and automatic hinting stretched Helvetica. Renderers put only hinted glyphs on whole pixel rows, so the painter does it for these. |
+| 0076 the design for a text's size | On Apple's systems, ask the fonts for their design for the size of a text, unless `font-optical-sizing` is `none` or the mail sets the axis itself. [CSS Fonts 4](https://www.w3.org/TR/css-fonts-4/#font-optical-sizing-def) has browsers do so. Blitz left it at the font's default, and the tracking of the system's font only fits the design for its size. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
 
 0002–0006 are not upstream yet, except 0004's float slot clamp and shrink-to-fit
@@ -97,7 +98,7 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0060, 0070 to 0072, 0074 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668, 0051 backports #1939 and 0067 backports #1975, whose offset for text inside a pixel is left out, as beta.4 has no field for it. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0060, 0070 to 0072, 0074, 0076 and 0090 are local, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668, 0051 backports #1939 and 0067 backports #1975, whose offset for text inside a pixel is left out, as beta.4 has no field for it. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
 Copied text, find in the reader and accessible names leave out generated
@@ -121,8 +122,8 @@ reader supplies `img { max-width: 100% }` in its user-agent stylesheet to
 preserve fitted images. Sender CSS can override that default.
 
 Parley 0.12's published `parley_engine` includes the emoji-presentation state
-machine previously backported locally. Slint 1.19 uses Parley 0.12 too, so no
-Parley backport remains.
+machine previously backported locally. Slint 1.19 uses Parley 0.12 too. The only
+Parley backport is the one in `patches/parley/README.md`.
 
 ## Beta.4 rebase
 

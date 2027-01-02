@@ -1,7 +1,7 @@
 # Fontique patches
 
 `crates/fontique` is the published 0.12.0 archive, revision
-`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus four patches. Slint 1.19,
+`6e1143dda817360dd3a2a64f9133c6e5dfabd881`, plus five patches. Slint 1.19,
 Parley 0.12 and Flectar Mail share this crate. We keep `Cargo.toml.orig`
 for provenance and use the application lockfiles in place of the standalone
 lockfile.
@@ -77,6 +77,14 @@ laid out is caught, so the shared fonts stay usable after one.
 Fontique 0.14 has nothing like it. Keep the
 `message_text_shares_only_the_system_fonts_of_the_ui` test.
 
+## A variation of the caller's own
+
+A run of text tells the renderer which variations its font needs for the weight,
+the width and the slant that were asked for. Slint's patch 0046 also asks a
+system's interface font for its design for the text's size, and Skia has to draw
+with that. `0006-a-variation-of-ones-own.patch` leaves room for one more and
+adds `Synthesis::with_variation`.
+
 ## Verification and removal
 
 ```sh
@@ -89,8 +97,9 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally.
 
-When the upstream version we use has all three fixes and lets collections share
-the system fonts, remove the vendored crate, this directory, the three manifest
+When the upstream version we use has all three fixes, lets collections share
+the system fonts and takes another variation, or Slint asks for the design for a
+text's size itself, remove the vendored crate, this directory, the four manifest
 patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
 entries, the verifier, its CI step, and the fontique section of
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and

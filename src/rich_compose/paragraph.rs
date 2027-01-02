@@ -159,7 +159,7 @@ impl HtmlAlignment {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HtmlParagraph {
-    direction: ParagraphDirection,
+    pub(crate) direction: ParagraphDirection,
     alignment: Option<HtmlAlignment>,
 }
 
@@ -274,6 +274,31 @@ impl HtmlParagraph {
             self.apply_css(parent, css, false);
         }
         self
+    }
+
+    /// These settings in a table's cell. Its sides aren't those of the message,
+    /// other than the right one of a table that reads `from_right`. `columns`
+    /// only line up from the side where a line starts.
+    pub(crate) fn in_cell(mut self, columns: bool, from_right: bool) -> Self {
+        self.alignment = self.alignment.filter(|align| match align {
+            HtmlAlignment::Physical(Alignment::Center) => !columns,
+            HtmlAlignment::Physical(Alignment::Right) => !columns && from_right,
+            _ => false,
+        });
+        self
+    }
+
+    /// The direction `text` has with these settings, if it has letters.
+    pub(crate) fn direction_of(self, text: &str) -> Option<ParagraphDirection> {
+        let letters = match unicode_bidi::get_base_direction(text) {
+            unicode_bidi::Direction::Ltr => ParagraphDirection::Ltr,
+            unicode_bidi::Direction::Rtl => ParagraphDirection::Rtl,
+            unicode_bidi::Direction::Mixed => return None,
+        };
+        Some(match self.direction {
+            ParagraphDirection::Auto => letters,
+            given => given,
+        })
     }
 
     /// Reopening a draft is stricter than pasting. Reject unsupported CSS

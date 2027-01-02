@@ -123,7 +123,12 @@ Slint and Blitz use Parley 0.12.0 under the Apache-2.0 option. Its
 [Christian Hansen's c-emoji](https://github.com/chansen/c-emoji) and licensed
 under MIT. Its copyright and license are included in
 [`LICENSES/Parley-Emoji-MIT.txt`](LICENSES/Parley-Emoji-MIT.txt).
-Published packages and checksums are pinned in `Cargo.lock`.
+Published packages and checksums are pinned in `Cargo.lock`. The locally patched
+`parley` and `parley_engine` crates retain the Apache-2.0 text in
+[`crates/parley/LICENSE-APACHE`](crates/parley/LICENSE-APACHE) and
+[`crates/parley_engine/LICENSE-APACHE`](crates/parley_engine/LICENSE-APACHE). The
+source checksums, the patch and its removal conditions are documented in
+[`patches/parley/README.md`](patches/parley/README.md).
 
 ## Google Calendar's colors
 

@@ -25,6 +25,10 @@ vtable = { path = "../../crates/vtable" }
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
 fontique = { path = "../../crates/fontique" }
+# Parley 0.12 looks up the tracking of Apple's system font by the size in
+# physical pixels; see patches/parley/README.md.
+parley = { path = "../../crates/parley" }
+parley_engine = { path = "../../crates/parley_engine" }
 # Slint finishes the activity on a Back that no element takes, while the app
 # steps back through its screens; see patches/slint-android-activity/README.md.
 i-slint-backend-android-activity = { path = "../../crates/i-slint-backend-android-activity" }
