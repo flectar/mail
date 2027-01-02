@@ -1,0 +1,308 @@
+diff --git a/crates/cosmic-text/src/font/fallback/mod.rs b/crates/cosmic-text/src/font/fallback/mod.rs
+index 7ee9a6f124..2e4dfa8d0e 100644
+--- a/crates/cosmic-text/src/font/fallback/mod.rs
++++ b/crates/cosmic-text/src/font/fallback/mod.rs
+@@ -284,6 +284,36 @@ impl<'a> FontFallbackIter<'a> {
+             .iter()
+             .filter(|m_key| m_key.font_weight_diff == 0 || m_key.variable_weight_match)
+             .find(|m_key| self.face_contains_family(m_key.id, default_family_name))
++            .or_else(|| {
++                // The closest face of the family the text asks for comes first.
++                self.font_match_keys
++                    .first()
++                    .filter(|m_key| self.face_contains_family(m_key.id, default_family_name))
++            })
++    }
++
++    /// The font of a family in the fallback lists, one with the weight of the text if the
++    /// family has it. Otherwise its closest one, as bold text stays in the font of the text
++    /// beside it.
++    fn font_in_family(&mut self, family_name: &str) -> Option<Arc<Font>> {
++        let keys = self.font_match_keys;
++        let mut closest = None;
++        for m_key in keys {
++            let has_weight = m_key.font_weight_diff == 0 || m_key.variable_weight_match;
++            if (!has_weight && closest.is_some())
++                || !self.face_contains_family(m_key.id, family_name)
++            {
++                continue;
++            }
++            if has_weight {
++                if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
++                    return Some(font);
++                }
++            } else {
++                closest = self.font_system.get_font(m_key.id, self.ideal_weight);
++            }
++        }
++        closest
+     }
+ 
+     fn next_item(&mut self, fallbacks: &Fallbacks) -> Option<<Self as Iterator>::Item> {
+@@ -431,12 +461,8 @@ impl<'a> FontFallbackIter<'a> {
+             while self.script_i.1 < script_families.len() {
+                 let script_family = script_families[self.script_i.1];
+                 self.script_i.1 += 1;
+-                for m_key in font_match_keys_iter(false) {
+-                    if self.face_contains_family(m_key.id, script_family) {
+-                        if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
+-                            return Some(font);
+-                        }
+-                    }
++                if let Some(font) = self.font_in_family(script_family) {
++                    return Some(font);
+                 }
+                 log::debug!(
+                     "failed to find family '{}' for script {:?} and locale '{}'",
+@@ -454,12 +480,8 @@ impl<'a> FontFallbackIter<'a> {
+         while self.common_i < common_families.len() {
+             let common_family = common_families[self.common_i];
+             self.common_i += 1;
+-            for m_key in font_match_keys_iter(false) {
+-                if self.face_contains_family(m_key.id, common_family) {
+-                    if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
+-                        return Some(font);
+-                    }
+-                }
++            if let Some(font) = self.font_in_family(common_family) {
++                return Some(font);
+             }
+             log::debug!("failed to find family '{common_family}'");
+         }
+@@ -494,3 +516,138 @@ impl Iterator for FontFallbackIter<'_> {
+         item
+     }
+ }
++
++#[cfg(all(test, feature = "std", feature = "swash"))]
++mod tests {
++    use super::*;
++    use crate::{Attrs, Buffer, Metrics, Shaping};
++    use fontdb::{Database, FaceInfo, Style, Weight};
++
++    struct TestFallback;
++
++    impl Fallback for TestFallback {
++        fn common_fallback(&self) -> &[&'static str] {
++            &["FallbackBold"]
++        }
++
++        fn forbidden_fallback(&self) -> &[&'static str] {
++            &[]
++        }
++
++        fn script_fallback(&self, _script: Script, _locale: &str) -> &[&'static str] {
++            &[]
++        }
++    }
++
++    fn build_test_font_system() -> FontSystem {
++        let mut source_db = Database::new();
++        source_db
++            .load_font_file(concat!(
++                env!("CARGO_MANIFEST_DIR"),
++                "/../../resources/test-fonts/ComposerFallback.ttc"
++            ))
++            .expect("load ComposerFallback.ttc");
++        let template = source_db
++            .faces()
++            .find(|face| face.families[0].0 == "Flectar Outline Test")
++            .expect("find Flectar Outline Test face")
++            .clone();
++
++        let mut db = Database::new();
++        db.push_face_info(FaceInfo {
++            families: alloc::vec![("RegularOnly".to_owned(), template.families[0].1)],
++            weight: Weight::NORMAL,
++            style: Style::Normal,
++            ..template.clone()
++        });
++        for weight in [Weight::NORMAL, Weight::BOLD] {
++            db.push_face_info(FaceInfo {
++                families: alloc::vec![("FallbackBold".to_owned(), template.families[0].1)],
++                weight,
++                style: Style::Normal,
++                ..template.clone()
++            });
++        }
++        for style in [Style::Normal, Style::Italic] {
++            db.push_face_info(FaceInfo {
++                families: alloc::vec![("RegularAndItalic".to_owned(), template.families[0].1)],
++                weight: Weight::NORMAL,
++                style,
++                ..template.clone()
++            });
++        }
++
++        FontSystem::new_with_locale_and_db_and_fallback("en-US".to_owned(), db, TestFallback)
++    }
++
++    fn shape_single_glyph(
++        fonts: &mut FontSystem,
++        text: &str,
++        attrs: &Attrs<'_>,
++    ) -> (String, Weight, Style, crate::CacheKey) {
++        let mut buffer = Buffer::new(fonts, Metrics::new(24.0, 30.0));
++        buffer.set_text(text, attrs, Shaping::Advanced, None);
++        buffer.shape_until_scroll(fonts, false);
++        let run = buffer.layout_runs().next().expect("layout run");
++        assert_eq!(run.glyphs.len(), 1);
++        let glyph = &run.glyphs[0];
++        let face = fonts.db().face(glyph.font_id).expect("face");
++        let family = face.families[0].0.clone();
++        let weight = face.weight;
++        let style = face.style;
++        let cache_key = glyph.physical((0.0, 0.0), 1.0).cache_key;
++        (family, weight, style, cache_key)
++    }
++
++    #[test]
++    fn bold_keeps_chosen_regular_only_family_and_marks_glyph() {
++        let mut fonts = build_test_font_system();
++        let regular_attrs = Attrs::new()
++            .family(Family::Name("RegularOnly"))
++            .weight(Weight::NORMAL);
++        let bold_attrs = Attrs::new()
++            .family(Family::Name("RegularOnly"))
++            .weight(Weight::BOLD);
++
++        let (reg_family, reg_weight, _, reg_key) =
++            shape_single_glyph(&mut fonts, "漢", &regular_attrs);
++        let (bold_family, bold_weight, _, bold_key) =
++            shape_single_glyph(&mut fonts, "漢", &bold_attrs);
++
++        assert_eq!(reg_family, "RegularOnly");
++        assert_eq!(reg_weight, Weight::NORMAL);
++        assert_eq!(bold_family, "RegularOnly");
++        assert_eq!(bold_weight, Weight::NORMAL);
++        assert!(!reg_key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
++        assert!(bold_key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
++    }
++
++    #[test]
++    fn bold_still_prefers_real_bold_face_when_available() {
++        let mut fonts = build_test_font_system();
++        let attrs = Attrs::new()
++            .family(Family::Name("FallbackBold"))
++            .weight(Weight::BOLD);
++
++        let (family, weight, _, key) = shape_single_glyph(&mut fonts, "漢", &attrs);
++        assert_eq!(family, "FallbackBold");
++        assert_eq!(weight, Weight::BOLD);
++        assert!(!key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
++    }
++
++    #[test]
++    fn bold_italic_keeps_italic_face_and_synthesizes_only_bold() {
++        let mut fonts = build_test_font_system();
++        let attrs = Attrs::new()
++            .family(Family::Name("RegularAndItalic"))
++            .weight(Weight::BOLD)
++            .style(Style::Italic);
++
++        let (family, weight, style, key) = shape_single_glyph(&mut fonts, "漢", &attrs);
++        assert_eq!(family, "RegularAndItalic");
++        assert_eq!(weight, Weight::NORMAL);
++        assert_eq!(style, Style::Italic);
++        assert!(key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
++        assert!(!key.flags.contains(crate::CacheKeyFlags::FAKE_ITALIC));
++    }
++}
+diff --git a/crates/cosmic-text/src/font/mod.rs b/crates/cosmic-text/src/font/mod.rs
+index f7b09e074f..e5beb12191 100644
+--- a/crates/cosmic-text/src/font/mod.rs
++++ b/crates/cosmic-text/src/font/mod.rs
+@@ -55,6 +55,7 @@ pub struct Font {
+     id: fontdb::ID,
+     monospace_fallback: Option<FontMonospaceFallback>,
+     pub(crate) italic_or_oblique: bool,
++    pub(crate) max_weight: u16,
+ }
+ 
+ impl fmt::Debug for Font {
+@@ -138,6 +139,10 @@ impl Font {
+         // `ShaperData`, and once to create the persistent `FontRef` tied to the
+         // lifetime of the face data.
+         let font_ref = FontRef::from_index((*data).as_ref(), info.index).ok()?;
++        let max_weight = font_ref
++            .axes()
++            .get_by_tag(Tag::new(b"wght"))
++            .map_or(info.weight.0, |axis| axis.max_value() as u16);
+         let location = font_ref
+             .axes()
+             .location([(Tag::new(b"wght"), weight.0 as f32)]);
+@@ -236,6 +241,7 @@ impl Font {
+             .ok()?,
+             data: FontData::new(Blob::new(data), info.index),
+             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
++            max_weight,
+         })
+     }
+ }
+diff --git a/crates/cosmic-text/src/glyph_cache.rs b/crates/cosmic-text/src/glyph_cache.rs
+index ef21c8ac52..ee35e13331 100644
+--- a/crates/cosmic-text/src/glyph_cache.rs
++++ b/crates/cosmic-text/src/glyph_cache.rs
+@@ -11,6 +11,8 @@ bitflags::bitflags! {
+         const DISABLE_HINTING = 2;
+         /// Render as a pixel font
+         const PIXEL_FONT = 4;
++        /// The font has no face as bold as the text. Who draws the glyph thickens it.
++        const FAKE_BOLD = 8;
+     }
+ }
+ 
+diff --git a/crates/cosmic-text/src/shape.rs b/crates/cosmic-text/src/shape.rs
+index 69bedf7b22..c96b57b1e5 100644
+--- a/crates/cosmic-text/src/shape.rs
++++ b/crates/cosmic-text/src/shape.rs
+@@ -235,7 +235,7 @@ fn shape_fallback(
+             //TODO: color should not be related to shaping
+             color_opt: attrs.color_opt,
+             metadata: attrs.metadata,
+-            cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs),
++            cache_key_flags: override_cache_key_flags(attrs.cache_key_flags, font, &attrs),
+             metrics_opt: attrs.metrics_opt.map(Into::into),
+         });
+     }
+@@ -548,7 +548,7 @@ fn shape_skip(
+                         + span_attrs
+                             .letter_spacing_opt
+                             .map_or(0.0, |spacing| spacing.0);
+-                    glyph.cache_key_flags = override_fake_italic(
++                    glyph.cache_key_flags = override_cache_key_flags(
+                         span_attrs.cache_key_flags,
+                         fb_font.as_ref(),
+                         &span_attrs,
+@@ -606,23 +606,25 @@ fn shape_skip_glyphs(
+                     glyph_id,
+                     color_opt: attrs.color_opt,
+                     metadata: attrs.metadata,
+-                    cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs),
++                    cache_key_flags: override_cache_key_flags(attrs.cache_key_flags, font, &attrs),
+                     metrics_opt: attrs.metrics_opt.map(Into::into),
+                 }
+             }),
+     );
+ }
+ 
+-fn override_fake_italic(
+-    cache_key_flags: CacheKeyFlags,
++fn override_cache_key_flags(
++    mut cache_key_flags: CacheKeyFlags,
+     font: &Font,
+     attrs: &Attrs,
+ ) -> CacheKeyFlags {
+     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
+-        cache_key_flags | CacheKeyFlags::FAKE_ITALIC
+-    } else {
+-        cache_key_flags
++        cache_key_flags |= CacheKeyFlags::FAKE_ITALIC;
++    }
++    if attrs.weight.0 > font.max_weight.saturating_add(200) {
++        cache_key_flags |= CacheKeyFlags::FAKE_BOLD;
+     }
++    cache_key_flags
+ }
+ 
+ /// A shaped glyph

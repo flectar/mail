@@ -80,6 +80,28 @@ the left of the ones before it. Upstream has this as
 when `a_change_of_style_inside_a_word_changes_only_its_own_letters` passes
 without it.
 
+## Bold in fonts without a bold face
+
+The shaper takes the font chosen for a text only when it has the exact
+weight, as a face or on its weight axis. Bold text in a font with nothing
+but a regular face went to the next font that has a bold one, so the word
+changed its typeface. The fallback lists left such fonts out as well, so
+bold Chinese went to another font than the regular text beside it. Patch
+0010 takes the closest face of the chosen font and of each listed one
+instead, and marks its letters `FAKE_BOLD` when the text is more than 200
+heavier than the face. They take as much room as before.
+
+The patch leaves it to the composer to thicken them, which
+[glyph_images.rs](../../src/compose_editor/glyph_images.rs) does with the
+reader's renderer. swash can thicken an outline too, but it moves the letter
+to the right and up, and some letters of SimSun, such as its v, get thinner.
+
+Upstream has no synthetic bold yet
+([#5](https://github.com/pop-os/cosmic-text/issues/5)). Drop the patch when
+it keeps the chosen font, marks such letters, and the tests in
+[glyph_images.rs](../../src/compose_editor/glyph_images.rs) and
+[installed_fonts.rs](../../src/installed_fonts.rs) pass without it.
+
 ## Verification
 
 `python3 scripts/verify-cosmic-text.py` checks the published archive,
