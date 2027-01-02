@@ -43,7 +43,7 @@ impl Platform for WithEvents {
 
 /// Conversations 1 to `count` in one account's inbox, each a message from
 /// that time, so the oldest is 1.
-fn seed_inbox(runtime: &tokio::runtime::Runtime, core: &CoreMailSource, count: i64) {
+pub(crate) fn seed_inbox(runtime: &tokio::runtime::Runtime, core: &CoreMailSource, count: i64) {
     runtime
         .block_on(core.file_core().db.write(move |conn| {
             conn.execute(
