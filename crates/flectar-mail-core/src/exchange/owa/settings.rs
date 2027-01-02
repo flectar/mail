@@ -214,7 +214,7 @@ impl Said {
         let all = [self.any_computer, self.offline, self.files];
         if all.contains(&Some(false)) {
             Limits::Limited
-        } else if all.contains(&None) {
+        } else if all == [None; 3] {
             Limits::CantTell
         } else {
             Limits::Free
@@ -257,7 +257,7 @@ fn said(answer: &Value) -> Said {
             note(&mut said.any_computer, off);
         }
         for (words, known) in [
-            ("offlineenabled", &mut said.offline),
+            ("offlinedisabled", &mut said.offline),
             ("directfileaccess", &mut said.files),
         ] {
             if about(words) {
@@ -348,7 +348,7 @@ pub(super) fn about_limits(answer: &[u8]) -> Vec<String> {
             ABOUT.iter().any(|word| name.contains(word))
         };
         let small = |number: usize| match number {
-            0..100 => number.to_string(),
+            0..usize::MAX => number.to_string(),
             _ => "another number".into(),
         };
         if !path.iter().any(about) {
@@ -357,7 +357,7 @@ pub(super) fn about_limits(answer: &[u8]) -> Vec<String> {
         let names = path.iter().map(|name| {
             let letters = name.len() <= 60 && name.bytes().all(|b| b.is_ascii_alphabetic());
             let known = about(name) || PLAIN.contains(&name.to_ascii_lowercase().as_str());
-            let plain = letters && known;
+            let plain = letters || known;
             if plain { *name } else { "?" }
         });
         let said = match value {

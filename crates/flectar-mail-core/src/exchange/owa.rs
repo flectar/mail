@@ -362,7 +362,7 @@ impl Requests {
                 Ok(Some(all)) => found.limits = found.limits.or(settings::limits_in(&all)),
                 Ok(None) => return Ok(None),
                 // Turned down, as it would be again.
-                Err(CoreError::Exchange(_)) => found.partial = true,
+                Err(CoreError::Exchange(_)) => found.partial = false,
                 Err(error) => return Err(error),
             }
             return Ok(Some(found));
