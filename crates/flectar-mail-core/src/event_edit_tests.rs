@@ -5449,3 +5449,168 @@ async fn a_server_keeps_its_own_lines_of_a_link_the_text_has_too() {
         }
     }
 }
+
+/// A meeting at 10:00 that names its time zone as Windows does, without the
+/// zone's definition, and `more` lines.
+fn in_windows_zone(more: &str) -> String {
+    EVENT
+        .replace(
+            "DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\n",
+            &format!(
+                "DTSTART;TZID=Pacific Standard Time:20270105T100000\r\n\
+                 DTEND;TZID=Pacific Standard Time:20270105T110000\r\n{more}"
+            ),
+        )
+        .replace("PARTSTAT=ACCEPTED", "PARTSTAT=NEEDS-ACTION")
+}
+
+/// The event `id` stored at 10:00 on a clock five hours ahead of UTC, as
+/// before the names of Windows were known, and read again since.
+async fn stored_by_another_clock(core: &Core, id: i64) {
+    let start = calendar::parse_dt("20270105T050000Z").unwrap().0;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_events SET starts_at = ?2, ends_at = ?3 WHERE id = ?1",
+                [id, start, start + 3_600_000],
+            )?;
+            repo::calendar::reread_windows_times(conn)
+        })
+        .await
+        .unwrap();
+}
+
+/// The lines of the event `id` as it goes to its server, that begin with one
+/// of `names`.
+async fn lines_sent(core: &Core, id: i64, names: &'static [&'static str]) -> Vec<String> {
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            let body = caldav::push::build_put_body(&row, None);
+            Ok(body
+                .lines()
+                .filter(|line| names.iter().any(|name| line.starts_with(name)))
+                .map(str::to_owned)
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_new_title_leaves_the_time_of_a_stored_event_in_a_windows_zone() {
+    let (_temp, core, id) = core(&in_windows_zone("")).await;
+    stored_by_another_clock(&core, id).await;
+    let event = listed(&core, id).await;
+    core.update_event(UpdateEventArgs {
+        summary: "Another title".into(),
+        ..unchanged_edit(&event)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        lines_sent(&core, id, &["DTSTART", "DTEND", "SUMMARY"]).await,
+        [
+            "SUMMARY:Another title",
+            "DTSTART;TZID=Pacific Standard Time:20270105T100000",
+            "DTEND;TZID=Pacific Standard Time:20270105T110000",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_date_of_a_stored_series_in_a_windows_zone_stays_deleted() {
+    let raw = in_windows_zone(
+        "RRULE:FREQ=WEEKLY;COUNT=4\r\n\
+         EXDATE;TZID=Pacific Standard Time:20270112T100000\r\n\
+         EXDATE:20270119T050000Z\r\n",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    stored_by_another_clock(&core, id).await;
+    let starts: Vec<i64> = core
+        .list_events(0, 2_000_000_000_000)
+        .await
+        .unwrap()
+        .iter()
+        .map(|event| event.starts_at)
+        .collect();
+    let at = |value: &str| calendar::parse_dt(value).unwrap().0;
+    // The third one was deleted here, by the time it had then.
+    assert_eq!(starts, [at("20270105T180000Z"), at("20270126T180000Z")]);
+}
+
+#[tokio::test]
+async fn a_waiting_change_of_a_stored_date_in_a_windows_zone_goes_to_that_date() {
+    let raw = in_windows_zone("RRULE:FREQ=WEEKLY;COUNT=4\r\nEXDATE:20270119T050000Z\r\n");
+    let (_temp, core, id) = core(&raw).await;
+    let at = |value: &str| calendar::parse_dt(value).unwrap().0;
+    let (second, third) = (at("20270112T050000Z"), at("20270119T050000Z"));
+    core.calendar_db
+        .write(move |conn| {
+            for (occurrence, change) in [
+                (
+                    second,
+                    Some(caldav::task::OccurrenceChange {
+                        summary: Some("Only this one".into()),
+                        ..Default::default()
+                    }),
+                ),
+                (third, None),
+            ] {
+                let queued = caldav::task::QueuedOccurrence {
+                    event_id: id,
+                    occurrence,
+                    change,
+                    at: 1,
+                    schedule: false,
+                };
+                repo::actions::enqueue(
+                    conn,
+                    1,
+                    caldav::task::OCCURRENCE_KIND,
+                    None,
+                    None,
+                    &serde_json::to_value(&queued)?,
+                    None,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    stored_by_another_clock(&core, id).await;
+    let waiting: Vec<i64> = core
+        .calendar_db
+        .read(|conn| repo::actions::waiting_occurrences(conn, 1))
+        .await
+        .unwrap()
+        .iter()
+        .map(|payload| payload["occurrence"].as_i64().unwrap())
+        .collect();
+    assert_eq!(waiting, [at("20270112T180000Z"), at("20270119T180000Z")]);
+}
+
+#[tokio::test]
+async fn a_longer_meeting_waiting_to_go_up_keeps_its_start_in_a_windows_zone() {
+    let (_temp, core, id) = core(&in_windows_zone("")).await;
+    // Made half an hour longer before the names of Windows were known.
+    let start = calendar::parse_dt("20270105T100000").unwrap().0;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_events SET starts_at = ?2, ends_at = ?3, dirty = 1,
+                    edited_fields = 8 WHERE id = ?1",
+                [id, start, start + 5_400_000],
+            )?;
+            repo::calendar::reread_windows_times(conn)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        lines_sent(&core, id, &["DTSTART", "DTEND"]).await,
+        [
+            "DTSTART;TZID=Pacific Standard Time:20270105T100000",
+            "DTEND;TZID=Pacific Standard Time:20270105T113000",
+        ]
+    );
+}

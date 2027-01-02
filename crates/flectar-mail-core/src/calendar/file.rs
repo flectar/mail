@@ -90,7 +90,7 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
     let prod_id =
         value(&["PRODID"]).unwrap_or_else(|| "-//FlectarMail//FlectarMail Calendar//EN".to_owned());
     let zone = value(&["X-WR-TIMEZONE"]).filter(|zone| {
-        jiff::tz::db().get(zone).is_ok() || file.zones().contains_key(zone.as_str())
+        super::windows_zones::clock(zone).is_ok() || file.zones().contains_key(zone.as_str())
     });
     let mut zones: HashMap<String, Component> = HashMap::new();
     let mut occurrences: Vec<(String, Component)> = Vec::new();
@@ -527,6 +527,8 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
         assert!(copy.contains("EXDATE;TZID=Asia/Tokyo:20270602T180000,20270603T180000"));
         assert!(copy.contains("DTEND:20270601T180000Z"));
         assert!(events[1].1.contains("DTSTART;VALUE=DATE:20270601"));
+        let start = super::super::parse_dt("20270602T010000Z").unwrap().0;
+        assert_eq!(file("Pacific Standard Time")[0].0.starts_at_ms, start);
         assert!(!file("Nowhere/At all")[0].1.contains("TZID"));
     }
 

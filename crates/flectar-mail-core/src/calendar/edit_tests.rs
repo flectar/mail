@@ -214,6 +214,19 @@ fn occurrences_take_the_names_their_series_gives_them() {
 }
 
 #[test]
+fn a_moved_event_stays_in_the_windows_time_zone_it_names() {
+    let raw = calendar("DTSTART;TZID=Pacific Standard Time:20270105T100000\r\n", "");
+    let event = event_of(&raw);
+    assert_eq!(event.starts_at_ms, at(2027, 1, 5, 18, 0));
+    let mut edit = unchanged(&event);
+    edit.starts_at = at(2027, 7, 6, 18, 0);
+    let out = edited(&raw, &edit).unwrap();
+    let start = "DTSTART;TZID=Pacific Standard Time:20270706T110000";
+    assert!(lines(&out).iter().any(|line| line == start), "{out}");
+    assert_eq!(event_of(&out).starts_at_ms, edit.starts_at);
+}
+
+#[test]
 fn a_length_given_as_a_duration_stays_one() {
     let raw = calendar("DTSTART:20261102T090000Z\r\nDURATION:PT1H\r\n", "");
     let event = event_of(&raw);

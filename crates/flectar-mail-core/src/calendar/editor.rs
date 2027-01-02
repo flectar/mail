@@ -1201,11 +1201,17 @@ fn apply_in_form(
         .own_lines()
         .filter_map(super::line_tzid)
         .collect::<Vec<_>>();
+    // The series reads by the definition too, so it holds from there on.
+    let start = parse_ics(raw)
+        .into_iter()
+        .filter(|event| {
+            event.uid == uid
+                && (event.recurrence_id_ms.is_none() || event.recurrence_id_ms == occurrence)
+        })
+        .map(|event| event.starts_at_ms)
+        .min()
+        .unwrap_or_else(crate::models::now_ms);
     for id in ids {
-        let start = parse_ics(raw)
-            .into_iter()
-            .find(|event| event.uid == uid && event.recurrence_id_ms == occurrence)
-            .map_or(crate::models::now_ms(), |event| event.starts_at_ms);
         super::timezones::ensure(&mut parts, &id, start)?;
     }
     let mut result = parts.render();
@@ -2185,5 +2191,37 @@ mod tests {
             with_occurrence_copy(RAW, "test", instance, "provider-instance", original + 1)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_definition_added_for_one_date_holds_for_the_whole_series() {
+        for zone in ["Pacific Standard Time", "America/Los_Angeles"] {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:test\r\n\
+                 DTSTART;TZID={zone}:20260106T100000\r\nDTEND;TZID={zone}:20260106T110000\r\n\
+                 RRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:test\r\n\
+                 RECURRENCE-ID;TZID={zone}:20261208T100000\r\n\
+                 DTSTART;TZID={zone}:20261208T120000\r\nDTEND;TZID={zone}:20261208T130000\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            let starts = |raw: &str| -> Vec<i64> {
+                parse_ics(raw)
+                    .iter()
+                    .map(|event| event.starts_at_ms)
+                    .collect()
+            };
+            let original = super::super::parse_dt("20261208T180000Z").unwrap().0;
+            let patch = EventEditorPatch {
+                categories: Some(vec!["Work".into()]),
+                ..Default::default()
+            };
+            let out = apply(&raw, "test", Some(original), &patch).unwrap();
+            assert!(out.contains(&format!("TZID:{zone}")), "{out}");
+            assert_eq!(starts(&out), starts(&raw), "{zone}");
+            assert_eq!(
+                starts(&out)[0],
+                super::super::parse_dt("20260106T180000Z").unwrap().0
+            );
+        }
     }
 }

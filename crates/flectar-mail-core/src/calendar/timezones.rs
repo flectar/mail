@@ -250,7 +250,7 @@ pub(super) fn ensure(parts: &mut CalendarParts, id: &str, start: i64) -> Result<
     }
     // Unknown server clocks stay untouched. Do not invent a definition from
     // the device clock or replace a named zone by UTC.
-    let Ok(zone) = jiff::tz::db().get(id) else {
+    let Ok(zone) = super::windows_zones::clock(id) else {
         return Ok(());
     };
     let definition = definition(id, &zone, start)?;
