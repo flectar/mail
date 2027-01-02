@@ -1,7 +1,7 @@
 //! What an editor saves after the app let go of its file: it outlives the app,
 //! and some editors make the message's folder anew to save into it. Beside
-//! each folder a note says which text the app has, so that the next start
-//! knows what it doesn't.
+//! each folder a note says what the app has, so that the next start knows what
+//! it doesn't.
 
 use super::{EDIT_FOLDER_PREFIX, FILE_NAME, decode, from_editor_file};
 use crate::mail::CoreMailSource;
@@ -15,12 +15,14 @@ use std::time::SystemTime;
 
 const NOTE_EXTENSION: &str = "taken";
 
-/// The text the app took last from the folder of an edit.
+/// What the app took last from the folder of an edit.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Taken {
     pub(super) account_id: i64,
     digest: String,
+    /// Of the bytes of a file that is no text, once it went along as it is.
+    file_digest: String,
     /// The text itself, while the message is open.
     text: String,
 }
@@ -38,8 +40,24 @@ impl Taken {
         Self {
             account_id,
             digest: digest(text),
-            text: String::new(),
+            ..Self::default()
         }
+    }
+
+    /// After what was left went to Drafts as `left` is.
+    fn after(&self, left: &Left) -> Self {
+        let mut taken = Self {
+            account_id: self.account_id,
+            digest: self.digest.clone(),
+            file_digest: self.file_digest.clone(),
+            text: String::new(),
+        };
+        match left {
+            Left::Text(text) => taken.digest = digest(text),
+            Left::File(_, file_digest) => taken.file_digest.clone_from(file_digest),
+            Left::Nothing | Left::Other => {}
+        }
+        taken
     }
 
     /// Without the note, what is in `folder` counts as new to the app.
@@ -58,8 +76,8 @@ impl Taken {
     }
 }
 
-fn digest(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text))
+fn digest(content: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(content))
 }
 
 /// What is in a left folder.
@@ -67,8 +85,8 @@ enum Left {
     /// Nothing that the app doesn't have.
     Nothing,
     Text(String),
-    /// No text that the app can read.
-    File(PathBuf),
+    /// No text that the app can read, and the digest of its bytes.
+    File(PathBuf, String),
     /// Not the app's to take.
     Other,
 }
@@ -87,7 +105,13 @@ fn look(folder: &Path, taken: Option<&Taken>) -> Left {
         return Left::Other;
     };
     let Some(text) = decode(&bytes).map(|text| from_editor_file(&text)) else {
-        return Left::File(file);
+        let digest = digest(&bytes);
+        let is_taken = taken.is_some_and(|taken| taken.file_digest == digest);
+        return if is_taken {
+            Left::Nothing
+        } else {
+            Left::File(file, digest)
+        };
     };
     let is_taken = taken.is_some_and(|taken| taken.digest == digest(&text));
     if is_taken || text.trim().is_empty() {
@@ -128,53 +152,71 @@ fn left_folders(temp_dir: &Path, start: SystemTime) -> Vec<PathBuf> {
     folders
 }
 
-fn remove(folder: &Path) -> std::io::Result<()> {
-    std::fs::remove_dir_all(folder)?;
-    let _ = std::fs::remove_file(folder.with_extension(NOTE_EXTENSION));
-    Ok(())
-}
-
 /// Puts what editors saved after the app let go of it into Drafts, each as a
 /// message of its own that nothing sends. The message it was for may be sent
 /// or deleted by now, here or on another device. What can't be saved stays for
 /// the next start, and so does what isn't a file of the app. Returns whether
 /// there was any.
 pub(super) async fn take(core: &CoreMailSource, temp_dir: PathBuf, start: SystemTime) -> bool {
-    let found = tokio::task::spawn_blocking(move || {
-        left_folders(&temp_dir, start)
-            .into_iter()
-            .map(|folder| {
-                let taken = Taken::of(&folder);
-                let left = look(&folder, taken.as_ref());
-                (folder, taken.unwrap_or_default(), left)
-            })
-            .collect::<Vec<_>>()
-    });
+    let folders = tokio::task::spawn_blocking(move || left_folders(&temp_dir, start));
     let mut came_back = false;
-    for (folder, taken, left) in found.await.unwrap_or_default() {
-        let saved = match left {
-            Left::Other => continue,
-            Left::Nothing => Ok(false),
-            Left::Text(text) => save(core, taken.account_id, text, None).await,
-            Left::File(file) => save(core, taken.account_id, taken.text, Some(file)).await,
-        };
-        let removed = match saved {
-            Ok(saved) => {
-                came_back |= saved;
-                tokio::task::spawn_blocking(move || remove(&folder))
-                    .await
-                    .unwrap_or(Ok(()))
+    for folder in folders.await.unwrap_or_default() {
+        let taken = match put_into_drafts(core, &folder).await {
+            Ok(Some((was_new, taken))) => {
+                came_back |= was_new;
+                taken
             }
+            Ok(None) => continue,
             Err(error) => {
                 tracing::warn!(%error, "could not save what an external editor left");
                 continue;
             }
         };
-        if let Err(error) = removed {
+        let removed = tokio::task::spawn_blocking(move || remove(&folder, &taken));
+        if let Ok(Err(error)) = removed.await {
             tracing::warn!(%error, "could not remove what an external editor left");
         }
     }
     came_back
+}
+
+/// Saves what is in `folder` and isn't the app's yet, and notes it at once, so
+/// that no later start takes it for new. Returns whether there was any and
+/// what the app has now, or none for what isn't the app's to take.
+async fn put_into_drafts(core: &CoreMailSource, folder: &Path) -> Result<Option<(bool, Taken)>> {
+    let looked = {
+        let folder = folder.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let taken = Taken::of(&folder);
+            let left = look(&folder, taken.as_ref());
+            (taken.unwrap_or_default(), left)
+        })
+    };
+    let Ok((taken, left)) = looked.await else {
+        return Ok(None);
+    };
+    let now = taken.after(&left);
+    match left {
+        Left::Other => return Ok(None),
+        Left::Nothing => return Ok(Some((false, now))),
+        Left::Text(text) => save(core, taken.account_id, text, None).await?,
+        Left::File(file, _) => save(core, taken.account_id, taken.text, Some(file)).await?,
+    }
+    let folder = folder.to_path_buf();
+    let noted = tokio::task::spawn_blocking(move || {
+        now.note(&folder);
+        now
+    });
+    Ok(noted.await.ok().map(|now| (true, now)))
+}
+
+/// Removes `folder`, unless an editor saved there since the app had `taken`.
+fn remove(folder: &Path, taken: &Taken) -> std::io::Result<()> {
+    if matches!(look(folder, Some(taken)), Left::Nothing) {
+        std::fs::remove_dir_all(folder)?;
+        let _ = std::fs::remove_file(folder.with_extension(NOTE_EXTENSION));
+    }
+    Ok(())
 }
 
 async fn save(
@@ -182,7 +224,7 @@ async fn save(
     account_id: i64,
     text: String,
     file: Option<PathBuf>,
-) -> Result<bool> {
+) -> Result<()> {
     let core = core.file_core();
     let accounts = core.list_accounts().await?;
     let account = accounts
@@ -207,7 +249,7 @@ async fn save(
         ..SaveDraftArgs::default()
     })
     .await?;
-    Ok(true)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -331,6 +373,61 @@ mod tests {
         assert!(drafts(&setup, &core).is_empty());
         assert!(link.exists() && linked.exists() && large.exists());
         assert!(elsewhere.path().join(FILE_NAME).exists() && other.exists());
+    }
+
+    /// As Windows does while an editor has a file in the folder open.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_removed_goes_to_drafts_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let (setup, core) = setup_with_core();
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let start = || {
+            let taken = take(&core, temp.to_path_buf(), later);
+            setup._runtime.block_on(taken)
+        };
+        let text = folder(temp, "text", b"Written later\n");
+        let latin = folder(temp, "latin", b"Gr\xfc\xdfe\n");
+        let allow = |mode| {
+            for folder in [&text, &latin] {
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        allow(0o500);
+        assert!(start());
+        assert!(text.join(FILE_NAME).exists() && latin.join(FILE_NAME).exists());
+        assert_eq!(drafts(&setup, &core).len(), 2);
+        assert!(!start());
+        assert_eq!(drafts(&setup, &core).len(), 2);
+
+        allow(0o700);
+        assert!(!start());
+        assert!(!text.exists() && !latin.exists());
+        assert_eq!(drafts(&setup, &core).len(), 2);
+    }
+
+    #[test]
+    fn a_start_broken_off_after_the_draft_makes_no_second_one() {
+        let (setup, core) = setup_with_core();
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path();
+        let left = folder(temp, "left", b"Written later\n");
+        let saved = setup._runtime.block_on(put_into_drafts(&core, &left));
+        let (was_new, taken) = saved.unwrap().unwrap();
+        assert!(was_new && left.exists());
+        // What the editor saves meanwhile isn't removed.
+        std::fs::write(left.join(FILE_NAME), "Later still\n").unwrap();
+        remove(&left, &taken).unwrap();
+        assert!(left.exists());
+        std::fs::write(left.join(FILE_NAME), "Written later\n").unwrap();
+
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let next = take(&core, temp.to_path_buf(), later);
+        assert!(!setup._runtime.block_on(next));
+        assert!(!left.exists());
+        assert_eq!(drafts(&setup, &core).len(), 1);
     }
 
     #[test]
