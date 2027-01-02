@@ -260,6 +260,7 @@ export component MailView inherits FocusScope {
     callback message_action_for_email(int, string);
     callback bulk_message_action(string);
     callback toggle_mail_group(string);
+    callback toggle_thread_expanded(int);
     callback request_empty_trash(int);
     // Mark all as read for a sidebar row: its scope and the name it shows.
     callback request_mark_all_read(string, string);
@@ -784,6 +785,7 @@ export component MailView inherits FocusScope {
                 can-open-in-browser: root.browser_supported && root.has_selected && !ReaderUi.selected_is_draft;
                 open_message_in_browser => { root.open_message_in_browser(); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
+                toggle_thread_expanded(id) => { root.toggle_thread_expanded(id); }
                 open-mail-history => {
                     root.open-settings("Accounts");
                 }

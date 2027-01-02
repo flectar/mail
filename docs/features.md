@@ -76,6 +76,19 @@ opening it, or that was read on another device, counts as one you know.
 A message that opens together with its list, as after switching folders or a
 search, shows whole that first time and folds from the next time you open it.
 
+The list shows how many messages a conversation has. Click that number, or press
+**Right**, to see them below the conversation, each with its sender, its date
+and whether you read it. Click it again to close them. **Left** goes from a
+message back to its conversation, and closes the conversation when pressed once
+more. You see the messages that the list is about, and the number counts those.
+In Trash and the folders inside it they are the ones in Trash, in Spam the ones
+in Spam, and everywhere else the ones in neither.
+
+A message you mark there opens in the reading pane, and Delete, Archive, the
+star, labels and **Move to** then take that message alone. Once it is gone, the
+row after it opens. To act on the whole conversation, mark its own row. A
+selection of several rows always takes whole conversations.
+
 To list, open and act on every message on its own, turn off
 **Conversation view** in Settings → General → Reading.
 

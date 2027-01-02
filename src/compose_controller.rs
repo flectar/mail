@@ -430,14 +430,12 @@ pub(super) fn perform_selected_action(
 ) -> Result<(), String> {
     let (selected_id, target, operation, core, using_core) = {
         let state = state.borrow();
-        let selected = state
-            .selected_id
-            .and_then(|id| state.messages.iter().find(|message| message.id == id));
+        let selected = state.marked_row();
         if selected.is_some_and(|message| message.drafts_lack(action)) {
             return Ok(());
         }
         (
-            state.selected_id,
+            selected.map(|message| message.id),
             selected.and_then(MailTarget::of),
             selected.and_then(|row| mail_work::Operation::on_row(action, row)),
             state.core.clone(),

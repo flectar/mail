@@ -5,6 +5,60 @@ use chrono::{DateTime, Datelike, Duration, Local, Utc, Weekday};
 use flectar_mail_core::models::ListOrder;
 use std::collections::{HashMap, HashSet};
 
+/// Puts the opened messages of each conversation in `opened`, by its row, below
+/// that row. Of a conversation and its messages only one row is selected, the
+/// one of `marked`, a conversation's row and a message of it.
+pub(super) fn add_opened_messages(
+    entries: Vec<MailListEntry>,
+    mut opened: HashMap<i32, Vec<EmailRow>>,
+    marked: Option<(i32, i32)>,
+) -> Vec<MailListEntry> {
+    if opened.is_empty() {
+        return entries;
+    }
+    let more: usize = opened.values().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(entries.len() + more);
+    let mut added = 0;
+    for mut entry in entries {
+        if entry.is_header {
+            out.push(entry);
+            continue;
+        }
+        let conversation = entry.email.id;
+        entry.email_index += added;
+        let Some(messages) = opened.remove(&conversation) else {
+            out.push(entry);
+            continue;
+        };
+        let marked = marked
+            .filter(|(row, _)| *row == conversation)
+            .map(|(_, message)| crate::opened_threads::row_id(message))
+            .filter(|marked| messages.iter().any(|message| message.id == *marked));
+        entry.thread_expanded = true;
+        entry.email.selected &= marked.is_none();
+        let (group, mut at) = (entry.group_key.clone(), entry.email_index);
+        out.push(entry);
+        let count = i32::try_from(messages.len()).unwrap_or(i32::MAX);
+        for (index, mut message) in (1..).zip(messages) {
+            at += 1;
+            message.selected = marked == Some(message.id);
+            message.show_account_marker = false;
+            out.push(MailListEntry {
+                group_key: group.clone(),
+                email_index: at,
+                email: message,
+                is_thread_child: true,
+                parent_thread_id: conversation,
+                thread_message_index: index,
+                thread_message_count: count,
+                ..Default::default()
+            });
+        }
+        added += count;
+    }
+    out
+}
+
 /// The closed date sections. A section opens and closes at once: its rows
 /// join or leave the list in one change, so the list only ever builds the
 /// rows it shows.
@@ -159,6 +213,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
             expanded: !collapsed,
             email_index: -1,
             email: EmailRow::default(),
+            ..Default::default()
         });
         if collapsed {
             display_index += group_rows.len();
@@ -192,6 +247,7 @@ pub(super) fn earlier_entry() -> MailListEntry {
         expanded: false,
         email_index: -1,
         email: EmailRow::default(),
+        ..Default::default()
     }
 }
 
@@ -207,6 +263,7 @@ pub(super) fn server_only_entry(count: u32) -> MailListEntry {
         expanded: false,
         email_index: -1,
         email: EmailRow::default(),
+        ..Default::default()
     }
 }
 
@@ -221,6 +278,7 @@ pub(super) fn server_search_entry() -> MailListEntry {
         expanded: false,
         email_index: -1,
         email: EmailRow::default(),
+        ..Default::default()
     }
 }
 
@@ -233,6 +291,7 @@ fn message_entry(row: &EmailRow, index: usize, group_key: &str) -> MailListEntry
         expanded: false,
         email_index: i32::try_from(index).unwrap_or(i32::MAX),
         email: row.clone(),
+        ..Default::default()
     }
 }
 
@@ -243,6 +302,11 @@ pub(super) fn same_mail_list_entry(a: &MailListEntry, b: &MailListEntry) -> bool
         && a.group_count == b.group_count
         && a.expanded == b.expanded
         && a.email_index == b.email_index
+        && a.is_thread_child == b.is_thread_child
+        && a.parent_thread_id == b.parent_thread_id
+        && a.thread_message_index == b.thread_message_index
+        && a.thread_message_count == b.thread_message_count
+        && a.thread_expanded == b.thread_expanded
         && (a.is_header || same_email_row(&a.email, &b.email))
 }
 
@@ -549,6 +613,51 @@ mod tests {
         assert_eq!(
             expanded.iter().filter(|entry| !entry.is_header).count(),
             dates.len()
+        );
+    }
+
+    #[test]
+    fn opened_messages_come_below_their_conversation_and_take_the_mark() {
+        let conversation = |id, selected| EmailRow {
+            id,
+            selected,
+            message_count: 2,
+            ..Default::default()
+        };
+        let list = [
+            message_entry(&conversation(10, true), 4, "day:2026-01-05"),
+            earlier_entry(),
+            message_entry(&conversation(20, false), 9, "day:2026-01-05"),
+        ];
+        // The number of a message can be that of another conversation.
+        let messages = [20, 21].map(|id| EmailRow {
+            id: crate::opened_threads::row_id(id),
+            ..Default::default()
+        });
+        let opened = HashMap::from([(10, messages.to_vec())]);
+        let out = add_opened_messages(list.to_vec(), opened.clone(), Some((10, 21)));
+
+        let ids: Vec<_> = out.iter().map(|entry| entry.email.id).collect();
+        assert_eq!(ids, [10, -21, -22, 0, 20]);
+        let marked = |out: &[MailListEntry]| {
+            let marked = out.iter().filter(|entry| entry.email.selected);
+            marked.map(|entry| entry.email.id).collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&out), [-22]);
+        // What a closed section holds before them counts.
+        let places = [0, 1, 2, 4].map(|index| out[index].email_index);
+        assert_eq!(places, [4, 5, 6, 11]);
+        let of = |entry: &MailListEntry| (entry.thread_message_index, entry.thread_message_count);
+        assert_eq!([of(&out[1]), of(&out[2])], [(1, 2), (2, 2)]);
+        assert!(out[0].thread_expanded && !out[4].thread_expanded);
+        assert!(out[1].is_thread_child && !out[4].is_thread_child);
+        let keys: HashSet<_> = out.iter().map(|e| format!("{:?}", e.email.id)).collect();
+        assert_eq!(keys.len(), out.len());
+
+        // Nobody chose one of the messages.
+        assert_eq!(
+            marked(&add_opened_messages(list.to_vec(), opened, None)),
+            [10]
         );
     }
 }

@@ -5,6 +5,7 @@ use i_slint_core::accessibility::{
 };
 use i_slint_core::input::{FocusReason, TouchPhase};
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
@@ -69,6 +70,8 @@ slint::slint! {
         callback ranged(int, int, int);
         callback page-requested();
         callback searched(string);
+        callback toggled(int);
+        callback acted(int, string);
         public function focus-list() { list.focus-list(true); }
         init => { Palette.color-scheme = ColorScheme.light; }
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
@@ -106,6 +109,8 @@ slint::slint! {
             check_email_range(anchor, target, previous) => { root.ranged(anchor, target, previous); }
             load_more => { root.page-requested(); }
             search_changed(query) => { root.searched(query); }
+            toggle_thread_expanded(id) => { root.toggled(id); }
+            message_action_for_email(id, action) => { root.acted(id, action); }
         }
     }
 
@@ -3377,4 +3382,307 @@ fn space_held_after_a_button_went_scrolls_on() {
         place = now;
         mail.held(text.clone());
     }
+}
+
+/// Conversation 2 of three messages between two single ones, with its
+/// messages below it where it is `opened`. They are -21 to -23.
+fn a_conversation(ui: &MailKeyboardHarness, opened: bool, marked: i32) {
+    let mut rows = (1..=3).map(message).collect::<Vec<_>>();
+    rows[1].email.message_count = 3;
+    rows[1].thread_expanded = opened;
+    if opened {
+        let messages = (1..=3).map(|index| {
+            let mut row = message(-20 - index);
+            row.email.subject = "Message 2".into();
+            row.is_thread_child = true;
+            row.parent_thread_id = 2;
+            row.thread_message_index = index;
+            row.thread_message_count = 3;
+            row
+        });
+        rows.splice(2..2, messages);
+    }
+    for (index, row) in (0..).zip(&mut rows) {
+        row.email_index = index;
+        row.email.selected = row.email.id == marked;
+    }
+    let conversations = rows.iter().filter(|row| !row.is_thread_child);
+    let conversations = conversations.map(|row| row.email.clone());
+    ui.set_emails(ModelRc::new(VecModel::from_iter(conversations)));
+    ui.global::<MailListNavigation>()
+        .set_opened_messages(if opened { 3 } else { 0 });
+    ui.set_entries(ModelRc::new(VecModel::from(rows)));
+}
+
+/// A point in the text of opened message `index` of conversation 2.
+fn opened_message(window: &slint::Window, index: i32) -> slint::LogicalPosition {
+    let id = format!("mail-row-2-message-{index}");
+    point_in(&shown(window, AccessibleStringProperty::Id, &id), 0.45)
+}
+
+/// Right opens a conversation and goes into it, Left goes back to it and
+/// then closes it. Enter takes the message that is marked.
+#[test]
+fn the_keys_open_and_close_a_conversation_in_the_list() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 900));
+    a_conversation(&ui, false, 1);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let calls = log.clone();
+    ui.on_selected(move |id| calls.borrow_mut().push(("marked", id)));
+    let calls = log.clone();
+    ui.on_opened(move |id| calls.borrow_mut().push(("opened", id)));
+    let calls = log.clone();
+    ui.on_toggled(move |id| calls.borrow_mut().push(("toggled", id)));
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+    let frame = || render(&window, 500, 900, "opened conversation");
+    frame();
+    let press_key = |pressed: Key| {
+        key(ui.window(), pressed);
+        frame();
+        log.take()
+    };
+
+    assert_eq!(press_key(Key::DownArrow), [("marked", 2)]);
+    assert_eq!(press_key(Key::LeftArrow), []);
+    assert_eq!(press_key(Key::RightArrow), [("toggled", 2)]);
+    a_conversation(&ui, true, 2);
+    frame();
+    assert_eq!(press_key(Key::RightArrow), [("marked", -21)]);
+    assert_eq!(press_key(Key::DownArrow), [("marked", -22)]);
+    assert_eq!(ui.get_cursor(), -22);
+    assert_eq!(told(ui.window()), "Sender -22, Message 2, Message 2 of 3");
+    assert_eq!(press_key(Key::Return), [("opened", -22)]);
+    assert_eq!(press_key(Key::LeftArrow), [("marked", 2)]);
+    assert_eq!(press_key(Key::LeftArrow), [("toggled", 2)]);
+    a_conversation(&ui, false, 2);
+    frame();
+    assert_eq!(press_key(Key::DownArrow), [("marked", 3)]);
+}
+
+/// A selection is of conversations. Shift passes the opened messages by, and
+/// Ctrl+click or Space on one checks its conversation.
+#[test]
+fn an_opened_message_checks_its_conversation() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 900));
+    a_conversation(&ui, true, 2);
+    let checks = log_checks(&ui);
+    let marked = Rc::new(Cell::new(0));
+    let target = marked.clone();
+    ui.on_selected(move |id| target.set(id));
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+    render(&window, 500, 900, "selection");
+
+    key(ui.window(), Key::DownArrow);
+    assert_eq!(marked.get(), -21);
+    holding(ui.window(), Key::Shift, || {
+        key(ui.window(), Key::DownArrow);
+    });
+    assert_eq!(ui.get_cursor(), 3);
+    assert_eq!(*checks.ranges.borrow(), [(2, 3, -1)]);
+
+    a_conversation(&ui, true, -21);
+    ui.set_checked_count(1);
+    render(&window, 500, 900, "selection with one checked");
+    checks.one.borrow_mut().clear();
+    holding(ui.window(), Key::Control, || {
+        press(
+            ui.window(),
+            opened_message(ui.window(), 3),
+            PointerEventButton::Left,
+        );
+    });
+    assert_eq!(*checks.one.borrow(), [(2, true)]);
+    checks.one.borrow_mut().clear();
+    key(ui.window(), Key::Space);
+    assert_eq!(*checks.one.borrow(), [(2, true)]);
+
+    // A tap does so as well while a phone's list selects.
+    ui.set_compact(true);
+    render(&window, 500, 900, "selection on a phone");
+    checks.one.borrow_mut().clear();
+    marked.set(0);
+    press(
+        ui.window(),
+        opened_message(ui.window(), 2),
+        PointerEventButton::Left,
+    );
+    assert_eq!(*checks.one.borrow(), [(2, true)]);
+    assert_eq!(marked.get(), 0);
+    ui.set_checked_count(0);
+    press(
+        ui.window(),
+        opened_message(ui.window(), 2),
+        PointerEventButton::Left,
+    );
+    assert_eq!(marked.get(), -22);
+}
+
+/// A click on the number, or on something else in a row that doesn't open it,
+/// gives the list the keys. They stay with the marked message, and with
+/// nothing open no row has them until an arrow goes on from the one clicked.
+#[test]
+fn a_click_beside_a_message_leaves_the_keys_with_the_marked_one() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 900));
+    a_conversation(&ui, false, -1);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let calls = log.clone();
+    ui.on_selected(move |id| calls.borrow_mut().push(("marked", id)));
+    let calls = log.clone();
+    ui.on_acted(move |id, _| calls.borrow_mut().push(("acted on", id)));
+    let calls = log.clone();
+    ui.on_toggled(move |id| calls.borrow_mut().push(("toggled", id)));
+    ui.show().unwrap();
+    let frame = || render(&window, 500, 900, "beside a message");
+    frame();
+    let click = |label: &str| {
+        // For a moment after a click the code's button says that it is copied,
+        // and so does a text for screen readers.
+        let copied = label.replace("Copy ", "Copied ");
+        let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+        let button = root.visit_descendants(|item| {
+            let named = item.accessible_string_property(AccessibleStringProperty::Label);
+            let named = named.is_some_and(|name| name.as_str() == label || name.as_str() == copied);
+            if named && item.is_visible() && item.accessible_role() == AccessibleRole::Button {
+                std::ops::ControlFlow::Break(item.clone())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        });
+        let button = button.unwrap_or_else(|| panic!("{label} is shown"));
+        press(
+            ui.window(),
+            point_in(&button, 0.5),
+            PointerEventButton::Left,
+        );
+        frame();
+        log.take()
+    };
+    let press_key = |pressed: Key| {
+        key(ui.window(), pressed);
+        frame();
+        log.take()
+    };
+
+    for (file, code) in [(false, false), (true, false), (false, true)] {
+        let show = |opened: bool, marked: i32| {
+            a_conversation(&ui, opened, marked);
+            let rows = ui.get_entries();
+            let mut row = rows.row_data(1).unwrap();
+            if file {
+                row.email.attachment.stem = "minutes".into();
+                row.email.attachment.extension = ".pdf".into();
+                row.email.attachment_total = 1;
+            }
+            if code {
+                row.email.verification_code = "123456".into();
+                row.email.verification_code_spelled = "1 2 3 4 5 6".into();
+            }
+            rows.set_row_data(1, row);
+            frame();
+        };
+        let beside = |opened: bool| match (file, code) {
+            (true, _) => "Download minutes.pdf",
+            (_, true) => "Copy verification code 1 2 3 4 5 6",
+            _ if opened => "Collapse conversation",
+            _ => "Expand conversation",
+        };
+        let case = format!("{file} {code}");
+        let toggled = if file || code {
+            vec![]
+        } else {
+            vec![("toggled", 2)]
+        };
+
+        show(false, -1);
+        assert_eq!(click(beside(false)), toggled, "{case}");
+        assert_eq!(ui.get_cursor(), -1, "{case}");
+        assert_eq!(press_key(Key::Delete), [], "{case}");
+        assert_eq!(press_key(Key::DownArrow), [("marked", 2)], "{case}");
+
+        // Another message is marked, or one of those the number closes.
+        for (opened, marked) in [(false, 3), (true, -22)] {
+            show(opened, marked);
+            assert_eq!(click(beside(opened)), toggled, "{case}, {marked}");
+            assert_eq!(ui.get_cursor(), marked, "{case}");
+            // Delete takes it before the list goes on to the next.
+            assert_eq!(press_key(Key::Delete)[0], ("acted on", marked), "{case}");
+        }
+    }
+
+    // While a phone's list selects, a tap on the number checks.
+    a_conversation(&ui, false, 3);
+    let checks = log_checks(&ui);
+    ui.set_compact(true);
+    ui.set_checked_count(1);
+    frame();
+    assert_eq!(click("Expand conversation"), []);
+    assert_eq!(*checks.one.borrow(), [(2, true)]);
+}
+
+/// A click on a button of another row leaves the keys with the message that is
+/// marked in an opened conversation, and Delete takes that one.
+#[test]
+fn a_button_of_another_row_leaves_the_keys_with_the_marked_message() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 900));
+    a_conversation(&ui, true, 2);
+    let acted = Rc::new(RefCell::new(Vec::new()));
+    let calls = acted.clone();
+    ui.on_acted(move |id, action| calls.borrow_mut().push((id, action.to_string())));
+    let marked = Rc::new(Cell::new(0));
+    let target = marked.clone();
+    ui.on_selected(move |id| target.set(id));
+    ui.show().unwrap();
+    let frame = || render(&window, 500, 900, "a button of another row");
+    frame();
+    // By mouse, so that the cursor shows no ring.
+    let second = opened_message(ui.window(), 2);
+    press(ui.window(), second, PointerEventButton::Left);
+    assert_eq!(marked.get(), -22);
+    a_conversation(&ui, true, -22);
+    frame();
+    assert_eq!(ui.get_cursor(), -22);
+
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: row_text(ui.window(), 3),
+    });
+    frame();
+    let star = shown(ui.window(), AccessibleStringProperty::Label, "Star message");
+    press(ui.window(), point_in(&star, 0.5), PointerEventButton::Left);
+    frame();
+    assert_eq!(acted.take(), [(3, "star".to_owned())]);
+    assert_eq!(ui.get_cursor(), -22);
+    key(ui.window(), slint::platform::Key::Delete);
+    frame();
+    let taken = acted.take();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].0, -22);
 }

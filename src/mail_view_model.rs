@@ -54,6 +54,7 @@ pub(super) fn choose_mailbox(
         state.pending_selection_opens = state.pending_selection.is_some();
         state.restore_thread_message = None;
         state.mail_groups.clear();
+        state.opened_threads.clear();
         state.page = 1;
         state.next_cursor = None;
         state.selected_id = None;
@@ -204,10 +205,12 @@ pub(super) fn apply_background_mail_page(
         order,
         start,
         open_row,
+        opened,
         ..
     } = page;
     let end_out_of_sight = end_out_of_sight(app);
     let mut beside = (None, None);
+    let taken = opened_threads::taken(&state.borrow(), acted_on_ids);
     let selection_removed = {
         let mut state = state.borrow_mut();
         state.labels = labels;
@@ -328,6 +331,12 @@ pub(super) fn apply_background_mail_page(
                 }
             }
         }
+        let InboxState {
+            opened_threads,
+            messages,
+            ..
+        } = &mut *state;
+        opened_threads.refresh(opened, messages);
         // Check against `rendered_id` (what the reading pane actually shows),
         // not `selected_id`: callers are free to clear or redirect the latter
         // before refreshing, and doing so must not be able to make this look
@@ -385,7 +394,10 @@ pub(super) fn apply_background_mail_page(
             // What opens because the user took away the message before it is
             // read like one they chose. What opens because another device did
             // stays unread, and so does what opens behind another page.
-            Some(id) if acted_on_ids.contains(&removed_id) && mail_shows(app) => {
+            Some(id)
+                if (acted_on_ids.contains(&removed_id) || taken.from(removed_id))
+                    && mail_shows(app) =>
+            {
                 // The next unread one can be far from where the list is.
                 if app.global::<AfterRemoval>().get_choice() == "nextUnread" {
                     app.invoke_reveal_open_row();
@@ -397,6 +409,7 @@ pub(super) fn apply_background_mail_page(
         }
     } else {
         refresh_rows_only(app, state, runtime);
+        taken.go_on(app, state, runtime);
         refresh_list_metadata(app, state);
     }
     // A live refresh may change both the list height and its continuation
@@ -626,6 +639,13 @@ pub(super) fn select_message(
             .is_some_and(|(conversation, _)| conversation != id)
         {
             state.restore_thread_message = None;
+        }
+        if state
+            .opened_threads
+            .marked
+            .is_some_and(|(row, _)| row != id)
+        {
+            state.opened_threads.marked = None;
         }
         state.selected_id = Some(id);
         state.preview_closed = false;
@@ -956,7 +976,7 @@ pub(super) fn render_current(
             &labels,
             &account_presentation,
         );
-        let mut list_projection = project_mail_list(
+        let list_projection = project_mail_list(
             visible,
             &projected_rows,
             &state.mail_groups,
@@ -964,6 +984,11 @@ pub(super) fn render_current(
             state.list_order,
             Local::now(),
             date_format::current().first_weekday(),
+        );
+        let mut list_projection = add_opened_messages(
+            list_projection,
+            opened_threads::rows(&state, visible),
+            state.opened_threads.marked,
         );
         add_server_only_note(
             &mut list_projection,
@@ -973,13 +998,15 @@ pub(super) fn render_current(
         server_search::add_row(&mut list_projection, &state);
         add_earlier_row(&mut list_projection, state.window_start);
         let (previous_email_id, next_email_id) = adjacent_message_ids(visible, selected_id);
+        let mut domains = icon_domains(visible.iter().copied());
+        domains.extend(icon_domains(opened_threads::messages(&state, visible)));
         (
             selected_email,
             projected_rows,
             list_projection,
             previous_email_id,
             next_email_id,
-            icon_domains(visible.iter().copied()),
+            domains,
             Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
         )
@@ -998,6 +1025,7 @@ pub(super) fn render_current(
     );
     server_search::show(app, &state.borrow());
     crate::whole_list::show(app, state, visible_ids.len());
+    opened_threads::show(app, &state.borrow());
     refresh_sidebar(state);
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
@@ -1265,8 +1293,10 @@ fn show_selected_labels(
             state.local_mail.map(|local| local.account_id) == Some(email.account_id)
         }));
     let reader = ReaderRef::main(app);
-    crate::mail_limits::show_selected(&reader, selected);
-    apply_label_rows(&reader, labels, selected, &state.label_search);
+    let marked = state.marked_message().or(selected);
+    crate::mail_limits::show_selected(&reader, marked);
+    apply_label_rows(&reader, labels, marked, &state.label_search);
+    opened_threads::show(app, state);
 }
 
 /// Shows the selected message in the main reader.
@@ -1411,6 +1441,7 @@ fn show_selected(
         use_wgpu,
         allow_remote_images,
     );
+    opened_threads::show(app, &state.borrow());
     crate::reader_host::shown_again(state, &ReaderRef::main(app));
     // Messages kept open show their messages as they are now.
     let mut state = state.borrow_mut();
@@ -1451,18 +1482,21 @@ pub(super) fn ensure_body(
             .iter()
             .any(|message| message.id == id);
     let selected_message_id = if let Some(row) = selected_row.filter(|row| row.id == id) {
-        if state.conversation_owner_id == Some(row.id) {
-            state
-                .conversation_messages
-                .get(state.conversation_selected_index)
-                .map(|message| i64::from(message.id))
-        } else {
-            // A restored tab reopens the message it had open.
-            state
-                .restore_thread_message
-                .filter(|(conversation, _)| *conversation == row.id)
-                .map(|(_, message)| i64::from(message))
-        }
+        let again = state.conversation_owner_id == Some(row.id);
+        let shown = state
+            .conversation_messages
+            .get(state.conversation_selected_index)
+            .filter(|_| again)
+            .map(|message| message.id);
+        // A restored tab reopens the message it had open, and the reader goes
+        // on to one that was marked in the list before it had that.
+        state
+            .restore_thread_message
+            .filter(|(conversation, _)| *conversation == row.id)
+            .filter(|restored| !again || state.opened_threads.marked == Some(*restored))
+            .map(|(_, message)| message)
+            .or(shown)
+            .map(i64::from)
     } else {
         Some(i64::from(id))
     };
@@ -1513,8 +1547,13 @@ pub(super) fn conversation_loaded(
     let again = state.conversation_owner_id == Some(id);
     let restored = state
         .restore_thread_message
-        .take_if(|(conversation, _)| *conversation == id)
-        .filter(|_| !again)
+        .take_if(|restored| {
+            // A message marked in the list can be newer than what the reader
+            // has, and than what was being read as it was marked.
+            let waits = again && state.opened_threads.marked == Some(*restored);
+            restored.0 == id && (!waits || messages.iter().any(|message| message.id == restored.1))
+        })
+        .filter(|restored| !again || state.opened_threads.marked == Some(*restored))
         .map(|(_, message)| message);
     let shown = state
         .conversation_messages
@@ -1600,6 +1639,12 @@ pub(super) fn select_thread_message(
             return Ok(());
         }
         state.conversation_selected_index = index;
+        if let Some((row, _)) = state.opened_threads.marked
+            && state.conversation_owner_id == Some(row)
+        {
+            let message = state.conversation_messages[index].id;
+            state.opened_threads.marked = Some((row, message));
+        }
     }
     app.global::<ReaderUi>().set_text_mode(false);
     app.global::<ReaderUi>().set_source_mode(false);
@@ -2405,7 +2450,7 @@ pub(super) fn refresh_rows_only(
             &state.labels,
             &state.account_presentation,
         );
-        let mut list_projection = project_mail_list(
+        let list_projection = project_mail_list(
             visible,
             &projected_rows,
             &state.mail_groups,
@@ -2414,6 +2459,11 @@ pub(super) fn refresh_rows_only(
             Local::now(),
             date_format::current().first_weekday(),
         );
+        let mut list_projection = add_opened_messages(
+            list_projection,
+            opened_threads::rows(&state, visible),
+            state.opened_threads.marked,
+        );
         add_server_only_note(
             &mut list_projection,
             state.server_only_note(),
@@ -2421,6 +2471,8 @@ pub(super) fn refresh_rows_only(
         );
         server_search::add_row(&mut list_projection, &state);
         add_earlier_row(&mut list_projection, state.window_start);
+        let mut domains = icon_domains(visible.iter().copied());
+        domains.extend(icon_domains(opened_threads::messages(&state, visible)));
         (
             selected_id,
             checked_ids,
@@ -2428,7 +2480,7 @@ pub(super) fn refresh_rows_only(
             projected_rows,
             list_projection,
             adjacent_message_ids(visible, selected_id),
-            icon_domains(visible.iter().copied()),
+            domains,
             Rc::clone(&state.email_rows),
             Rc::clone(&state.mail_list_entries),
             state.labels.clone(),
@@ -2455,6 +2507,7 @@ pub(super) fn refresh_rows_only(
     );
     server_search::show(app, &state.borrow());
     crate::whole_list::show(app, state, shown);
+    opened_threads::show(app, &state.borrow());
     // The rows next to the open one change with the list.
     app.set_previous_email_id(neighbors.0);
     app.set_next_email_id(neighbors.1);
@@ -3405,6 +3458,7 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             from_trash: false,
+            listed: Default::default(),
             archivable: Default::default(),
             archive_list: Default::default(),
         }

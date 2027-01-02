@@ -255,7 +255,12 @@ fixture_row!(MailListEntry {
     group_count,
     expanded,
     email_index,
-    email
+    email,
+    is_thread_child,
+    parent_thread_id,
+    thread_message_index,
+    thread_message_count,
+    thread_expanded
 });
 fixture_row!(AccountRow {
     id,

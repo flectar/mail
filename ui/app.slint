@@ -1587,10 +1587,12 @@ export component AppWindow inherits Window {
     callback message_action_for_email(int, string);
     callback bulk_message_action(string);
     callback toggle_mail_group(string);
+    callback toggle_thread_expanded(int);
     callback empty_trash(int);
-    // The row of the open conversation, and the account whose Trash the list
-    // is, 0 for every account's. -1 for none. What is on screen can still be
-    // the one before for a moment.
+    // The row of the open conversation, or of the message of it that is marked
+    // in the list, and the account whose Trash the list is, 0 for every
+    // account's. -1 for none. What is on screen can still be the one before
+    // for a moment.
     callback open_mail_row() -> int;
     callback open_trash() -> int;
     // Mark everything a mailbox lists as read, by its scope key (#234).
@@ -1794,6 +1796,8 @@ export component AppWindow inherits Window {
     callback drain-message-load-updates();
     callback drain-read-updates();
     callback drain-navigation-updates();
+    // Conversations opened in the list were read.
+    callback drain-opened-threads();
     callback drain-action-updates();
     callback drain-favicon-updates();
     callback drain-profile-avatar-updates();
@@ -3361,6 +3365,7 @@ export component AppWindow inherits Window {
                 else { root.bulk_message_action(action); }
             }
             toggle_mail_group(key) => { root.toggle_mail_group(key); }
+            toggle_thread_expanded(id) => { root.toggle_thread_expanded(id); }
             request_empty_trash(account-id) => { root.confirm-trash-deletion("empty", account-id); }
             request_mark_all_read(scope, name) => { root.ask-to-mark-all-read(scope, name); }
             set_email_checked(id, checked) => { root.set_email_checked(id, checked); }
@@ -4247,6 +4252,8 @@ export component AppWindow inherits Window {
                 : @tr("Permanently delete all messages in this account’s Trash?")
             : root.trash-delete-kind == "bulk"
                 ? @tr("Permanently delete the selected conversations from Trash?")
+            : root.trash-delete-id < -1
+                ? @tr("Permanently delete this message from Trash?")
                 : @tr("Permanently delete this conversation from Trash?");
         detail: @tr("This action cannot be undone.");
         confirm-label: root.trash-delete-kind == "empty" ? @tr("Empty Trash") : @tr("Delete permanently");

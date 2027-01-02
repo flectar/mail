@@ -16,6 +16,8 @@ struct PageRequest {
     /// The conversation the reader shows, which a refresh looks for when
     /// its rows leave it out.
     open: Option<i32>,
+    /// The conversations opened in the list, whose messages are read along.
+    opened: Vec<crate::mail::OpenedRow>,
     /// The message to read along, for it to show with the list, and how long
     /// the list waits for it.
     opens: Opens,
@@ -487,7 +489,10 @@ pub(super) fn register(
                         .load_page_from_row(request.scope, row, request.limit)
                         .await
                 }
-            }?;
+            };
+            let mut page = page?;
+            let opened = request.opened.clone();
+            request.core.read_opened_along(&mut page, opened).await;
             let opens = Box::pin(read_along(&request, &page));
             let opens = tokio::time::timeout_at(request.opens_until.into(), opens).await;
             Ok((page, opens.unwrap_or_default()))
@@ -539,7 +544,10 @@ pub(super) fn register(
     });
     answer_send_trash(app, state);
     let open_state = Rc::clone(state);
-    app.on_open_mail_row(move || open_state.borrow().selected_id.unwrap_or(-1));
+    app.on_open_mail_row(move || {
+        let state = open_state.borrow();
+        state.marked_row().map_or(-1, |row| row.id)
+    });
     let open_state = Rc::clone(state);
     app.on_open_trash(move || match open_state.borrow().scope {
         Scope::Unified(StandardMailbox::Trash) => 0,
@@ -1066,6 +1074,7 @@ fn load_from(
             limit: refresh_limit(rows.unwrap_or(loaded_rows(&state)), &state.query),
             from,
             open: kept_conversation(&state).filter(|_| preserve),
+            opened: state.opened_threads.to_read(&state.messages),
             opens,
             // Without its message a list still has the time to show at once.
             opens_until: until - one_step / 5,
@@ -1202,6 +1211,7 @@ fn show_page(
     let (replace, moved) = projection.unwrap();
     if replace {
         let mut now = state.borrow_mut();
+        now.opened_threads.refresh(page.opened, &page.messages);
         now.messages = page.messages;
         now.list_order = page.order;
         now.window_start = page.start;
