@@ -3186,7 +3186,8 @@ fn newer_than_copy(copy: &StoredTimes, sequence: i64, dtstamp: Option<i64>) -> b
 /// Outlook has, where it is at the time stored, and one that a message moved
 /// after its copy was written (see [`newer_than_copy`]). The last stays only
 /// when its time isn't the copy's on this device's clock. Otherwise the
-/// message changed something else, such as its end.
+/// message changed something else, such as its end. When its time is that of
+/// the message on this device's clock, it takes the message's.
 pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
     let ids = conn
         .prepare(
@@ -3204,7 +3205,7 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
         // Without an organizer it is the user's to change, wherever it is from.
         "SELECT ical_uid, starts_at, ends_at, ical_raw,
                 calendar_id IS NULL AND (is_local = 1 OR COALESCE(organizer, '') = ''),
-                sequence, dtstamp, edited_fields, all_day
+                sequence, dtstamp, edited_fields, all_day, message_id
          FROM calendar_events WHERE id = ?1",
     )?;
     let mut waiting = conn.prepare(
@@ -3216,8 +3217,8 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
     // The events of one file all have it as their copy.
     let mut file = (String::new(), None);
     for id in ids {
-        let (uid, starts_at, ends_at, raw, on_device, sequence, dtstamp, edited, all_day) = stored
-            .query_row([id], |row| {
+        let (uid, starts_at, ends_at, raw, on_device, sequence, dtstamp, edited, all_day, message) =
+            stored.query_row([id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, i64>(1)?,
@@ -3228,6 +3229,7 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
                     row.get::<_, Option<i64>>(6)?,
                     EditedFields::from_bits(row.get(7)?),
                     row.get::<_, bool>(8)?,
+                    row.get::<_, Option<i64>>(9)?,
                 ))
             })?;
         if raw != file.0 {
@@ -3237,15 +3239,36 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
         let (raw, Some(copy)) = (&file.0, &file.1) else {
             continue;
         };
-        let Some(read) = copy.times(&uid, starts_at) else {
+        let Some(mut read) = copy.times(&uid, starts_at) else {
             continue;
         };
-        let changed = edited.any(EditedFields::TIMES) || newer_than_copy(&read, sequence, dtstamp);
+        let moved_here = edited.any(EditedFields::TIMES);
+        let mut changed = moved_here || newer_than_copy(&read, sequence, dtstamp);
+        let mut by_message = false;
+        if !read.read_here && changed && !moved_here && !on_device {
+            let message = match message {
+                Some(message) => message_calendar_entry(conn, message)?,
+                None => None,
+            };
+            let Some(new) = message
+                .and_then(|(_, calendar)| StoredCopy::with_windows_names(&calendar))
+                .and_then(|calendar| calendar.times(&uid, starts_at))
+                .filter(|new| new.read_here)
+            else {
+                continue;
+            };
+            (read, changed, by_message) = (new, false, true);
+        }
         if (!read.read_here && (on_device || changed)) || all_day != read.all_day {
             continue;
         }
         let ends_now = read.end_now(starts_at, ends_at, changed);
-        let copy = read.renamed(raw, &uid);
+        // How far the clock was from the dates of an older copy isn't known.
+        let copy = if by_message {
+            None
+        } else {
+            read.renamed(raw, &uid)
+        };
         if copy.is_some() || (read.starts_at, ends_now) != (starts_at, ends_at) {
             conn.execute(
                 "UPDATE calendar_events SET starts_at = ?2, ends_at = ?3,

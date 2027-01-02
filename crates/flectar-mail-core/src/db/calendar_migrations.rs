@@ -2236,6 +2236,110 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_meeting_takes_the_windows_zone_its_newer_message_names() {
+        const MINUTE: i64 = 60_000;
+        let mut conn = before_windows_times();
+        let pacific = |day: &str, hour: u32| {
+            format!(
+                "DTSTART;TZID=Pacific Standard Time:{day}T{hour}0000\r\n\
+                 DTEND;TZID=Pacific Standard Time:{day}T{hour}3000"
+            )
+        };
+        let defined = format!(
+            "{}\r\nEND:VEVENT\r\nBEGIN:VTIMEZONE\r\nTZID:Pacific Standard Time\r\n\
+             BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:-0800\r\n\
+             TZOFFSETTO:-0800\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:other",
+            pacific("20270105", 14)
+        );
+        let moved = Some(pacific("20270105", 14));
+        // The first message had it at ten, and the next one at two.
+        let here = at("20270105T140000");
+        let right = at("20270105T220000Z");
+        let elsewhere = at("20270107T123000Z");
+        let rule = "\r\nRRULE:FREQ=WEEKLY\r\nEXDATE:20270119T100000Z";
+        // (name, its message's event, more columns, stored, then)
+        let rows = [
+            ("moved", moved.clone(), "", here, right),
+            (
+                "series",
+                Some(pacific("20270105", 14) + rule),
+                "",
+                here,
+                right,
+            ),
+            ("defined", Some(defined), "", here, here),
+            ("message gone", None, "", here, here),
+            ("moved again", moved.clone(), "", elsewhere, elsewhere),
+            (
+                "by hand",
+                moved,
+                ", dirty = 1, edited_fields = 8",
+                here,
+                here,
+            ),
+        ];
+        let copy = |name: &str| {
+            let more = if name == "series" { rule } else { "" };
+            let times = format!("SEQUENCE:1\r\n{}{more}", pacific("20270105", 10));
+            calendar_with(&[(name, &times)])
+        };
+        for (message, (name, event, more, stored, _)) in rows.iter().enumerate() {
+            store(
+                &conn,
+                name,
+                &copy(name),
+                &format!(
+                    "sequence = 2, message_id = {message}, organizer = 'host@example.com',
+                     starts_at = {stored}, ends_at = {stored} + {}{more}",
+                    30 * MINUTE
+                ),
+            );
+            if let Some(event) = event {
+                conn.execute(
+                    "INSERT INTO message_calendars (message_id, account_id, calendar)
+                     VALUES (?1, 1, ?2)",
+                    rusqlite::params![
+                        message as i64,
+                        calendar_with(&[(*name, &format!("SEQUENCE:2\r\n{event}"))])
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        conn.execute(
+            "INSERT INTO pending_actions (account_id, kind, payload, created_at)
+             SELECT 1, 'cal_answer', json_object('eventId', id, 'occurrence', ?1), 1
+             FROM calendar_events WHERE ical_uid = 'series'",
+            [at("20270112T140000")],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, WINDOWS_TIMES).unwrap();
+        let now: Vec<_> = rows
+            .iter()
+            .map(|(name, _, _, _, start)| ((*name).to_owned(), *start, Some(start + 30 * MINUTE)))
+            .collect();
+        assert_eq!(times(&conn), now);
+        // The date still to be answered follows the message. Those left out of
+        // the older copy stay.
+        let occurrence: i64 = conn
+            .query_row(
+                "SELECT json_extract(payload, '$.occurrence') FROM pending_actions",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(occurrence, at("20270112T220000Z"));
+        let kept: String = conn
+            .query_row(
+                "SELECT ical_raw FROM calendar_events WHERE ical_uid = 'series'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, copy("series"));
+    }
+
+    #[test]
     fn a_date_left_out_never_changes_places_with_its_neighbour() {
         let mut conn = before_windows_times();
         // Twice or three times a day, an hour apart, or once.
