@@ -1536,6 +1536,36 @@ fn a_message_shows_as_text_only_while_its_reader_is_too_narrow() {
     view.app.hide().unwrap();
 }
 
+#[test]
+fn zoom_keeps_reading_position() {
+    let mut message = blocks_message();
+    let paragraph = "Some words to wrap across several lines of the reader. ".repeat(8);
+    let before = format!("<p>{paragraph}</p>").repeat(40);
+    message.html = Some(format!("{before}<p>Reading here</p>{before}"));
+    let view = SoftwareReader::new(vec![message]);
+    view.render();
+    let marker = || {
+        view.renderer
+            .borrow_mut()
+            .find("Reading here", 0)
+            .2
+            .unwrap()
+    };
+    let ui = view.app.global::<ReaderUi>();
+    ui.set_email_scroll_y(-marker());
+    view.paint();
+    for command in ["zoom-in", "zoom-in", "zoom-out", "zoom-reset"] {
+        view.app
+            .global::<EmailReader>()
+            .invoke_command(command.into());
+        view.paint();
+        let top = -ui.get_email_scroll_y();
+        let y = marker();
+        assert!((top - y).abs() < 2.0, "{command}: top {top}, marker {y}");
+    }
+    view.app.hide().unwrap();
+}
+
 /// A message is loaded again when its remote images are allowed, say. It goes
 /// on showing the same part, which the pane has no reason to tell again.
 #[test]
