@@ -197,6 +197,9 @@ export global ComposerUi {
     in property <int> external-editor-focus: 0;
     callback open-external-editor();
     callback finish-external-editor();
+    // The message closes while the editor has it. True when it went to Drafts
+    // or says why it can't, false when nothing was saved there.
+    callback close-external-editor() -> bool;
     callback leave-external-editor();
     callback pick-attachments();
     // Pick when the message goes out, or reminds the user, in this window.
@@ -445,6 +448,7 @@ export component BoundComposer inherits EmailComposer {
     external-editor-focus: ComposerUi.external-editor-focus;
     open-external-editor => { ComposerUi.open-external-editor(); }
     finish-external-editor => { ComposerUi.finish-external-editor(); }
+    close-external-editor => { return ComposerUi.close-external-editor(); }
     leave-external-editor => { ComposerUi.leave-external-editor(); }
     schedule-send => { ComposerUi.schedule-send(); }
     remind => { ComposerUi.remind(); }

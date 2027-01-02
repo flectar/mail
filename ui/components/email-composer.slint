@@ -270,6 +270,7 @@ export component EmailComposer inherits Rectangle {
     in property <int> external-editor-focus: 0;
     callback open-external-editor();
     callback finish-external-editor();
+    callback close-external-editor() -> bool;
     callback leave-external-editor();
     // What sending asks first: "subject", or "attachment" with the keyword
     // the message mentions. Answered "send", "attach" or "cancel".
@@ -635,7 +636,10 @@ export component EmailComposer inherits Rectangle {
             TemplateForm.ask(TemplateExit.composer);
             return;
         }
-        if (root.has-content) {
+        if root.external-editor-open && root.close-external-editor() {
+            return;
+        }
+        if (root.has-content || root.external-editor-open) {
             // An end of the app that waited for an answer about it is off.
             root.signature-answered(false);
             root.cursor-stays = TextInputInterface.text-input-focused;

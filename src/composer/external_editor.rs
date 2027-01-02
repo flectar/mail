@@ -58,6 +58,8 @@ pub(super) struct Active {
     /// The last text written to or read from `file`, to tell whether it
     /// changed since.
     last_text: String,
+    /// The editor saved something.
+    has_saved: bool,
     /// The note beside the folder says so. It waits until the message is
     /// kept with that text, as the file has it until then.
     is_noted: bool,
@@ -785,6 +787,7 @@ impl ComposeSession {
             file,
             abort: task.abort_handle(),
             last_text: initial_text,
+            has_saved: false,
             is_noted: false,
             is_left: false,
             account_id: i64::from(host.ui().get_account_id()),
@@ -835,12 +838,12 @@ impl ComposeSession {
     /// Whether the text belongs to an external editor for now, whose next save
     /// replaces all of it.
     #[cfg(desktop)]
-    pub(super) fn is_edited_outside(&self) -> bool {
+    pub(crate) fn is_edited_outside(&self) -> bool {
         self.external_editor.borrow().is_some() && !self.takes_external_save.get()
     }
 
     #[cfg(mobile)]
-    pub(super) fn is_edited_outside(&self) -> bool {
+    pub(crate) fn is_edited_outside(&self) -> bool {
         false
     }
 
@@ -881,6 +884,42 @@ impl ComposeSession {
         if let Some(active) = self.external_editor.borrow_mut().take() {
             active.leave_to_next_start();
         }
+    }
+
+    /// Closing the message while an external editor has it: what was saved
+    /// there goes to Drafts, as the editor may be open with it. False when
+    /// nothing was, so that closing asks.
+    #[cfg(desktop)]
+    pub(super) fn close_external_editor(self: &Rc<Self>) -> bool {
+        let has_saved = self
+            .external_editor
+            .borrow()
+            .as_ref()
+            .is_some_and(|active| {
+                active.has_saved
+                    || match read_saved(&active.file) {
+                        Saved::Text(text) => !text.is_empty() && text != active.last_text,
+                        Saved::Unreadable => true,
+                        Saved::Gone => false,
+                    }
+            });
+        if !has_saved {
+            return false;
+        }
+        self.save_to_drafts();
+        if self.disposed.get()
+            && let Some(app) = self
+                .composers()
+                .and_then(|composers| composers.app.upgrade())
+        {
+            crate::undo::warn(&app, mailto_links::saved_previous_notice());
+        }
+        true
+    }
+
+    #[cfg(mobile)]
+    pub(super) fn close_external_editor(self: &Rc<Self>) -> bool {
+        false
     }
 
     /// Gives the message free as it is, and removes the editor's file.
@@ -936,6 +975,7 @@ impl ComposeSession {
         }
         if let Some(active) = self.external_editor.borrow_mut().as_mut() {
             active.last_text.clone_from(&text);
+            active.has_saved = true;
             active.is_noted = false;
         }
         self.takes_external_save.set(true);
@@ -1689,6 +1729,89 @@ mod tests {
         session.host().unwrap().ui().invoke_open_external_editor();
         let file = file_of(&session);
         (session, file)
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn a_message_in_the_editor_stays_for_a_new_message_and_a_mail_link() {
+        let (setup, _events) = super::super::tests::setup_that_waits();
+        let app = &setup.app;
+        notices(&setup);
+        // Nothing was written yet, so it would count as blank.
+        let (session, file) = in_editor(app, &setup.composers);
+        let ui = app.global::<ComposerUi>();
+        assert!(!session.is_blank());
+
+        ui.set_minimized(true);
+        assert!(setup.composers.open(app).is_none());
+        assert!(!ui.get_minimized());
+        assert!(ui.get_external_editor_open());
+
+        app.set_startup_ready(true);
+        app.window().set_size(slint::PhysicalSize::new(1400, 900));
+        mailto_links::install(app, Rc::clone(&setup.composers));
+        mailto_links::open(app, "message", ["mailto:ana@example.test"]);
+        super::super::tests::settle(app.window());
+        assert!(!session.disposed.get());
+        assert_eq!(ui.get_to().as_str(), "");
+        assert!(file.exists());
+        assert_eq!(
+            app.global::<crate::Notice>().get_message().key,
+            "The email link will open when you close this."
+        );
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn closing_a_message_in_the_editor_keeps_what_was_saved_there() {
+        let (setup, core) = super::super::kept_drafts_tests::setup_with_core();
+        let app = &setup.app;
+        notices(&setup);
+        app.set_compose_in_window(true);
+        let (session, file) = in_editor(app, &setup.composers);
+        let host = session.host().unwrap();
+        let (ui, window) = (host.ui(), host.window());
+        window.set_size(slint::PhysicalSize::new(1400, 900));
+        super::super::tests::settle(window);
+        let close = || window.dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        // Nothing to keep, so closing asks.
+        close();
+        super::super::tests::settle(window);
+        super::super::tests::click_button(window, "Keep");
+        super::super::tests::settle(window);
+        assert!(!session.disposed.get());
+
+        std::fs::write(&file, b"Gr\xfc\xdfe").unwrap();
+        close();
+        assert!(!session.disposed.get());
+        assert!(ui.get_external_editor_unreadable());
+
+        // A save of this moment goes along.
+        std::fs::write(&file, "Written for ten minutes\n").unwrap();
+        close();
+        assert!(session.disposed.get());
+        assert!(!file.exists());
+        let drafts = super::super::kept_drafts_tests::drafts(&setup, &core);
+        let [draft] = drafts[..] else {
+            panic!("{drafts:?}");
+        };
+        let (text, _) = super::super::kept_drafts_tests::html_of(&setup, &core, draft);
+        assert_eq!(text, "Written for ten minutes");
+        assert_eq!(
+            app.global::<crate::Notice>().get_message().key,
+            "The message you were writing was saved to Drafts."
+        );
+    }
+
+    /// Shows the notices of the main window.
+    #[cfg(all(desktop, unix))]
+    fn notices(setup: &super::super::tests::Setup) {
+        crate::undo::install(
+            &setup.app,
+            &setup.composers.state,
+            setup._runtime.handle(),
+            ExternalUrlOpener::default(),
+        );
     }
 
     #[cfg(all(desktop, unix))]

@@ -2037,6 +2037,11 @@ the editor's full path, such as `/opt/homebrew/bin/code`. Each device keeps its
 own command. The Flatpak and the snap can't start other programs, so the setting
 isn't there.
 
+Closing the message while the editor has it puts what you saved into Drafts. An
+email link you click meanwhile opens once the message is closed. What you save
+after Flectar Mail let go of the file, as when it quit before your editor did, is
+in Drafts at the next start as a message of its own.
+
 If a message can't be sent, the notice says why, the message stays in Drafts,
 and **Open draft** brings it back to fix and send again. A server can also take
 a message and refuse some of its recipients. The notice then names them with the

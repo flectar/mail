@@ -1427,6 +1427,11 @@ impl Composers {
                 app.set_render_status(UiMessage::plain("Sending message…"));
                 return None;
             }
+            // Its banner says why it stays: the editor goes on saving into it.
+            if previous.is_edited_outside() {
+                previous.bring_forward();
+                return None;
+            }
             // A minimized message waited while the user went on with the
             // app. It goes to Drafts rather than away.
             if previous.is_minimized() && !previous.is_blank() {
@@ -2878,6 +2883,12 @@ impl ComposeSession {
 
     /// Keep the message in Drafts, which closes it once saved.
     fn save_to_drafts(self: &Rc<Self>) {
+        // What an external editor saved a moment ago goes along. One that
+        // can't be read keeps the message open and says so.
+        self.finish_external_editor();
+        if self.is_edited_outside() {
+            return;
+        }
         let Some(host) = self.host() else {
             return;
         };
@@ -3501,8 +3512,12 @@ impl ComposeSession {
     }
 
     /// Nothing the user wrote: empty fields, no attachments, and at most the
-    /// signature the composer inserted.
+    /// signature the composer inserted. What an external editor holds may be
+    /// more than is here.
     pub(super) fn is_blank(&self) -> bool {
+        if self.is_edited_outside() {
+            return false;
+        }
         let Some(host) = self.host() else {
             return true;
         };
@@ -3745,6 +3760,11 @@ impl ComposeSession {
             if let Some(session) = weak.upgrade() {
                 session.finish_external_editor();
             }
+        });
+        let weak = self.reference();
+        ui.on_close_external_editor(move || {
+            weak.upgrade()
+                .is_some_and(|session| session.close_external_editor())
         });
         let weak = self.reference();
         ui.on_leave_external_editor(move || {

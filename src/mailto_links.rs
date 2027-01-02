@@ -393,8 +393,8 @@ enum Room {
     /// What the user was writing went to Drafts.
     Saved,
     /// The open message is sending, waits for files that a draft would lose,
-    /// or could not be saved, or it is a signature or a template. The link
-    /// opens when that is over.
+    /// or could not be saved, an external editor has it, or it is a signature
+    /// or a template. The link opens when that is over.
     Busy,
     /// The open message's sender identity is still loading, as right after
     /// another link opened it; saving it now would fail.
@@ -413,8 +413,8 @@ fn make_room(app: &AppWindow, composers: &Rc<composer::Composers>, shared: bool)
     if ui.get_sending() {
         return Room::Busy;
     }
-    // Neither has a draft to go to.
-    if session.writes_signature() || session.writes_template() {
+    // Neither has a draft to go to, and an external editor goes on saving into its message.
+    if session.writes_signature() || session.writes_template() || session.is_edited_outside() {
         tell_waiting(app, &ui, until_closed(shared));
         return Room::Busy;
     }
@@ -462,7 +462,8 @@ fn tell_waiting(app: &AppWindow, ui: &ComposerUi<'_>, notice: UiMessage) {
     }
 }
 
-/// For a message that couldn't be saved, and a signature or a template.
+/// For a message that couldn't be saved or that an external editor has, and a
+/// signature or a template.
 fn until_closed(shared: bool) -> UiMessage {
     if shared {
         UiMessage::plain("What you shared will open when you close this.")
