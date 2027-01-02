@@ -536,6 +536,9 @@ fn inherit_fields(ev: &mut graph::DeltaEvent, source: &graph::DeltaEvent) {
     if !ev.provided.categories {
         ev.editor.categories = source.editor.categories.clone();
     }
+    if !ev.provided.zones {
+        ev.editor.zones.clone_from(&source.editor.zones);
+    }
 }
 
 /// A later delta can send just the fields changed on one instance.
@@ -669,6 +672,20 @@ async fn persist_upserts(
                 &ev.id,
                 &ics.uid,
             )?;
+            // Outlook names the zone that an event was made in. One made here
+            // stays in the zone it was given since.
+            let given = |raw: &str, uid: &str| crate::calendar::editor::read(raw, uid, None).zones;
+            let zones = match &master {
+                Some(master) => master
+                    .ical_raw
+                    .as_deref()
+                    .and_then(|raw| given(raw, &master.ical_uid)),
+                None => repo::calendar::graph_copy_made_here(&tx, calendar_id, &ev.id)?
+                    .and_then(|(raw, uid)| given(&raw?, &uid)),
+            };
+            if zones.is_some() {
+                ev.editor.zones = zones;
+            }
             let raw = graph_event_copy(&ics, &ev.editor)?;
             let inserted = repo::calendar::upsert_remote(
                 &tx,

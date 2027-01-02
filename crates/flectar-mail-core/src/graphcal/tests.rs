@@ -1800,6 +1800,82 @@ async fn incremental_occurrence_without_master_in_delta_fetches_series_master() 
     assert_eq!(requests[1].path, "/v1.0/me/events/master-inc");
 }
 
+/// An occurrence comes without a zone and takes its series'. An event made here keeps the
+/// zone it was given since, as Outlook goes on naming the one it was made in.
+#[tokio::test]
+async fn outlook_events_keep_their_time_zones() {
+    let (_temp, core) = core().await;
+    let event = |id: &str, kind: &str, zone: Option<&str>| {
+        let mut event = json!({
+            "id": id,
+            "type": kind,
+            "iCalUId": format!("{id}@outlook"),
+            "subject": id,
+            "start": {"dateTime": "2026-12-09T09:00:00", "timeZone": "UTC"},
+            "end": {"dateTime": "2026-12-09T10:00:00", "timeZone": "UTC"},
+        });
+        if let Some(zone) = zone {
+            event["originalStartTimeZone"] = zone.into();
+            event["originalEndTimeZone"] = zone.into();
+        }
+        event
+    };
+    let mut occurrence = event("weekly-1", "occurrence", None);
+    occurrence["seriesMasterId"] = "weekly".into();
+    let page = json!({
+        "value": [
+            event("weekly", "seriesMaster", Some("Tokyo Standard Time")),
+            occurrence,
+            event("single", "singleInstance", Some("Eastern Standard Time")),
+        ],
+        "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/after",
+    });
+    let mock = MockGraph::start(vec![Response::json(page.clone()), Response::json(page)]).await;
+    let zones = || async {
+        core.calendar_db
+            .read(|conn| {
+                let mut zones = Vec::new();
+                for event in repo::calendar::list_range(conn, 0, i64::MAX / 2)? {
+                    let row = repo::calendar::sync_row_for(conn, event.id)?.unwrap();
+                    let raw = row.ical_raw.unwrap();
+                    let read = crate::calendar::editor::graph_event_details(&raw).zones;
+                    zones.push((event.summary.unwrap(), read.unwrap().start));
+                }
+                zones.sort();
+                Ok(zones)
+            })
+            .await
+            .unwrap()
+    };
+    let named = |title: &str, zone: &str| (title.to_owned(), zone.to_owned());
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        zones().await,
+        [
+            named("single", "America/New_York"),
+            named("weekly-1", "Asia/Tokyo")
+        ]
+    );
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE calendar_events SET is_local = 1,
+                     ical_raw = replace(ical_raw, 'America/New_York', 'Europe/Madrid')
+                 WHERE caldav_href = 'single'",
+                [],
+            )?;
+            repo::caldav::set_sync_state(conn, 1, None, None, 1000)
+        })
+        .await
+        .unwrap();
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1", &[])
+        .await
+        .unwrap();
+    assert_eq!(zones().await[0], named("single", "Europe/Madrid"));
+}
+
 #[tokio::test]
 async fn incremental_master_lookup_handles_404_and_propagates_server_error() {
     let (_temp, core) = core().await;

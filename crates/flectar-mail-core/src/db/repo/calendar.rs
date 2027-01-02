@@ -1898,6 +1898,24 @@ pub(crate) fn synced_graph_occurrence(
         .optional()?)
 }
 
+/// The copy and the UID of the event `graph_id` of an Outlook calendar, when
+/// it was made on this device.
+pub(crate) fn graph_copy_made_here(
+    conn: &Connection,
+    calendar_id: i64,
+    graph_id: &str,
+) -> Result<Option<(Option<String>, String)>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT ical_raw, ical_uid FROM calendar_events
+             WHERE calendar_id = ?1 AND caldav_href = ?2 AND is_local = 1",
+        )?
+        .query_row(params![calendar_id, graph_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?)
+}
+
 /// A Graph master authored on this device. UID or organizer equality is
 /// deliberately insufficient: only the server ID saved after our own create,
 /// in this exact calendar, proves that an occurrence may edit this master.

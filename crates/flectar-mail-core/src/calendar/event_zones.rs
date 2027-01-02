@@ -104,6 +104,31 @@ pub(super) fn of(component: &Component) -> Option<EventZones> {
     (named || end != UTC).then_some(EventZones { start, end })
 }
 
+/// The zones that Outlook names for the start and the end of an event. None
+/// for one made in UTC, and for a zone that only its mailbox knows.
+pub(crate) fn of_outlook(start: Option<&str>, end: Option<&str>) -> Option<EventZones> {
+    let name = |zone: Option<&str>| crate::exchange::time_zone::named(zone?).map(|(name, _)| name);
+    let start = name(start)?;
+    let end = name(end).unwrap_or_else(|| start.clone());
+    let utc = |zone: &str| matches!(zone, UTC | "UTC");
+    (!utc(&start) || !utc(&end)).then_some(EventZones { start, end })
+}
+
+/// The property `name` with the moment `ms` on the clocks of `zone`, or in
+/// UTC where they don't tell it from an hour later.
+pub(super) fn property(name: &str, zone: Option<&str>, ms: i64) -> (String, String) {
+    zone.and_then(|zone| {
+        let wall = wall(zone, ms)?;
+        (instant(zone, wall)? == ms).then(|| {
+            (
+                format!("{name};TZID={zone}"),
+                wall.format("%Y%m%dT%H%M%S").to_string(),
+            )
+        })
+    })
+    .unwrap_or_else(|| (name.to_owned(), fmt_utc(ms)))
+}
+
 /// Whether some of a series' dates are named by their start, which another
 /// zone would leave without the date they stand for.
 pub(super) fn kept(parts: &CalendarParts, uid: &str, zones: &Zones) -> bool {
@@ -234,6 +259,64 @@ mod tests {
 
     fn read(raw: &str) -> Option<EventZones> {
         super::super::editor::read(raw, "one", None).zones
+    }
+
+    #[test]
+    fn outlooks_names_say_the_zones_of_its_events() {
+        let of = |start, end| of_outlook(Some(start), Some(end));
+        assert_eq!(
+            of("Eastern Standard Time", "Romance Standard Time"),
+            Some(zones("America/New_York", "Europe/Paris"))
+        );
+        assert_eq!(
+            of_outlook(Some("Asia/Tokyo"), None),
+            Some(zones("Asia/Tokyo", "Asia/Tokyo"))
+        );
+        assert_eq!(of("UTC", "UTC"), None);
+        assert_eq!(of("tzone://Microsoft/Utc", "UTC"), None);
+        assert_eq!(of("tzone://Microsoft/Custom", "UTC"), None);
+        assert_eq!(of_outlook(None, None), None);
+    }
+
+    /// The copy of an event from Outlook is in its zones, at the same moments.
+    #[test]
+    fn an_outlook_events_copy_is_in_its_zones() {
+        let copy = |starts_at_ms, zones| {
+            let event = super::super::IcsEvent {
+                uid: "one".into(),
+                starts_at_ms,
+                ends_at_ms: Some(starts_at_ms + 3_600_000),
+                ..Default::default()
+            };
+            let details = super::super::editor::EventEditorDetails {
+                zones,
+                ..Default::default()
+            };
+            super::super::editor::event_copy(&event, &details).unwrap()
+        };
+        let flight = Some(zones("America/New_York", "Europe/Paris"));
+        // 2026-12-10T14:00:00Z
+        let raw = copy(1_796_911_200_000, flight.clone());
+        assert!(
+            raw.contains("DTSTART;TZID=America/New_York:20261210T090000"),
+            "{raw}"
+        );
+        assert!(
+            raw.contains("DTEND;TZID=Europe/Paris:20261210T160000"),
+            "{raw}"
+        );
+        assert_eq!(times(&raw), (1_796_911_200_000, Some(1_796_914_800_000)));
+        assert_eq!(read(&raw), flight);
+        assert_eq!(
+            super::super::editor::graph_event_details(&raw).zones,
+            flight
+        );
+        // The second of the two half past ones of the night the clocks go back.
+        let second = 1_793_514_600_000;
+        let raw = copy(second, Some(zones("America/New_York", "America/New_York")));
+        assert!(raw.contains("DTSTART:20261101T063000Z"), "{raw}");
+        assert_eq!(times(&raw), (second, Some(second + 3_600_000)));
+        assert!(copy(second, None).contains("DTEND:20261101T073000Z"));
     }
 
     #[test]

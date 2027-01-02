@@ -575,9 +575,14 @@ pub(crate) fn event_copy(event: &super::IcsEvent, details: &EventEditorDetails) 
             super::push_prop(&mut raw, "DTEND;VALUE=DATE", &super::fmt_utc_date(end));
         }
     } else {
-        super::push_prop(&mut raw, "DTSTART", &super::fmt_utc(event.starts_at_ms));
+        let zones = details.zones.as_ref();
+        let start = zones.map(|zones| zones.start.as_str());
+        let (name, value) = super::event_zones::property("DTSTART", start, event.starts_at_ms);
+        super::push_prop(&mut raw, &name, &value);
         if let Some(end) = event.ends_at_ms {
-            super::push_prop(&mut raw, "DTEND", &super::fmt_utc(end));
+            let zone = zones.map(|zones| zones.end.as_str());
+            let (name, value) = super::event_zones::property("DTEND", zone, end);
+            super::push_prop(&mut raw, &name, &value);
         }
     }
     for (name, value) in [
@@ -633,7 +638,10 @@ pub(crate) fn graph_event_details(raw: &str) -> EventEditorDetails {
         .components
         .iter()
         .find(|component| component.kind == "VEVENT")
-        .map(|component| values(component, google))
+        .map(|component| EventEditorDetails {
+            zones: super::event_zones::of(component),
+            ..values(component, google)
+        })
         .unwrap_or_default()
 }
 

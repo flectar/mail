@@ -1285,6 +1285,7 @@ pub(crate) struct DeltaFields {
     pub meeting: bool,
     pub reminder: bool,
     pub categories: bool,
+    pub zones: bool,
 }
 
 /// One attendee of a delta event.
@@ -1500,6 +1501,10 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
                 .and_then(|v| v.as_str())
                 .map(str::to_owned),
             rrule: None,
+            zones: crate::calendar::event_zones::of_outlook(
+                s(&["originalStartTimeZone"]).as_deref(),
+                s(&["originalEndTimeZone"]).as_deref(),
+            ),
             ..Default::default()
         },
         location,
@@ -1529,6 +1534,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
                 || v.get("isOnlineMeeting").and_then(|v| v.as_bool()) == Some(false),
             reminder: has("isReminderOn"),
             categories: has("categories"),
+            zones: has("originalStartTimeZone"),
         },
         id,
     })
