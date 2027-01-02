@@ -1282,6 +1282,9 @@ export component FunctionalCalendarView inherits Rectangle {
                 }
                 // The time marked for a new event, over the events there.
                 if free-hours.dragging : Rectangle {
+                    private property <bool> low: self.height < 40px;
+                    private property <string> end: DateTimeFields.format-time(mod(free-hours.to, 24 * 60), DateTimeFields.revision);
+                    private property <string> both: DateTimeFields.format-time(free-hours.from, DateTimeFields.revision) + " – " + self.end;
                     x: root.time-gutter + free-hours.column * root.column-width + 5px;
                     y: free-hours.from / 60 * root.hour-height;
                     width: root.column-width - 10px;
@@ -1291,16 +1294,18 @@ export component FunctionalCalendarView inherits Rectangle {
                     border-color: root.accent-color;
                     background: root.accent-background;
                     clip: true;
+                    // How wide both times are in the one line a low mark has.
+                    line := Text { visible: false; accessible-role: none; text: parent.both; font-size: TypeScale.caption; }
                     Text {
                         x: 9px;
-                        y: parent.height < 40px ? (parent.height - self.height) / 2 : 7px;
+                        y: parent.low ? (parent.height - self.height) / 2 : 7px;
                         width: parent.width - 15px;
-                        text: DateTimeFields.format-time(free-hours.from, DateTimeFields.revision) + " – "
-                            + DateTimeFields.format-time(mod(free-hours.to, 24 * 60), DateTimeFields.revision);
+                        // The end is what a drag still changes.
+                        text: parent.low && line.preferred-width > self.width ? "– " + parent.end : parent.both;
                         color: root.title-color;
-                        font-size: parent.height < 40px ? TypeScale.caption : TypeScale.secondary;
+                        font-size: parent.low ? TypeScale.caption : TypeScale.secondary;
                         // Times with AM and PM take two lines in a narrow day.
-                        wrap: parent.height < 40px ? no-wrap : word-wrap;
+                        wrap: parent.low ? no-wrap : word-wrap;
                         overflow: elide;
                     }
                 }

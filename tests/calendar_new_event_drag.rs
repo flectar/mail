@@ -3,6 +3,7 @@
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
@@ -192,6 +193,21 @@ impl Page {
         }
     }
 
+    /// What the marked time says.
+    fn mark(&self) -> Option<String> {
+        let inner = WindowInner::from_pub(self.ui.window());
+        ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            let label = item.accessible_string_property(AccessibleStringProperty::Label);
+            // The title of the week has such a dash too.
+            match label.filter(|label| label.contains("– ") && !label.contains("Dec")) {
+                Some(label) if item.accessible_role() == AccessibleRole::Text => {
+                    ControlFlow::Break(label.to_string())
+                }
+                _ => ControlFlow::Continue(()),
+            }
+        })
+    }
+
     /// The middle of a day at these minutes, measured from the event, which
     /// starts at 10:00 on the first day.
     fn at(&self, day: usize, minutes: f32) -> LogicalPosition {
@@ -291,6 +307,33 @@ fn a_drag_marks_the_time_of_a_new_event() {
     page.press(at);
     page.release(at);
     assert!(page.asked().is_empty());
+}
+
+#[test]
+fn a_low_mark_shows_the_end_when_both_times_do_not_fit() {
+    let page = Page::new();
+    let marked = |from: f32, to: f32| {
+        page.press(page.at(2, from));
+        page.to(page.at(2, (from + to) / 2.));
+        page.to(page.at(2, to));
+        let text = page.mark();
+        page.key(Key::Escape);
+        page.release(page.at(2, to));
+        page.wait(1000);
+        text.expect("no mark")
+    };
+    assert_eq!(marked(727., 746.), "12:00 – 12:30");
+    page.ui
+        .global::<DateTimeFields>()
+        .on_format_time(|minutes, _| {
+            format!("{}:{:02} in the day", minutes / 60, minutes % 60).into()
+        });
+    assert_eq!(marked(727., 746.), "– 12:30 in the day");
+    assert_eq!(
+        marked(727., 836.),
+        "12:00 in the day – 14:00 in the day",
+        "a high mark has lines for both"
+    );
 }
 
 /// A mouse that slips by up to 8 px still clicks, which selects the day, and
