@@ -2541,3 +2541,126 @@ fn a_begun_reply_stays_in_another_layout() {
     mail.settle();
     assert!(!card(), "under another message");
 }
+
+fn hold(window: &slint::Window, key: impl Into<slint::SharedString>, repeats: usize) {
+    let text = key.into();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    for _ in 0..repeats {
+        window.dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() });
+    }
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn hold_chord(
+    window: &slint::Window,
+    modifier: slint::platform::Key,
+    key: impl Into<slint::SharedString>,
+    repeats: usize,
+) {
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: modifier.into(),
+    });
+    hold(window, key, repeats);
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: modifier.into(),
+    });
+}
+
+/// Holding a mail shortcut acts once per press, while message navigation and
+/// reader zoom continue repeating (#2245).
+#[test]
+fn held_mail_shortcuts_act_once_while_navigation_and_zoom_repeat() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailViewKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(1200, 600));
+    let mut entries = (1..=5).map(message).collect::<Vec<_>>();
+    entries[0].email.unread = true;
+    ui.set_emails(ModelRc::new(VecModel::from(
+        entries
+            .iter()
+            .map(|entry| entry.email.clone())
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_entries(ModelRc::new(VecModel::from(entries)));
+
+    let selected = Rc::new(RefCell::new(Vec::<i32>::new()));
+    let opened = selected.clone();
+    ui.on_selected(move |id| opened.borrow_mut().push(id));
+
+    let acted = Rc::new(RefCell::new(Vec::<(i32, String)>::new()));
+    let log = acted.clone();
+    ui.on_acted(move |id, action| log.borrow_mut().push((id, action.into())));
+    let log = acted.clone();
+    ui.on_acted_on_open(move |action| log.borrow_mut().push((0, action.into())));
+
+    let composed = Rc::new(Cell::new(0usize));
+    let count = composed.clone();
+    ui.on_composed(move || count.set(count.get() + 1));
+
+    let labels = Rc::new(RefCell::new(Vec::<(i32, i32)>::new()));
+    let log = labels.clone();
+    ui.global::<LabelKeys>()
+        .on_press(move |number, row| log.borrow_mut().push((number, row)));
+    let log = labels.clone();
+    ui.global::<LabelKeys>()
+        .on_press_shown(move |number| log.borrow_mut().push((number, 0)));
+
+    let reader_commands = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = reader_commands.clone();
+    ui.global::<EmailReader>()
+        .on_command(move |cmd| log.borrow_mut().push(cmd.into()));
+
+    let take_acted = || std::mem::take(&mut *acted.borrow_mut());
+    let take_selected = || std::mem::take(&mut *selected.borrow_mut());
+    let take_labels = || std::mem::take(&mut *labels.borrow_mut());
+    let take_commands = || std::mem::take(&mut *reader_commands.borrow_mut());
+
+    ui.show().unwrap();
+    ui.invoke_focus_list();
+
+    // Holding one-shot shortcuts in the mail list acts once per press.
+    hold(ui.window(), "a", 3);
+    assert_eq!(take_acted(), [(1, "archive".to_owned())]);
+    hold(ui.window(), "s", 3);
+    assert_eq!(take_acted(), [(2, "star".to_owned())]);
+    hold(ui.window(), Key::Delete, 3);
+    assert_eq!(take_acted(), [(2, "trash".to_owned())]);
+    hold(ui.window(), "m", 3);
+    assert_eq!(take_acted(), [(3, "mark_unread".to_owned())]);
+    hold(ui.window(), "1", 3);
+    assert_eq!(take_labels(), [(1, 3)]);
+    hold_chord(ui.window(), Key::Control, "n", 3);
+    assert_eq!(composed.replace(0), 1);
+
+    // Holding navigation keys in the mail list keeps stepping across messages.
+    take_selected();
+    hold(ui.window(), Key::DownArrow, 1);
+    assert_eq!(take_selected(), [4, 5]);
+    hold(ui.window(), Key::UpArrow, 2);
+    assert_eq!(take_selected(), [4, 3, 2]);
+
+    // In the reading pane, one-shot shortcuts act once while zoom repeats.
+    key(ui.window(), Key::Return);
+    hold(ui.window(), "a", 3);
+    assert_eq!(take_acted(), [(0, "archive".to_owned())]);
+    hold(ui.window(), "s", 3);
+    assert_eq!(take_acted(), [(0, "star".to_owned())]);
+    hold(ui.window(), Key::Delete, 3);
+    assert_eq!(take_acted(), [(0, "trash".to_owned())]);
+    hold(ui.window(), "m", 3);
+    assert_eq!(take_acted(), [(0, "mark_unread".to_owned())]);
+    hold(ui.window(), "1", 3);
+    assert_eq!(take_labels(), [(1, 0)]);
+
+    hold_chord(ui.window(), Key::Control, "+", 2);
+    assert_eq!(take_commands(), ["zoom-in", "zoom-in", "zoom-in"]);
+    hold_chord(ui.window(), Key::Control, "-", 2);
+    assert_eq!(take_commands(), ["zoom-out", "zoom-out", "zoom-out"]);
+    hold_chord(ui.window(), Key::Control, "0", 2);
+    assert_eq!(take_commands(), ["zoom-reset"]);
+}
