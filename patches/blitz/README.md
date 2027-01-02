@@ -94,6 +94,7 @@ run only in such a build.
 | 0076 hidden text and visible content | `visibility: hidden` leaves out an element's own box and text and nothing else (CSS Display 3, section 4). Words inside a line were painted before, and what is visible again in a hidden block wasn't. Hidden text keeps its room and has no shadow, hyphen or decoration, and the lines over the text around it stay where they are. It isn't hit, selected or highlighted, and `unseen_text` tells the reader what to leave out of find. Drop when `hidden_words_leave_a_gap_in_their_line`, `visible_content_in_a_hidden_box_shows_and_is_hit` and `hidden_words_are_neither_marked_nor_found` pass without it. |
 | 0078 words of missing images | Paints the alt text of an image that won't load in its place, in its own font, where a scene keeps text as text. On a screen the app shows it with controls of its own. |
 | 0090 SVG images load nothing | An `<image>` inside an SVG loads nothing. usvg's default resolver reads any `href` as a file path, which reached local files, devices and network shares outside the reader's resource loader. |
+| 0091 table calc style lifetime | `TableContext` and `TableCell` hold `ServoArc<ComputedValues>` clones for the table and each cell so raw `calc()` pointers copied into `taffy::Style`, `authored_width` and `grid_template_columns` stay valid when a restyle replaces a node's primary style without rebuilding the table (as value-equal restyles like dark-mode color adaptation do). `table_needs_rebuild` also checks `margin` changes. Drop when `table_calc_survives_restyle` passes without it. |
 
 0002–0006 are not upstream yet, except 0004's float slot clamp and shrink-to-fit
 float widths, which backport upstream #1443 and #980, and 0003's table rebuild on border, padding and size changes,
@@ -101,7 +102,7 @@ which backports #1276's `table_needs_rebuild`, and 0005's clamped `<img>` edges,
 backport open upstream #1201. Upstream main adds `cellspacing` and
 `cellpadding` hints (#1366), which overlap 0003. 0007 backports upstream #1374
 and the `<link>` part of #1318; its `@import` change is local. 0008 backports
-upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0060, 0070 to 0075, 0078 and 0090 are local, 0076 backports open upstream #1205 and adds the room of hidden text in decorations, selections and highlights, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668, 0051 backports #1939 and 0067 backports #1975, whose offset for text inside a pixel is left out, as beta.4 has no field for it. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
+upstream #1342, keeping beta.4's element transform, and open upstream #1372. 0009 to 0033, 0035 to 0044, 0047 to 0050, 0052 to 0060, 0070 to 0075, 0078, 0090 and 0091 are local, 0076 backports open upstream #1205 and adds the room of hidden text in decorations, selections and highlights, and upstream main collects selection ranges as beta.4 does. 0034 backports upstream #1375 and #1449, 0045 backports #850, 0046 backports open upstream #1668, 0051 backports #1939 and 0067 backports #1975, whose offset for text inside a pixel is left out, as beta.4 has no field for it. Upstream main paints text shadows too (#984), which overlaps 0019. Drop the backported parts
 when a release contains them.
 
 Copied text, find in the reader and accessible names leave out generated
@@ -188,8 +189,9 @@ copied text, 0053's link hit areas, split highlights and RTL paragraph
 breaks, 0057's tall images read by rows and painted in strips, 0058's
 marks that end inside a cluster, 0060's layouts without spare room, 0067's
 and 0070's borders and collapsed borders at fractional scales and after a zoom,
-0071's hidden parts of a cell, 0072's rows and cells with another display, and
-0076's hidden text and what is visible in it.
+0071's hidden parts of a cell, 0072's rows and cells with another display,
+0076's hidden text and what is visible in it, and 0091's `calc()` lifetimes on
+restyled tables.
 Application renderer tests cover float
 wrapping, selection, image invalidation, caching, backgrounds, emoji, and
 0048's body overflow.

@@ -67,3 +67,4 @@
 0076-hidden-text-and-visible-content.patch
 0078-words-of-missing-images.patch
 0090-svg-images-load-nothing.patch
+0091-table-calc-style-lifetime.patch
