@@ -401,6 +401,25 @@ impl ConnectedClient {
         .await
     }
 
+    /// Sends the calls that `request` holds and returns the server's answer,
+    /// which it may send compressed: mail and its lists are text, and come in
+    /// about a third of their size. Files come another way, as they are.
+    async fn answer_to(&self, request: String) -> jmap_client::Result<impl AsRef<[u8]>> {
+        let api_url = self.client.session().api_url().to_owned();
+        let response = self
+            .http
+            .post(api_url)
+            .timeout(self.timeout)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .body(request)
+            .send()
+            .await?;
+        let response = unpacked(asked_to_wait(response)?).await?;
+        let response = Client::handle_error(response).await?;
+        Ok(response.bytes().await?)
+    }
+
     /// Sends a request of several calls and gives `read` their answers, each
     /// for [`read_answer`].
     pub(super) async fn send_and_read<T>(
@@ -408,20 +427,8 @@ impl ConnectedClient {
         request: Request<'_>,
         read: impl FnOnce(&[&RawValue]) -> jmap_client::Result<T>,
     ) -> jmap_client::Result<T> {
-        let api_url = self.client.session().api_url().to_owned();
-        let response = self
-            .http
-            .post(api_url)
-            .timeout(self.timeout)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(serde_json::to_string(&request)?)
-            .send()
-            .await?;
-        let body = Client::handle_error(asked_to_wait(response)?)
-            .await?
-            .bytes()
-            .await?;
-        let response: Response<&RawValue> = serde_json::from_slice(&body)?;
+        let body = self.answer_to(serde_json::to_string(&request)?).await?;
+        let response: Response<&RawValue> = serde_json::from_slice(body.as_ref())?;
         if response.session_state() != self.client.session().state() {
             self.session_changed.store(true, Ordering::Relaxed);
         }
@@ -456,20 +463,8 @@ impl ConnectedClient {
                 })
                 .collect::<Vec<_>>(),
         });
-        let api_url = self.client.session().api_url().to_owned();
-        let response = self
-            .http
-            .post(api_url)
-            .timeout(self.timeout)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(serde_json::to_string(&request)?)
-            .send()
-            .await?;
-        let body = Client::handle_error(asked_to_wait(response)?)
-            .await?
-            .bytes()
-            .await?;
-        let envelope: Envelope = serde_json::from_slice(&body)?;
+        let body = self.answer_to(serde_json::to_string(&request)?).await?;
+        let envelope: Envelope = serde_json::from_slice(body.as_ref())?;
         if envelope.session_state != self.client.session().state() {
             self.session_changed.store(true, Ordering::Relaxed);
         }
@@ -1676,6 +1671,51 @@ fn asked_to_wait(response: reqwest::Response) -> jmap_client::Result<reqwest::Re
     }
 }
 
+/// The most that a compressed answer may unpack to.
+const MOST_UNPACKED: u64 = 256 * 1024 * 1024;
+
+/// The response with its body unpacked, if the server compressed it.
+async fn unpacked(mut response: reqwest::Response) -> jmap_client::Result<reqwest::Response> {
+    use reqwest::header::{CONTENT_ENCODING, CONTENT_LENGTH};
+    let encoding = response.headers().get(CONTENT_ENCODING);
+    if !encoding.is_some_and(|name| name.as_bytes().eq_ignore_ascii_case(b"gzip")) {
+        return Ok(response);
+    }
+    let status = response.status();
+    let mut headers = std::mem::take(response.headers_mut());
+    headers.remove(CONTENT_ENCODING);
+    headers.remove(CONTENT_LENGTH);
+    let body = unpack(&response.bytes().await?, MOST_UNPACKED).map_err(|error| {
+        jmap_client::Error::Internal(format!("the compressed answer can't be read: {error}"))
+    })?;
+    let mut unpacked = hyper::Response::new(body);
+    *unpacked.status_mut() = status;
+    *unpacked.headers_mut() = headers;
+    Ok(unpacked.into())
+}
+
+/// What `packed` holds, compressed as gzip, if that is no more than `most`
+/// bytes.
+fn unpack(packed: &[u8], most: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    if packed.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The end says how long it is, which saves growing step by step. It only
+    // counts as far as the compression can go.
+    let says = packed
+        .last_chunk()
+        .map_or(0, |end| u32::from_le_bytes(*end));
+    let room = u64::from(says).min(packed.len() as u64 * 1032).min(most);
+    let mut body = Vec::with_capacity(usize::try_from(room).unwrap_or(0));
+    let mut unpacked = flate2::read::MultiGzDecoder::new(packed).take(most + 1);
+    unpacked.read_to_end(&mut body)?;
+    if body.len() as u64 > most {
+        return Err(std::io::Error::other("it is too large"));
+    }
+    Ok(body)
+}
+
 /// The server asked to wait: an HTTP 429, a 503 that said how long, or too
 /// many requests at once (RFC 8620 section 3.6.1).
 fn limit(error: &jmap_client::Error) -> Option<CoreError> {
@@ -2640,6 +2680,97 @@ pub(crate) mod tests {
             discovery_failure("mail.example.com", silent),
             format!("JMAP discovery at mail.example.com failed: {silent}")
         );
+    }
+
+    fn packed(text: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut packer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        packer.write_all(text).unwrap();
+        packer.finish().unwrap()
+    }
+
+    #[tokio::test]
+    async fn answers_and_refusals_come_compressed_where_the_server_does_that() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let session = session_body(&origin, true);
+        let server = tokio::spawn(async move {
+            let mut posts = 0;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let head = read_request_head(&mut stream).await;
+                let asks = head.to_lowercase().contains("accept-encoding: gzip");
+                let (about, body) = if head.starts_with("POST ") {
+                    assert!(asks, "{head}");
+                    posts += 1;
+                    let answer = br#"{"sessionState":"s","methodResponses":[["Core/echo",{"text":"Gr\u00fc\u00dfe"},"c0"]]}"#;
+                    match posts {
+                        1 => (
+                            "200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip",
+                            packed(answer),
+                        ),
+                        2 => ("200 OK\r\nContent-Type: application/json", answer.to_vec()),
+                        3 => (
+                            "413 Content Too Large\r\nContent-Encoding: GZIP\r\n\
+                             Content-Type: application/problem+json",
+                            packed(br#"{"type":"about:blank","title":"The request is too large"}"#),
+                        ),
+                        _ => (
+                            "200 OK\r\nContent-Encoding: gzip",
+                            packed(answer)[..30].to_vec(),
+                        ),
+                    }
+                } else {
+                    assert!(!asks, "{head}");
+                    (
+                        "200 OK\r\nContent-Type: application/json",
+                        session.clone().into_bytes(),
+                    )
+                };
+                let head = format!(
+                    "HTTP/1.1 {about}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).await.unwrap();
+                stream.write_all(&body).await.unwrap();
+            }
+        });
+        let connected = connect_with("me@example.test", "", "secret", &origin, None)
+            .await
+            .unwrap();
+        let ask = || {
+            connected.calls(
+                &[CORE_CAPABILITY],
+                vec![("Core/echo", serde_json::json!({}))],
+            )
+        };
+        for _ in ["compressed", "as it is"] {
+            let answers = ask().await.unwrap();
+            assert!(
+                matches!(&answers[..], [Answer::Done(answer)] if answer["text"] == "Grüße"),
+                "{answers:?}"
+            );
+        }
+        let refused = ask().await.unwrap_err().to_string();
+        assert!(refused.contains("The request is too large"), "{refused}");
+        let broken = ask().await.unwrap_err().to_string();
+        assert!(broken.contains("can't be read"), "{broken}");
+        server.abort();
+    }
+
+    #[test]
+    fn a_compressed_answer_unpacks_no_further_than_it_may() {
+        let text = vec![b'a'; 100_000];
+        let small = packed(&text);
+        assert!(small.len() < 1_000);
+        assert_eq!(unpack(&small, 100_000).unwrap(), text);
+        assert!(unpack(&small, 99_999).is_err());
+        // It can come in several pieces, and its end can say anything.
+        let two = [packed(b"one "), packed(b"two")].concat();
+        assert_eq!(unpack(&two, 100).unwrap(), b"one two");
+        let mut wrong = packed(b"one");
+        wrong.splice(wrong.len() - 4.., [0xff; 4]);
+        assert!(unpack(&wrong, 100).is_err());
+        assert!(unpack(b"", 100).unwrap().is_empty());
     }
 
     async fn answer_once(status: &'static str, headers: &'static str, body: &str) -> String {
