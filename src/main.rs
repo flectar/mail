@@ -1669,6 +1669,39 @@ fn apply_mail_grouping(
     true
 }
 
+/// Opens the row that is clicked in the list or that its keys go to.
+fn handle_row_clicks(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let (weak, inbox, runtime) = (app.as_weak(), Rc::clone(state), runtime.clone());
+    app.on_select_email(move |id| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        let opened = {
+            let mut state = inbox.borrow_mut();
+            state.reopen_id = None;
+            state.opened_threads.marked = None;
+            state.opened_threads.place(id)
+        };
+        // Opening another message ends the wait for the one before, which
+        // stays unread.
+        read_marking::cancel();
+        let result = match opened {
+            Some(place) => opened_threads::select(&app, &inbox, &runtime, place),
+            None => select_message(&app, &inbox, &runtime, id),
+        };
+        match result {
+            Ok(_) => app.invoke_mark_opened(id),
+            Err(error) => {
+                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
+            }
+        }
+    });
+}
+
 fn perform_mail_list_action(
     _app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -10165,35 +10198,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
-    let app_weak = app.as_weak();
-    let state_for_selection = Rc::clone(&state);
-    let runtime_for_selection = runtime.clone();
-    app.on_select_email(move |id| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let opened = {
-            let mut state = state_for_selection.borrow_mut();
-            state.reopen_id = None;
-            state.opened_threads.marked = None;
-            state.opened_threads.place(id)
-        };
-        // Opening another message ends the wait for the one before, which
-        // stays unread.
-        read_marking::cancel();
-        let result = match opened {
-            Some(place) => {
-                opened_threads::select(&app, &state_for_selection, &runtime_for_selection, place)
-            }
-            None => select_message(&app, &state_for_selection, &runtime_for_selection, id),
-        };
-        match result {
-            Ok(_) => app.invoke_mark_opened(id),
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
-            }
-        }
-    });
+    handle_row_clicks(&app, &state, &runtime);
 
     let app_weak = app.as_weak();
     let state_for_marking = Rc::clone(&state);
