@@ -1,6 +1,6 @@
 use crate::calendar::IcsEvent;
 use crate::calendar::lone_occurrence::Named;
-use crate::calendar::stored_times::StoredTimes;
+use crate::calendar::stored_times::{StoredCopy, StoredTimes};
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{CalendarConnectionKind, CalendarEvent, EventAttendee, UpdateEventArgs};
@@ -3214,7 +3214,7 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
            AND json_extract(payload, '$.occurrence') <> 0",
     )?;
     // The events of one file all have it as their copy.
-    let mut file = (String::new(), false);
+    let mut file = (String::new(), None);
     for id in ids {
         let (uid, starts_at, ends_at, raw, on_device, sequence, dtstamp, edited, all_day) = stored
             .query_row([id], |row| {
@@ -3231,13 +3231,13 @@ pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
                 ))
             })?;
         if raw != file.0 {
-            let named = crate::calendar::stored_times::has_windows_names(&raw);
-            file = (raw, named);
+            let copy = StoredCopy::with_windows_names(&raw);
+            file = (raw, copy);
         }
-        let (raw, true) = (&file.0, file.1) else {
+        let (raw, Some(copy)) = (&file.0, &file.1) else {
             continue;
         };
-        let Some(read) = StoredTimes::of(raw, &uid, starts_at) else {
+        let Some(read) = copy.times(&uid, starts_at) else {
             continue;
         };
         let changed = edited.any(EditedFields::TIMES) || newer_than_copy(&read, sequence, dtstamp);

@@ -5,7 +5,7 @@
 
 use super::edit::{read_alone, renamed_occurrences};
 use super::{
-    CalendarParts, Component, IcsEvent, SeriesClock, TzObservance, line_tzid, parse_dt, parse_ics,
+    CalendarParts, Component, IcsEvent, SeriesClock, TzObservance, line_tzid, parse_dt,
     property_is, repetition, split_value, windows_zones,
 };
 use crate::caldav::rrule::expand;
@@ -27,6 +27,8 @@ pub(crate) struct StoredTimes {
     pub(crate) all_day: bool,
     pub(crate) sequence: i64,
     pub(crate) dtstamp_ms: Option<i64>,
+    /// The names of the occurrences that the copy has on their own.
+    alone: Vec<i64>,
     series: Option<Series>,
 }
 
@@ -67,29 +69,47 @@ fn times_by_windows_name(component: &Component, zones: &Zones) -> bool {
         .any(|line| property_is(line, &["DTSTART", "DTEND"]) && by_windows_name(line, zones))
 }
 
-/// Whether the calendar `raw` has an event for [`StoredTimes::of`].
-pub(crate) fn has_windows_names(raw: &str) -> bool {
-    let parts = CalendarParts::parse(raw);
-    let zones = parts.zones();
-    parts
-        .components
-        .iter()
-        .any(|component| component.kind == "VEVENT" && times_by_windows_name(component, &zones))
+/// The calendar that stored events have as their copy. Those of one file all
+/// have the same.
+pub(crate) struct StoredCopy {
+    parts: CalendarParts,
+    zones: Zones,
+    /// The UID of each component that is an event.
+    uids: Vec<Option<String>>,
 }
 
-impl StoredTimes {
-    /// The event `uid` of the calendar `raw`, stored as starting at `stored`:
-    /// the whole event, or else the one occurrence that it stands for. None
-    /// when its times name no such zone, or when the copy has several
-    /// occurrences and none or more than one was stored at that time.
-    pub(crate) fn of(raw: &str, uid: &str, stored: i64) -> Option<Self> {
+impl StoredCopy {
+    /// None when no time of an event in `raw` is in a zone known by its
+    /// Windows name alone.
+    pub(crate) fn with_windows_names(raw: &str) -> Option<Self> {
         let parts = CalendarParts::parse(raw);
         let zones = parts.zones();
+        let named = parts.components.iter().any(|component| {
+            component.kind == "VEVENT" && times_by_windows_name(component, &zones)
+        });
+        // Most copies have none, so their events aren't read any further.
+        if !named {
+            return None;
+        }
+        let uids = parts
+            .components
+            .iter()
+            .map(|component| CalendarParts::event_key(component, &zones).map(|key| key.uid))
+            .collect();
+        Some(Self { parts, zones, uids })
+    }
+
+    /// The event `uid`, stored as starting at `stored`: the whole event, or
+    /// else the one occurrence that it stands for. None when its times name
+    /// no such zone, or when the copy has several occurrences and none or
+    /// more than one was stored at that time.
+    pub(crate) fn times(&self, uid: &str, stored: i64) -> Option<StoredTimes> {
+        let Self { parts, zones, uids } = self;
         let read_here = |component: &Component, event: &IcsEvent| {
             component
                 .own_lines()
                 .find(|line| property_is(line, &["DTSTART"]))
-                .filter(|line| by_windows_name(line, &zones))
+                .filter(|line| by_windows_name(line, zones))
                 .and_then(|line| parse_dt(split_value(line)?.1))
                 .map_or(event.starts_at_ms, |(at, _)| at)
                 == stored
@@ -98,9 +118,8 @@ impl StoredTimes {
             .components
             .iter()
             .enumerate()
-            .filter(|(_, component)| component.kind == "VEVENT")
-            .filter_map(|(index, component)| Some((component, read_alone(&parts, index, false)?)))
-            .filter(|(_, event)| event.uid == uid)
+            .filter(|(index, _)| uids[*index].as_deref() == Some(uid))
+            .filter_map(|(index, component)| Some((component, read_alone(parts, index, false)?)))
             .collect();
         let whole = own
             .iter()
@@ -115,22 +134,22 @@ impl StoredTimes {
                 stored.next().filter(|_| stored.next().is_none())?
             }
         };
-        if !times_by_windows_name(component, &zones) {
+        if !times_by_windows_name(component, zones) {
             return None;
         }
         let here = read_here(component, event);
+        let alone: Vec<i64> = own
+            .iter()
+            .filter_map(|(_, event)| event.recurrence_id_ms)
+            .collect();
         let dates = match &event.rrule {
             Some(rule) => Some(Dates::Rule {
                 rule: rule.clone(),
                 starts_at: event.starts_at_ms,
                 length: event.ends_at_ms.map_or(0, |end| end - event.starts_at_ms),
-                calendar: all_dates(&parts, component),
+                calendar: all_dates(parts, component),
             }),
-            None if whole.is_none() => Some(Dates::Alone(
-                own.iter()
-                    .filter_map(|(_, event)| event.recurrence_id_ms)
-                    .collect(),
-            )),
+            None if whole.is_none() => Some(Dates::Alone(alone.clone())),
             None => None,
         };
         let series = dates
@@ -138,7 +157,7 @@ impl StoredTimes {
             // right as well.
             .filter(|_| !event.all_day && (here || event.starts_at_ms != stored))
             .and_then(|dates| {
-                let clock = SeriesClock::of(component, &zones);
+                let clock = SeriesClock::of(component, zones);
                 let wall = clock.wall(event.starts_at_ms)?;
                 Some(Series {
                     dates,
@@ -146,17 +165,20 @@ impl StoredTimes {
                     clock,
                 })
             });
-        Some(Self {
+        Some(StoredTimes {
             starts_at: event.starts_at_ms,
             ends_at: event.ends_at_ms,
             read_here: here,
             all_day: event.all_day,
             sequence: event.sequence,
             dtstamp_ms: event.dtstamp_ms,
+            alone,
             series,
         })
     }
+}
 
+impl StoredTimes {
     /// When the event ends now, which was stored from `starts_at` to
     /// `ends_at`: where the copy has it, or as long after its start as it was
     /// when `changed` says that the copy doesn't know its length. So it is
@@ -186,11 +208,8 @@ impl StoredTimes {
     /// is none.
     pub(crate) fn renamed(&self, raw: &str, uid: &str) -> Option<String> {
         let series = self.series.as_ref()?;
-        let changed = parse_ics(raw)
-            .into_iter()
-            .filter(|event| event.uid == uid)
-            .filter_map(|event| event.recurrence_id_ms);
-        let mut names = repetition(raw).1.into_iter().chain(changed);
+        let alone = self.alone.iter().copied();
+        let mut names = repetition(raw).1.into_iter().chain(alone);
         names.any(|was| series.name_now(was).is_some()).then(|| {
             renamed_occurrences(raw, uid, |was| {
                 series.name_now(was).map_or(0, |now| was - now)
