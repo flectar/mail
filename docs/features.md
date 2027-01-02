@@ -80,10 +80,14 @@ The list shows how many messages a conversation has. Click that number, or press
 **Right**, to see them below the conversation, each with its sender, its date
 and whether you read it. Click it again to close them. **Left** goes from a
 message back to its conversation, and closes the conversation when pressed once
-more. A message you mark there opens in the reading pane, and Delete, Archive,
-the star, labels and **Move to** then take that message alone. To act on the
-whole conversation, mark its own row. A selection of several rows always takes
-whole conversations.
+more. You see the messages that the list is about, and the number counts those.
+In Trash they are the ones in Trash, in Spam the ones in Spam, and everywhere
+else the ones in neither.
+
+A message you mark there opens in the reading pane, and Delete, Archive, the
+star, labels and **Move to** then take that message alone. Once it is gone, the
+row after it opens. To act on the whole conversation, mark its own row. A
+selection of several rows always takes whole conversations.
 
 To list, open and act on every message on its own, turn off
 **Conversation view** in Settings → General → Reading.
