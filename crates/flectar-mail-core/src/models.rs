@@ -2366,8 +2366,9 @@ impl ThreadSummary {
     }
 }
 
-/// Which messages of a conversation a list is about: in Trash those in Trash,
-/// in Spam those in Spam, and everywhere else those in neither.
+/// Which messages of a conversation a list is about: in Trash and the folders
+/// inside it those in Trash, in Spam alike, and everywhere else those in
+/// neither.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ShownMail {

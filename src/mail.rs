@@ -1932,7 +1932,7 @@ impl CoreMailSource {
                 let (threads, next_cursor) = self
                     .load_thread_rows(resolved, profile_accounts, query, cursor, limit, order)
                     .await?;
-                let listed = shown_mail(query, resolved.view);
+                let listed = self.shown_mail(query, resolved).await?;
                 let rows = threads
                     .into_iter()
                     .filter_map(|thread| summary_to_message(thread, accounts, title, listed))
@@ -2099,7 +2099,7 @@ impl CoreMailSource {
             None => (list.resolved.account_id, None),
         };
         let title = list.resolved.title.as_str();
-        let listed = shown_mail(list.query, list.resolved.view);
+        let listed = self.shown_mail(list.query, list.resolved).await?;
         let row = match list.grouping {
             MailGrouping::Conversations => self
                 .core
@@ -2145,6 +2145,26 @@ impl CoreMailSource {
         }
         self.read_details(list, row.as_mut_slice()).await?;
         Ok(row)
+    }
+
+    /// Which messages of a conversation the list of `query` in `resolved` is
+    /// about.
+    async fn shown_mail(
+        &self,
+        query: &str,
+        resolved: &ScopeResolution,
+    ) -> Result<ShownMail, String> {
+        match (resolved.view, resolved.folder_id) {
+            (View::Trash, _) if !names_folder(query) => Ok(ShownMail::Trash),
+            (View::Spam, _) if !names_folder(query) => Ok(ShownMail::Spam),
+            // A search from any other folder looks in all of them.
+            (View::All, Some(folder)) if query.trim().is_empty() => self
+                .core
+                .shown_in_folder(folder)
+                .await
+                .map_err(|error| error.to_string()),
+            _ => Ok(ShownMail::Kept),
+        }
     }
 
     /// One page of the mailbox or search as conversations.
@@ -6026,15 +6046,6 @@ pub(super) fn scoped_search_query(query: &str, view: View) -> String {
 /// Whether the list of `query` in `view` finds mail by what of it is in Trash.
 fn shows_only_trash(query: &str, view: View) -> bool {
     view == View::Trash && !names_folder(query)
-}
-
-/// Which messages of a conversation the list of `query` in `view` is about.
-fn shown_mail(query: &str, view: View) -> ShownMail {
-    match view {
-        View::Trash if !names_folder(query) => ShownMail::Trash,
-        View::Spam if !names_folder(query) => ShownMail::Spam,
-        _ => ShownMail::Kept,
-    }
 }
 
 /// Whether `query` says itself which folders it looks in.

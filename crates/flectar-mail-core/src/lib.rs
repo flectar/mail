@@ -7369,6 +7369,13 @@ impl Core {
             .await
     }
 
+    /// Which messages of a conversation the list of a folder is about.
+    pub async fn shown_in_folder(&self, folder_id: i64) -> Result<ShownMail> {
+        self.db
+            .read(move |conn| repo::threads::shown_in_folder(conn, folder_id))
+            .await
+    }
+
     /// The messages of a conversation that a list about `mail` has, as list
     /// rows of their own, oldest first.
     pub async fn list_thread_messages(

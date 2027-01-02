@@ -506,6 +506,20 @@ fn listed_sql(conn: &Connection, spam: &[i64]) -> Result<[String; 3]> {
     ])
 }
 
+/// Which messages of a conversation the list of a folder is about. One inside
+/// Trash or Spam is as those are, by the rule that [`listed_sql`] counts by.
+pub fn shown_in_folder(conn: &Connection, folder_id: i64) -> Result<ShownMail> {
+    for (role, mail) in [
+        (roles::TRASH, ShownMail::Trash),
+        (roles::SPAM, ShownMail::Spam),
+    ] {
+        if super::folders::ids_with_role(conn, &[role])?.contains(&folder_id) {
+            return Ok(mail);
+        }
+    }
+    Ok(ShownMail::Kept)
+}
+
 /// The statement of [`find_places`], which takes the ids of the rows.
 fn places_sql(conn: &Connection, grouping: MailGrouping) -> Result<String> {
     let spam = super::folders::ids_with_role(conn, &[roles::SPAM])?;
@@ -1877,6 +1891,9 @@ mod tests {
             recompute(&conn, thread).unwrap();
             let row = get_summary(&conn, thread).unwrap().unwrap();
             let lists = [ShownMail::Kept, ShownMail::Trash, ShownMail::Spam];
+            let folders = [1, 2, 3, 4, 5].map(|id| shown_in_folder(&conn, id).unwrap());
+            let [kept, trash, spam] = lists;
+            assert_eq!(folders, [kept, trash, spam, trash, kept]);
             for (mail, opens) in lists.into_iter().zip(opens) {
                 let named = format!("{protocol} {filed:?} in {mail:?}");
                 let rows = list_thread_messages(&conn, thread, mail).unwrap();

@@ -81,8 +81,8 @@ The list shows how many messages a conversation has. Click that number, or press
 and whether you read it. Click it again to close them. **Left** goes from a
 message back to its conversation, and closes the conversation when pressed once
 more. You see the messages that the list is about, and the number counts those.
-In Trash they are the ones in Trash, in Spam the ones in Spam, and everywhere
-else the ones in neither.
+In Trash and the folders inside it they are the ones in Trash, in Spam the ones
+in Spam, and everywhere else the ones in neither.
 
 A message you mark there opens in the reading pane, and Delete, Archive, the
 star, labels and **Move to** then take that message alone. Once it is gone, the

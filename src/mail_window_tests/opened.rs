@@ -392,6 +392,28 @@ fn an_opened_conversation_has_the_messages_its_list_is_about() {
     mail.app.hide().unwrap();
 }
 
+/// A folder inside Trash lists what was thrown away with it, so a conversation
+/// opens that there and not what is left of it elsewhere.
+#[test]
+fn a_folder_inside_trash_opens_what_is_in_trash() {
+    let mail = Opened::new();
+    mail.write(
+        "INSERT INTO folders (id,account_id,parent_id,path,role) VALUES (10,1,9,'Trash/Old',NULL)",
+    );
+    mail.write("UPDATE messages SET folder_id = 10 WHERE id IN (118, 119)");
+    mail.choose(Scope::Folder(10));
+    mail.settle_all();
+    assert_eq!(mail.row(20).message_count, 2);
+    mail.app.invoke_toggle_thread_expanded(20);
+    mail.until("opened", || mail.listed().len() > 1);
+    assert_eq!(mail.listed(), [20, row_id(MIDDLE), row_id(OLDEST)]);
+
+    mail.choose(Scope::UNIFIED_INBOX);
+    mail.settle_all();
+    assert_eq!(mail.row(20).message_count, 1);
+    mail.app.hide().unwrap();
+}
+
 /// The question is about the message that was marked as it was asked. When
 /// that is gone by the yes, nothing else is deleted.
 #[test]
