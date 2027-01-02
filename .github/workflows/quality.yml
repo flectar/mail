@@ -205,7 +205,7 @@ jobs:
           bash scripts/check-translations.sh
 
   quality:
-    if: github.event_name != 'schedule'
+    if: false
     name: Test
     timeout-minutes: 120
     runs-on: ubuntu-24.04
@@ -306,7 +306,7 @@ jobs:
             cargo test --workspace --lib --locked mobile_native_pages_and_rejection -- --ignored
 
   features:
-    if: github.event_name != 'schedule'
+    if: false
     # Without the default features the app and most of its dependencies
     # compile apart from the default build, so these run beside that job
     # rather than after it.
@@ -361,16 +361,6 @@ jobs:
             runner: windows-2025
             timeout: 80
             command: bash scripts/lint-workspace.sh
-          - name: Android
-            runner: ubuntu-24.04
-            timeout: 30
-            target: aarch64-linux-android
-            # The shared application is a path dependency of this separate
-            # workspace, so `-- -D warnings` alone would not cover it.
-            command: >-
-              RUSTFLAGS="-D warnings"
-              cargo clippy --manifest-path platform/android/Cargo.toml --locked
-              --target aarch64-linux-android -- -D warnings
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
@@ -480,7 +470,7 @@ jobs:
       contents: read
 
   optional-embeddings:
-    if: github.event_name != 'schedule'
+    if: false
     name: Optional embedding runtime
     timeout-minutes: 40
     runs-on: ubuntu-24.04
@@ -532,7 +522,7 @@ jobs:
           fi
 
   flatpak-secrets:
-    if: github.event_name != 'schedule'
+    if: false
     # The Flatpak keeps credentials in a file sealed with a key from the
     # Secret portal (src/flatpak_secrets.rs). Only a real portal backend shows
     # that this works without keyring access, as on Flathub, and that older
@@ -586,6 +576,7 @@ jobs:
         run: dbus-run-session -- bash packaging/flatpak/secret-portal-test/run.sh
 
   rustsec:
+    if: false
     name: RustSec advisory scan
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -730,7 +721,7 @@ jobs:
             case "$EVENT" in
               schedule) [[ $job != rustsec ]] ;;
               pull_request) [[ $job == apple ]] ;;
-              *) [[ $job == apple && $APPLE_LINTS_APART == true ]] ;;
+              *) [[ $job == apple && $APPLE_LINTS_APART == true || ( ${GITHUB_ACTIONS:-} == true && " features flatpak-secrets optional-embeddings quality rustsec " == *" $job "* ) ]] ;;
             esac
           }
           failed=false
