@@ -1,5 +1,5 @@
 //! Rules as inbox rules in a Microsoft mailbox (#238), which Microsoft Graph
-//! reaches while the mail itself goes over IMAP. Microsoft documents its
+//! reaches whether mail goes over Graph or IMAP. Microsoft documents its
 //! conditions on lists of exact sender and recipient addresses, but not how
 //! its text conditions match, what it counts as an attachment or how it
 //! measures size, nor how several conditions of a rule combine. So a rule
@@ -15,8 +15,8 @@ use crate::db::repo;
 use crate::db::repo::server_rules::Mirror;
 use crate::error::{CoreError, Result};
 use crate::models::{
-    Provider, RuleAction, RuleCondition, RuleField, RuleHere, RuleHereWhy, RuleOp, ServerRules,
-    roles,
+    MailProtocol, Provider, RuleAction, RuleCondition, RuleField, RuleHere, RuleHereWhy, RuleOp,
+    ServerRules, roles,
 };
 use crate::net::proxy::Owner;
 use crate::sync::engine::SyncCtx;
@@ -56,14 +56,16 @@ const MOST_PAGES: usize = 20;
 
 /// A folder a rule files mail into.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Target {
-    /// Its path, as IMAP names it.
-    path: Vec<String>,
-    /// The name Graph knows it by in any language, for the Inbox, Deleted
-    /// Items, Junk Email and Archive.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    well_known: Option<&'static str>,
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum Target {
+    /// Graph folder IDs survive renames. A displayed path can be ambiguous.
+    Graph(String),
+    Imap {
+        path: Vec<String>,
+        /// The name Graph knows it by in any language.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        well_known: Option<&'static str>,
+    },
 }
 
 /// The name Graph knows a folder with `role` by, if it has one.
@@ -98,21 +100,28 @@ pub(super) struct Rule {
     stop: bool,
 }
 
-/// Account `account_id`'s enabled rules, with the folders they file mail
-/// into by path.
+/// Account `account_id`'s enabled rules and the folders they file mail into.
 pub(super) fn resolve(conn: &Connection, account_id: i64) -> Result<Vec<Rule>> {
-    let path = |folder: Option<repo::folders::Folder>| {
-        let folder = folder.filter(|folder| folder.account_id == account_id)?;
+    let graph = repo::accounts::protocol(conn, account_id)? == Some(MailProtocol::Graph);
+    let target = |folder: Option<repo::folders::Folder>| -> Result<Option<Target>> {
+        let Some(folder) = folder.filter(|folder| folder.account_id == account_id) else {
+            return Ok(None);
+        };
+        if graph {
+            return Ok(repo::ews::folder_ews_id(conn, account_id, folder.id)?
+                .filter(|id| !id.is_empty())
+                .map(Target::Graph));
+        }
         let name = crate::imap::decode_mailbox_name(&folder.path);
         let delimiter = folder.delimiter.unwrap_or_default();
-        Some(Target {
+        Ok(Some(Target::Imap {
             path: if delimiter.is_empty() {
                 vec![name]
             } else {
                 name.split(delimiter.as_str()).map(str::to_owned).collect()
             },
             well_known: well_known(folder.role.as_deref()),
-        })
+        }))
     };
     let role = |role: &str| repo::folders::by_role(conn, account_id, role);
     repo::rules::enabled_for(conn, account_id)?
@@ -125,15 +134,15 @@ pub(super) fn resolve(conn: &Connection, account_id: i64) -> Result<Vec<Rule>> {
                     // them.
                     RuleAction::ShowIn { .. } => continue,
                     RuleAction::Move { folder } => {
-                        Action::File(path(repo::folders::get(conn, *folder)?))
+                        Action::File(target(repo::folders::get(conn, *folder)?)?)
                     }
                     // As archiving does in the app.
-                    RuleAction::Archive => Action::File(path(match role(roles::ARCHIVE)? {
+                    RuleAction::Archive => Action::File(target(match role(roles::ARCHIVE)? {
                         Some(archive) => Some(archive),
                         None => role(roles::ALL)?,
-                    })),
-                    RuleAction::Trash => Action::File(path(role(roles::TRASH)?)),
-                    RuleAction::Junk => Action::File(path(role(roles::SPAM)?)),
+                    })?),
+                    RuleAction::Trash => Action::File(target(role(roles::TRASH)?)?),
+                    RuleAction::Junk => Action::File(target(role(roles::SPAM)?)?),
                     RuleAction::MarkRead => Action::MarkRead,
                     RuleAction::Label { .. } => Action::Not(RuleHereWhy::Label),
                     // Inbox rules can't flag mail, and copies are JMAP's.
@@ -353,7 +362,12 @@ pub(super) async fn mirror(
     let Some(graph) = graph else {
         let folders = planned
             .iter()
-            .map(|rule| rule.folder.as_ref().map(|target| target.path.join("/")))
+            .map(|rule| {
+                rule.folder.as_ref().map(|target| match target {
+                    Target::Graph(id) => id.clone(),
+                    Target::Imap { path, .. } => path.join("/"),
+                })
+            })
             .collect::<Vec<_>>();
         let wanted = Wanted {
             items: items(&planned, &folders),
@@ -596,14 +610,16 @@ struct Folders<'a> {
 }
 
 impl Folders<'_> {
-    /// The id of the folder `target`, by its path, which IMAP names as Graph
-    /// does, its case aside, or else by the name Graph knows it by. None
-    /// when there's none.
+    /// Only IMAP folders need a lookup by path or well-known name.
     async fn id(&mut self, target: &Target) -> Result<Option<String>> {
-        if let Some(id) = self.by_path(&target.path).await? {
+        let (path, well_known) = match target {
+            Target::Graph(id) => return Ok(Some(id.clone())),
+            Target::Imap { path, well_known } => (path, well_known),
+        };
+        if let Some(id) = self.by_path(path).await? {
             return Ok(Some(id));
         }
-        let Some(well_known) = target.well_known else {
+        let Some(well_known) = well_known else {
             return Ok(None);
         };
         match self.graph.folder_id(well_known).await {
