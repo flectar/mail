@@ -66,6 +66,9 @@ impl From<MouseButton> for slint::platform::PointerEventButton {
     }
 }
 
+/// Callback run on the Slint thread with its current window, if one exists.
+pub type WindowTask = Box<dyn FnOnce(Option<&slint::Window>) + Send + 'static>;
+
 /// Event delivered from the OHOS main thread (or a Slint proxy) to the Slint
 /// application thread.
 pub enum BackendEvent {
@@ -121,6 +124,8 @@ pub enum BackendEvent {
     },
     /// Closure to run on the Slint thread (`slint::invoke_from_event_loop`).
     Task(Box<dyn FnOnce() + Send + 'static>),
+    /// Closure to run on the Slint thread with the current window, if any.
+    WindowTask(WindowTask),
     /// Wake the event loop without further work (`request_redraw` / quit).
     Wake,
 }
@@ -174,6 +179,7 @@ impl core::fmt::Debug for BackendEvent {
                 write!(f, "Key {{ down: {down}, repeat: {repeat} }}")
             }
             BackendEvent::Task(_) => write!(f, "Task(..)"),
+            BackendEvent::WindowTask(_) => write!(f, "WindowTask(..)"),
             BackendEvent::Wake => write!(f, "Wake"),
         }
     }
