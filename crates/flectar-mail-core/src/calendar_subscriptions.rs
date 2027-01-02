@@ -633,7 +633,9 @@ fn store(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<boo
     let stored = conn
         .prepare(
             "SELECT id, ical_uid, caldav_href, etag,
-                    CASE WHEN caldav_href = ical_uid THEN ical_raw END
+                    CASE WHEN caldav_href = ical_uid
+                              OR caldav_href GLOB '*' || char(10) || '????????T??????'
+                         THEN ical_raw END
              FROM calendar_events WHERE calendar_id = ?1 AND caldav_href IS NOT NULL",
         )?
         .query_map([calendar_id], |row| {
@@ -641,17 +643,17 @@ fn store(conn: &Connection, calendar_id: i64, file: &CalendarFile) -> Result<boo
             let href: String = row.get(2)?;
             let digest: Option<String> = row.get(3)?;
             let next = sent.get(uid.as_str());
+            let copy: Option<String> = row.get(4)?;
+            let copy = copy.as_deref().unwrap_or_default();
             let mut key = if href != uid {
-                href.clone()
+                file::zoned_key(&href, copy)
             } else if let Some((next, _)) = next.filter(|(_, sent)| digest.as_ref() == Some(*sent))
             {
                 // An older row that reads as before is the same event,
                 // wherever its UID is from.
                 (*next).clone()
             } else {
-                let copy: Option<String> = row.get(4)?;
-                file::legacy_key(&uid, copy.as_deref().unwrap_or_default())
-                    .unwrap_or_else(|| href.clone())
+                file::legacy_key(&uid, copy).unwrap_or_else(|| href.clone())
             };
             // A single event can move without becoming a different event.
             if let Some((next, _)) = next
