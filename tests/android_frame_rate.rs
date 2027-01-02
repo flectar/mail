@@ -32,7 +32,7 @@ impl RatedWindow {
     }
 
     /// An animation that draws a picture every 8 ms until it ends. Returns
-    /// when the surface was asked for something, and for what.
+    /// when the window asked for something, and for what.
     fn animate(&mut self, from: u64, to: u64) -> Vec<(u64, bool)> {
         (from..to)
             .step_by(8)
@@ -95,18 +95,6 @@ fn an_animation_without_a_touch_asks_for_nothing() {
     window.touch(6_000);
     assert_eq!(window.look(7_000), Some(false));
     assert_eq!(window.animate(9_000, 15_000), []);
-}
-
-#[test]
-fn a_new_surface_is_asked_again_while_something_moves() {
-    let mut window = RatedWindow::new();
-    assert_eq!(window.touch(0), Some(true));
-    window.rate.new_surface();
-    assert_eq!(window.look(500), Some(true));
-    assert_eq!(window.look(508), None);
-
-    window.rate.new_surface();
-    assert_eq!(window.look(5_000), None);
 }
 
 #[test]

@@ -15,7 +15,7 @@ const AFTER_TOUCH: Duration = Duration::from_secs(3);
 pub(crate) struct FrameRate {
     touched: Option<Instant>,
     high_until: Option<Instant>,
-    /// Whether the surface has been asked for the high rate.
+    /// Whether the window asks for the high rate.
     asked: bool,
 }
 
@@ -33,12 +33,7 @@ impl FrameRate {
         }
     }
 
-    /// A new surface knows nothing of what the last one was asked for.
-    pub(crate) fn new_surface(&mut self) {
-        self.asked = false;
-    }
-
-    /// What to ask the surface for now, if that has changed.
+    /// What the window should ask for now, if that has changed.
     pub(crate) fn change(&mut self, now: Instant) -> Option<bool> {
         let high = self.time_left(now).is_some();
         (std::mem::replace(&mut self.asked, high) != high).then_some(high)

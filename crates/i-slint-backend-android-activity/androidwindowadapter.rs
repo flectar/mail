@@ -80,7 +80,7 @@ pub struct AndroidWindowAdapter {
     /// A touch held back from the window until it ends. See `press_closes_popup`.
     held_touch: Cell<Option<HeldTouch>>,
 
-    /// Nothing before Android 11, where a surface can't ask for a rate.
+    /// Nothing before Android 11.
     frame_rate: Option<RefCell<crate::frame_rate::FrameRate>>,
 
     /// Pending dead-key accent from `KeyMapChar::CombiningAccent`, composed with
@@ -440,9 +440,6 @@ impl AndroidWindowAdapter {
                         self.requested_graphics_api.borrow().clone(),
                         false,
                     )?;
-                    if let Some(frame_rate) = &self.frame_rate {
-                        frame_rate.borrow_mut().new_surface();
-                    }
                     self.resize()?;
                     self.request_redraw();
 
@@ -934,13 +931,12 @@ impl AndroidWindowAdapter {
     /// Asks for the display's high rate while something moves. Returns when to look again.
     pub(crate) fn update_frame_rate(&self, animating: bool) -> Option<Duration> {
         let mut frame_rate = self.frame_rate.as_ref()?.borrow_mut();
-        let surface = self.app.native_window()?;
         let now = std::time::Instant::now();
         if animating {
             frame_rate.animated(now);
         }
         if let Some(high) = frame_rate.change(now)
-            && let Err(e) = self.java_helper.set_high_frame_rate(&surface, high)
+            && let Err(e) = self.java_helper.set_high_frame_rate(high)
         {
             // Everything works at the normal rate too, so this doesn't end the app. It goes to
             // Android's log.

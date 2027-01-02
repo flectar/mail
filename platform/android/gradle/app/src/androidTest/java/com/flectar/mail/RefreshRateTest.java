@@ -35,10 +35,12 @@ import java.util.regex.Pattern;
 /** The refresh rate that the app's window asks Android for, as Android has it. */
 @RunWith(AndroidJUnit4.class)
 public final class RefreshRateTest {
-    // A layer's name and, below it, its row, which ends with the rate and the focus.
-    private static final Pattern LAYER = Pattern.compile(
-            "^ .*com\\.flectar\\.mail\\.FlectarActivity.*\\R.*\\|([^|\\n]*)\\[.\\]$",
+    // The app's window, up to the next one. Android leaves a rate of 0 out.
+    private static final Pattern WINDOW = Pattern.compile(
+            "^  Window #\\d+ Window\\{[^}]*/com\\.flectar\\.mail\\.FlectarActivity\\}:"
+                    + "(?:(?!^  Window #)[\\s\\S])*",
             Pattern.MULTILINE);
+    private static final Pattern RATE = Pattern.compile("preferredRefreshRate=([0-9.]+)");
 
     private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
     private final Context context = instrumentation.getTargetContext();
@@ -62,19 +64,14 @@ public final class RefreshRateTest {
         }
     }
 
-    /** What the window's surface asks for, empty for nothing and null without a surface. */
+    /** The rate that the window asks for, empty for none and null without a window. */
     private String asked() throws IOException {
-        Matcher layer = LAYER.matcher(read(start("dumpsys SurfaceFlinger")));
-        String asked = null;
-        while (layer.find()) {
-            String rate = layer.group(1).trim();
-            // What Android's own views say, such as "Cat::NoPreference" at rest.
-            if (rate.startsWith("Cat::")) {
-                rate = "";
-            }
-            asked = asked == null || asked.isEmpty() ? rate : asked;
+        Matcher window = WINDOW.matcher(read(start("dumpsys window windows")));
+        if (!window.find()) {
+            return null;
         }
-        return asked;
+        Matcher rate = RATE.matcher(window.group());
+        return rate.find() ? rate.group(1) : "";
     }
 
     private void waitUntilNothingIsAsked(String when, long milliseconds) throws IOException {
@@ -118,8 +115,7 @@ public final class RefreshRateTest {
     }
 
     private static boolean high(String asked) {
-        return asked.contains(Build.VERSION.SDK_INT >= 36 ? "Gte" : "Default")
-                && Float.parseFloat(asked.split("[^0-9.]", 2)[0]) >= 120;
+        return Float.parseFloat(asked) == 120;
     }
 
     /** How long a fling holds the rate in milliseconds, and nothing if it got lost. */
