@@ -19,6 +19,8 @@ struct Mailbox {
     items: HashMap<String, (Value, String)>,
     /// Every operation asked for.
     asked: Vec<String>,
+    /// What its settings say, when not as in [`open_mailbox`].
+    settings: Option<Value>,
     /// Answers 401 while set.
     signed_out: bool,
     /// What sending meets.
@@ -39,6 +41,11 @@ enum Sending {
 }
 
 type Shared = Arc<StdMutex<Mailbox>>;
+
+/// The settings of Ana's mailbox, which say nothing of limits.
+fn open_mailbox() -> Value {
+    json!({ "SessionSettings": { "UserEmailAddress": "ana@example.com" } })
+}
 
 fn days_ago(days: i64) -> String {
     let at = chrono::Utc::now() - chrono::Duration::days(days);
@@ -274,8 +281,10 @@ async fn serve(token: &str, mailbox: Shared) {
                 let request: Value = serde_json::from_slice(&bytes[head..head + length]).unwrap();
                 let (status, body) = {
                     let mut mailbox = mailbox.lock().unwrap();
+                    let settings = mailbox.settings.clone().unwrap_or_else(open_mailbox);
                     match mailbox.signed_out {
                         true => (401, String::new()),
+                        false if action == "GetOwaUserConfiguration" => (200, settings.to_string()),
                         false => (200, mailbox.answer(action, &request["Body"]).to_string()),
                     }
                 };
@@ -300,6 +309,12 @@ async fn fixture(user: &str) -> Fixture {
 }
 
 async fn fixture_with(user: &str, signed_in: &[bool]) -> Fixture {
+    fixture_of(user, signed_in, true).await
+}
+
+/// The same in a build that is for a `trial` or not (see
+/// `exchange::owa::settings::trial`).
+async fn fixture_of(user: &str, signed_in: &[bool], trial: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::for_tests(dir.path());
     let credentials = Arc::new(credentials::DevelopmentFileCredentialStore::new(
@@ -309,7 +324,11 @@ async fn fixture_with(user: &str, signed_in: &[bool]) -> Fixture {
         .await
         .unwrap();
     let token = browser::token(user, 60, user);
-    core.web_sign_ins = Arc::new(SignIns::new(browser::opening(&token, signed_in), &paths));
+    core.web_sign_ins = Arc::new(SignIns::of_build(
+        browser::opening(&token, signed_in),
+        &paths,
+        trial,
+    ));
     let calendars = core.cal_tasks.clone();
     core.cal_tasks = calendars.with_web_sign_ins(core.web_sign_ins.clone());
     let mailbox = Shared::default();
@@ -698,6 +717,76 @@ async fn a_second_account_of_the_mailbox_and_sending_are_refused() {
     assert_eq!(configs.len(), 1);
     assert!(!configs[0].sends_mail());
     assert_eq!(configs[0].settings.mail_history, MailHistory::OneMonth);
+}
+
+/// The account's address is the mailbox's own.
+#[tokio::test]
+async fn a_mailbox_is_added_under_its_own_address_alone() {
+    let f = fixture("address").await;
+    let other = f.core.add_owa_account("team@example.com").await;
+    let error = other.unwrap_err().to_string();
+    assert!(
+        error.contains("the mailbox of ana@example.com. Enter that address to add it."),
+        "{error}"
+    );
+    f.mailbox.lock().unwrap().settings = Some(json!({ "SessionSettings": {} }));
+    let unnamed = f.core.add_owa_account("ana@example.com").await;
+    assert!(
+        matches!(unnamed, Err(CoreError::Exchange(_))),
+        "{unnamed:?}"
+    );
+    assert!(f.core.list_account_configs().await.unwrap().is_empty());
+    f.mailbox.lock().unwrap().settings = None;
+    let account = f.core.add_owa_account("ANA@example.com").await.unwrap();
+    assert_eq!(account.email.to_lowercase(), "ana@example.com");
+}
+
+#[tokio::test]
+async fn a_mailbox_that_may_be_limited_is_not_added() {
+    let mut limited = open_mailbox();
+    limited["ConditionalAccessPolicy"] = json!("ReadOnly");
+    for (user, trial, settings, said) in [
+        ("untold", false, None, "can't tell"),
+        ("limited", true, Some(limited), "Your organization limits"),
+    ] {
+        let f = fixture_of(user, &[true; 2], trial).await;
+        f.mailbox.lock().unwrap().settings = settings;
+        let added = f.core.add_owa_account("ana@example.com").await;
+        let error = added.unwrap_err().to_string();
+        assert!(error.contains(said), "{error}");
+        assert!(f.core.list_account_configs().await.unwrap().is_empty());
+        // Nothing was asked of it but the settings.
+        assert!(f.mailbox.lock().unwrap().asked.is_empty());
+    }
+}
+
+/// An organization may limit a mailbox later on. The next token's settings
+/// say so, and nothing is asked with that token.
+#[tokio::test]
+async fn a_mailbox_limited_later_is_left_alone_from_then_on() {
+    let f = fixture("later").await;
+    f.mailbox.lock().unwrap().add("in", "a", "Hallo", 1);
+    let account = f.core.add_owa_account("ana@example.com").await.unwrap();
+    f.until_subjects(&["Hallo"]).await;
+    let config = f.core.list_account_configs().await.unwrap().remove(0);
+    let sign_in = f.core.web_sign_ins.of(&config).unwrap();
+    sign_in.forget();
+    {
+        let mut mailbox = f.mailbox.lock().unwrap();
+        let mut settings = open_mailbox();
+        settings["ConditionalAccessPolicy"] = json!("ReadOnly");
+        mailbox.settings = Some(settings);
+        mailbox.add("in", "b", "New", 0);
+        mailbox.asked.clear();
+    }
+    let _ = f.core.sync_accounts(Some(&[account.id])).await;
+    f.until("the account to say so", |conn| {
+        let said = "SELECT sync_error FROM accounts WHERE sync_error LIKE '%organization limits%'";
+        conn.query_row(said, [], |row| row.get::<_, String>(0)).ok()
+    })
+    .await;
+    assert!(f.mailbox.lock().unwrap().asked.is_empty());
+    f.until_subjects(&["Hallo"]).await;
 }
 
 #[tokio::test]

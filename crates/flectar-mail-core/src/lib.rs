@@ -5465,6 +5465,13 @@ impl Core {
         }
         let added = self.web_sign_ins.add().await;
         let added = added.map_err(owa_sign_in_unfinished)?;
+        let found = &added.mailbox.settings;
+        found.admit(self.web_sign_ins.trial())?;
+        let Some(address) = found.address.clone() else {
+            return Err(CoreError::Exchange(
+                "Outlook on the web answered without the mailbox's address".into(),
+            ));
+        };
         let mut settings = AccountSettings::new(MailConnectionSettings::new(
             ConnectionSecurity::Tls,
             ConnectionSecurity::Tls,
@@ -5472,7 +5479,7 @@ impl Core {
         // An organization that opens a mailbox only there means its mail to
         // stay there, so the device starts with as little as it can.
         settings.mail_history = MailHistory::OneMonth;
-        let identity = added.signed_in.identity.to_string();
+        let identity = added.mailbox.signed_in.identity.to_string();
         let id = self
             .db
             .write(move |conn| {
@@ -5487,6 +5494,12 @@ impl Core {
                     return Err(CoreError::Auth(format!(
                         "you signed in to the mailbox of {}, which is already added",
                         same.email
+                    )));
+                }
+                // The account would show one address and open another's mail.
+                if !address.eq_ignore_ascii_case(&email) {
+                    return Err(CoreError::Auth(format!(
+                        "you signed in to the mailbox of {address}. Enter that address to add it."
                     )));
                 }
                 let id = repo::accounts::insert(

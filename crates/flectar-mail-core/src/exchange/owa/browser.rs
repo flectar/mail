@@ -16,6 +16,7 @@ pub(crate) mod tests;
 
 pub use installed::BrowserMissing;
 
+use super::settings::{self, Settings};
 use super::{Client, SERVICE, Session, SignIn};
 use crate::config::Paths;
 use crate::error::{CoreError, Result};
@@ -292,6 +293,12 @@ pub(crate) struct SignedIn {
     ends: i64,
 }
 
+/// What signing in to a mailbox that is no account yet brought.
+pub(crate) struct NewMailbox {
+    pub(crate) signed_in: SignedIn,
+    pub(crate) settings: Settings,
+}
+
 impl SignedIn {
     /// Reads whose the token of `session` is, and until when. None for one
     /// that doesn't say.
@@ -513,6 +520,8 @@ fn leave_out_of_backups(folder: &Path) {
 #[derive(Default)]
 struct State {
     held: Option<SignedIn>,
+    /// The session with which the mailbox's settings left it open.
+    admitted: Option<Session>,
     /// The page waits for the user to sign in.
     needs_user: bool,
     /// The last hidden browser found that too, so the next one decides.
@@ -585,6 +594,7 @@ pub(crate) struct Account {
     windows: AtomicUsize,
     /// The account is removed.
     gone: AtomicBool,
+    trial: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -614,6 +624,13 @@ impl Account {
                 Why::Failed(why) => CoreError::Exchange(why.clone()),
             })
         })
+    }
+
+    /// The next request needs a new token.
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        let mut state = lock(&self.state);
+        (state.held, state.admitted) = (None, None);
     }
 
     /// The user asks for a check: a second look doesn't wait any longer. What
@@ -787,11 +804,11 @@ impl Account {
         }
         let mut running = self.start(browser, true, turn)?;
         let outcome = tokio::select! {
-            outcome = watch_window(&mut running, self.owner, self.browsers.limits()) => outcome,
+            outcome = watch_window(&mut running, self.owner, self.browsers.limits(), self.trial) => outcome,
             () = self.stop.notified() => Err(CoreError::NeedsReauth),
         };
         let _turn = running.end().await;
-        let signed_in = outcome?;
+        let signed_in = outcome?.signed_in;
         if signed_in.identity != self.identity {
             // The profile would open that mailbox from now on.
             lock(&self.state).needs_user = true;
@@ -833,6 +850,18 @@ impl SignIn for Account {
             Some(ready) => ready,
             None => self.renew(rejected).await,
         }
+    }
+
+    fn admitted(&self, session: &Session) -> bool {
+        lock(&self.state).admitted.as_ref() == Some(session)
+    }
+
+    fn admit(&self, session: &Session) {
+        lock(&self.state).admitted = Some(session.clone());
+    }
+
+    fn trial(&self) -> bool {
+        self.trial
     }
 }
 
@@ -881,7 +910,12 @@ async fn opened(page: &mut Page, limits: WaitLimits) -> Result<()> {
 
 /// Watches the window until the user's mailbox opens in it, and this app can
 /// read that with the page's token.
-async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -> Result<SignedIn> {
+async fn watch_window(
+    running: &mut Running,
+    owner: Owner,
+    limits: WaitLimits,
+    trial: bool,
+) -> Result<NewMailbox> {
     let page = running.page()?;
     opened(page, limits).await?;
     let limit = Instant::now() + limits.window;
@@ -895,7 +929,7 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
         let tried = waiting.clone();
         let mut check = std::pin::pin!(async {
             match &tried {
-                Some(session) => Client::opens(owner, session).await,
+                Some(session) => Client::settings(owner, session, trial).await,
                 None => std::future::pending().await,
             }
         });
@@ -906,7 +940,7 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
                 event = page.next() => match event {
                     Event::Request(session) if tried.is_none() && !refused.contains(&session) => {
                         waiting = Some(session);
-                        break Ok(false);
+                        break Ok(None);
                     }
                     // The page goes on with a token that was turned down.
                     Event::Request(session) if refused.contains(&session) && !page.elsewhere() => {
@@ -933,10 +967,15 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
         };
         waiting = None;
         match answer {
-            Ok(opens) => {
-                let signed_in = opens.then(|| SignedIn::read(session.clone())).flatten();
+            Ok(settings) => {
+                let signed_in = settings.zip(SignedIn::read(session.clone()));
                 match signed_in {
-                    Some(signed_in) if signed_in.holds() => return Ok(signed_in),
+                    Some((settings, signed_in)) if signed_in.holds() => {
+                        return Ok(NewMailbox {
+                            signed_in,
+                            settings,
+                        });
+                    }
                     signed_in => ended = signed_in.is_some(),
                 }
                 refused.push(session);
@@ -953,7 +992,7 @@ async fn watch_window(running: &mut Running, owner: Owner, limits: WaitLimits) -
 /// A mailbox the user signed in to that is no account yet. Dropped, it leaves
 /// nothing.
 pub(crate) struct Added {
-    pub(crate) signed_in: SignedIn,
+    pub(crate) mailbox: NewMailbox,
     home: Home,
     sign_ins: Arc<Shared>,
     _turn: Turn,
@@ -965,7 +1004,7 @@ impl Added {
         let home = self.sign_ins.home(&config.id.to_string());
         home.take(&self.home)?;
         let account = self.sign_ins.account(config)?;
-        lock(&account.state).held = Some(self.signed_in.clone());
+        lock(&account.state).held = Some(self.mailbox.signed_in.clone());
         Ok(())
     }
 }
@@ -977,6 +1016,8 @@ struct Shared {
     accounts: Mutex<HashMap<i64, Arc<Account>>>,
     /// See [`Account::hidden`].
     hidden: Arc<tokio::sync::Mutex<()>>,
+    /// See [`settings::trial`].
+    trial: bool,
 }
 
 impl Shared {
@@ -1002,6 +1043,7 @@ impl Shared {
                 hidden: self.hidden.clone(),
                 windows: AtomicUsize::new(0),
                 gone: AtomicBool::new(false),
+                trial: self.trial,
             })
         });
         Ok(account.clone())
@@ -1019,12 +1061,22 @@ const NEW: &str = "new";
 
 impl SignIns {
     pub(crate) fn new(browsers: Arc<dyn Browsers>, paths: &Paths) -> Self {
+        Self::of_build(browsers, paths, settings::trial())
+    }
+
+    pub(crate) fn trial(&self) -> bool {
+        self.shared.trial
+    }
+
+    /// The same in a build that is for a `trial` or not.
+    pub(crate) fn of_build(browsers: Arc<dyn Browsers>, paths: &Paths, trial: bool) -> Self {
         let shared = Arc::new(Shared {
             browsers,
             data: paths.data_dir.join("outlook-web"),
             cache: paths.cache_dir.join("outlook-web"),
             accounts: Mutex::default(),
             hidden: Arc::default(),
+            trial,
         });
         // An adding that this app didn't live to see the end of.
         if let Err(error) = shared.home(NEW).delete() {
@@ -1064,12 +1116,18 @@ impl SignIns {
         home.delete()?;
         turn.leaves = Some(home.clone());
         let mut running = start(browsers, &home, Owner::App, browser, true, turn)?;
-        let outcome = watch_window(&mut running, Owner::App, browsers.limits()).await;
+        let outcome = watch_window(
+            &mut running,
+            Owner::App,
+            browsers.limits(),
+            self.shared.trial,
+        )
+        .await;
         let Some(turn) = running.end().await else {
             return Err(browser_ended());
         };
         Ok(Added {
-            signed_in: outcome?,
+            mailbox: outcome?,
             home,
             sign_ins: self.shared.clone(),
             _turn: turn,

@@ -1,11 +1,15 @@
 use super::*;
 use crate::graph::test_server::{MockGraph, Request, Response, endpoint};
+use settings::Limits;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Gives out sessions of the stand-in server, and notes what was rejected.
 struct Page {
     session: Session,
     rejected: Mutex<Vec<Option<String>>>,
+    admitted: AtomicBool,
+    trial: bool,
 }
 
 #[async_trait::async_trait]
@@ -15,9 +19,30 @@ impl SignIn for Page {
         seen.push(rejected.map(str::to_owned));
         Ok(self.session.clone())
     }
+
+    fn admitted(&self, _: &Session) -> bool {
+        self.admitted.load(Ordering::SeqCst)
+    }
+
+    fn admit(&self, _: &Session) {
+        self.admitted.store(true, Ordering::SeqCst);
+    }
+
+    fn trial(&self) -> bool {
+        self.trial
+    }
 }
 
+/// A client whose mailbox is known to be open.
 async fn client(answers: Vec<Response>) -> (Client, MockGraph, Arc<Page>) {
+    client_of(answers, true, false).await
+}
+
+async fn client_of(
+    answers: Vec<Response>,
+    admitted: bool,
+    trial: bool,
+) -> (Client, MockGraph, Arc<Page>) {
     let server = MockGraph::start(answers).await;
     let page = Arc::new(Page {
         session: Session {
@@ -26,6 +51,8 @@ async fn client(answers: Vec<Response>) -> (Client, MockGraph, Arc<Page>) {
             anchor: Some("PUID:1@tenant".into()),
         },
         rejected: Mutex::default(),
+        admitted: admitted.into(),
+        trial,
     });
     (Client::new(Owner::App, page.clone()), server, page)
 }
@@ -76,6 +103,167 @@ fn tokens_go_only_to_outlook_on_the_web() {
     ] {
         assert!(session(origin).is_err(), "{origin}");
     }
+}
+
+/// The settings of a mailbox, with `more` beside its address.
+fn configured(more: Value) -> Response {
+    let mut answer = json!({ "SessionSettings": {
+        "UserDisplayName": "Ana", "UserEmailAddress": "Ana@example.com",
+    } });
+    let members = more.as_object().unwrap().clone();
+    answer.as_object_mut().unwrap().extend(members);
+    Response::json(answer)
+}
+
+fn empty_folder_list() -> Response {
+    let root = json!({ "Folders": [], "IncludesLastItemInRange": true });
+    answer(json!([success(json!({ "RootFolder": root }))]))
+}
+
+/// What a mailbox's requests were for, and how the first of them ended.
+async fn first_request(answers: Vec<Response>, trial: bool) -> (Vec<String>, Result<Vec<u8>>) {
+    let (client, mut server, _) = client_of(answers, false, trial).await;
+    let first = client.call("FindFolder", json!({}), ITEMS_LIMIT).await;
+    let asked = server.finish().await.into_iter().map(|request| {
+        let action = request.path.split("action=").nth(1).unwrap();
+        action.split('&').next().unwrap().to_owned()
+    });
+    (asked.collect(), first)
+}
+
+/// Nothing is asked of a mailbox before its settings left it open, and
+/// nobody can tell that of one yet.
+#[tokio::test]
+async fn a_mailbox_whose_limits_nobody_can_tell_stays_closed() {
+    const SETTINGS: &str = "GetOwaUserConfiguration";
+    let (asked, first) = first_request(vec![configured(json!({}))], false).await;
+    assert_eq!(asked, [SETTINGS]);
+    let error = first.unwrap_err().to_string();
+    assert!(error.contains("can't tell whether"), "{error}");
+    // One for a trial opens it.
+    let all = || configured(json!({ "PolicySettings": { "PrintEnabled": true } }));
+    let answers = vec![configured(json!({})), all(), empty_folder_list()];
+    let (asked, first) = first_request(answers, true).await;
+    first.unwrap();
+    assert_eq!(asked, [SETTINGS, SETTINGS, "FindFolder"]);
+}
+
+#[tokio::test]
+async fn a_limited_mailbox_stays_closed_in_a_trial_too() {
+    let limited = || configured(json!({ "Policy": { "ConditionalAccessPolicy": "ReadOnly" } }));
+    let open = || configured(json!({}));
+    for (answers, trial) in [
+        (vec![limited()], false),
+        (vec![limited(), open()], true),
+        // Only the second answer says so.
+        (vec![open(), limited()], true),
+    ] {
+        let expected = answers.len();
+        let (asked, first) = first_request(answers, trial).await;
+        assert_eq!(asked.len(), expected, "{asked:?}");
+        let error = first.unwrap_err().to_string();
+        assert!(error.contains("Your organization limits"), "{error}");
+    }
+}
+
+/// Settings that aren't understood open nothing either.
+#[tokio::test]
+async fn settings_that_are_not_understood_open_nothing() {
+    for answer in [json!({}), json!({ "SessionSettings": null }), json!([])] {
+        let (asked, first) = first_request(vec![Response::json(answer)], true).await;
+        assert_eq!(asked.len(), 1);
+        assert!(matches!(first, Err(CoreError::Exchange(_))), "{first:?}");
+    }
+}
+
+/// They are read once for each token.
+#[tokio::test]
+async fn the_settings_are_read_once_for_a_token() {
+    let answers = vec![
+        configured(json!({})),
+        configured(json!({})),
+        empty_folder_list(),
+        empty_folder_list(),
+    ];
+    let (client, mut server, _) = client_of(answers, false, true).await;
+    for _ in 0..2 {
+        client
+            .call("FindFolder", json!({}), ITEMS_LIMIT)
+            .await
+            .unwrap();
+    }
+    assert_eq!(server.finish().await.len(), 4);
+}
+
+#[test]
+fn a_limit_is_known_by_its_name() {
+    let limits = |value: Value| {
+        let answer = json!({ "SessionSettings": { "UserEmailAddress": "no address" }, "A": value });
+        let settings = Settings::read(answer.to_string().as_bytes()).unwrap();
+        assert_eq!(settings.address, None);
+        settings.limits
+    };
+    for off in [
+        json!("Off"),
+        json!("none"),
+        json!(0),
+        json!(false),
+        json!(null),
+        json!(""),
+    ] {
+        let limits = limits(json!({ "ConditionalAccessPolicy": off }));
+        assert_eq!(limits, Limits::CantTell, "{off}");
+    }
+    for on in [
+        json!("ReadOnly"),
+        json!("ReadOnlyPlusAttachmentsBlocked"),
+        json!("a word of tomorrow"),
+        json!(1),
+        json!(true),
+        json!(["ReadOnly"]),
+        json!({ "Mode": 2 }),
+    ] {
+        let limits = limits(json!([{ "IsConditionalAccessOn": on }]));
+        assert_eq!(limits, Limits::Limited, "{on}");
+    }
+    let settings = |limits| Settings {
+        address: None,
+        limits,
+    };
+    assert!(settings(Limits::Free).admit(false).is_ok());
+    assert!(settings(Limits::CantTell).admit(false).is_err());
+    assert!(settings(Limits::Limited).admit(true).is_err());
+}
+
+/// What the log of a trial gets names nobody.
+#[test]
+fn a_trial_notes_the_fields_about_limits_and_no_one() {
+    let answer = json!({
+        "SessionSettings": { "UserEmailAddress": "ana@example.com", "UserDisplayName": "Ana" },
+        "AttachmentPolicy": {
+            "DownloadEnabled": false, "Mode": "ReadOnly", "PolicyName": "Ana's rule",
+            "AllowedTypes": [".ana"], "ana@example.com": 3, "Empty": "",
+        },
+    });
+    let mut fields = settings::about_limits(answer.to_string().as_bytes());
+    fields.sort();
+    assert_eq!(
+        fields,
+        [
+            "AttachmentPolicy.? = 3",
+            "AttachmentPolicy.AllowedTypes = a list of 1",
+            "AttachmentPolicy.AllowedTypes = another text",
+            "AttachmentPolicy.DownloadEnabled = false",
+            "AttachmentPolicy.Empty = an empty text",
+            "AttachmentPolicy.Mode = ReadOnly",
+            "AttachmentPolicy.PolicyName = another text",
+        ]
+    );
+}
+
+#[test]
+fn a_build_opens_nothing_it_can_t_tell_of_by_itself() {
+    assert!(!settings::trial());
 }
 
 #[test]
@@ -396,6 +584,8 @@ async fn live_read_only() {
     let page = Page {
         session: Session::new(&origin, token, var("FLECTAR_OWA_ANCHOR")).unwrap(),
         rejected: Mutex::default(),
+        admitted: false.into(),
+        trial: true,
     };
     let client = Client::new(Owner::App, Arc::new(page));
     let tree = client.folders().await.unwrap();

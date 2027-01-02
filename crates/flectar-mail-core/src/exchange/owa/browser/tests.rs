@@ -618,11 +618,7 @@ async fn answer_service(mut stream: tokio::net::TcpStream, status: u16) {
             return;
         }
     }
-    let message = json!({
-        "ResponseClass": "Success", "ResponseCode": "NoError",
-        "RootFolder": { "Folders": [], "IncludesLastItemInRange": true },
-    });
-    let body = json!({ "Body": { "ResponseMessages": { "Items": [message] } } }).to_string();
+    let body = json!({ "SessionSettings": { "UserEmailAddress": "ana@example.com" } }).to_string();
     let answer = format!(
         "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -794,7 +790,7 @@ async fn an_added_mailbox_takes_its_profile_along_or_leaves_nothing() {
 
     let added = f.sign_ins.add().await.unwrap();
     assert_eq!(
-        added.signed_in.identity.to_string(),
+        added.mailbox.signed_in.identity.to_string(),
         config(2, "ana").username
     );
     std::fs::write(home.profile().join("Cookies"), "x").unwrap();

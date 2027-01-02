@@ -22,6 +22,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use settings::Settings;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -29,6 +30,7 @@ use std::sync::Arc;
 pub(crate) mod browser;
 mod calendar;
 mod changes;
+pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -113,6 +115,16 @@ pub(crate) trait SignIn: Send + Sync {
     /// token the server didn't take. [`CoreError::NeedsReauth`] when the user
     /// has to sign in.
     async fn session(&self, rejected: Option<&str>) -> Result<Session>;
+
+    /// Whether the settings of its mailbox were read with the token of
+    /// `session` and leave it open.
+    fn admitted(&self, session: &Session) -> bool;
+
+    /// Notes that they do.
+    fn admit(&self, session: &Session);
+
+    /// See [`settings::trial`].
+    fn trial(&self) -> bool;
 }
 
 /// The folders under the root of those the user sees.
@@ -228,6 +240,124 @@ fn envelope(action: &str, body: Value) -> String {
     out
 }
 
+/// The requests to the service, through the proxy of this owner.
+struct Requests(Owner);
+
+impl Requests {
+    /// The body of the answer to `action`, or none when the server doesn't
+    /// take the token of `session`.
+    async fn send(
+        &self,
+        session: &Session,
+        action: &str,
+        body: &str,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let wait = timeouts::for_size(timeouts::scaled(timeouts::STANDARD), body.len() as u64);
+        let origin = session.origin.as_str();
+        // Tests stand a server in for the one of this token.
+        #[cfg(test)]
+        let stand_in = crate::graph::test_server::endpoint(&session.token);
+        #[cfg(test)]
+        let origin = stand_in.as_deref().unwrap_or(origin);
+        let mut request = http(self.0)?
+            .post(format!("{origin}/owa/service.svc?action={action}&app=Mail"))
+            .bearer_auth(&session.token)
+            .header("Action", action)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .header("Accept", "application/json")
+            // The same ids after a message moved, as with Graph.
+            .header("Prefer", r#"IdType="ImmutableId""#)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Origin", &session.origin)
+            .body(body.to_owned());
+        if let Some(anchor) = &session.anchor {
+            request = request.header("X-AnchorMailbox", anchor);
+        }
+        let response = match tokio::time::timeout(wait, request.send()).await {
+            Err(_) => return Err(CoreError::Offline),
+            // The server saw nothing of it.
+            Ok(Err(error)) if error.is_connect() => {
+                return Err(CoreError::NotConnected(Box::new(CoreError::Offline)));
+            }
+            Ok(Err(error)) if error.is_timeout() => return Err(CoreError::Offline),
+            Ok(Err(error)) => {
+                return Err(CoreError::Network(format!(
+                    "{SERVICE} request failed: {}",
+                    error.without_url()
+                )));
+            }
+            Ok(Ok(response)) => response,
+        };
+        crate::sync::progress::moved();
+        let status = response.status();
+        // A redirect leads to the sign-in page. 440 is Exchange's own
+        // status for a session that ended.
+        if matches!(status.as_u16(), 401 | 440) || status.is_redirection() {
+            return Ok(None);
+        }
+        let retry_after = crate::net::retry_after::of(response.headers());
+        let limited = match status.as_u16() {
+            429 => Some(LimitKind::Requests),
+            503 if retry_after.is_some() => Some(LimitKind::Busy),
+            _ => None,
+        };
+        if let Some(kind) = limited {
+            return Err(CoreError::RateLimited {
+                service: SERVICE.into(),
+                kind,
+                retry_after,
+                detail: format!("HTTP {status}"),
+            });
+        }
+        let bytes = http_body::bytes_within(response, limit, SERVICE, wait).await?;
+        if status.is_success() {
+            return Ok(Some(bytes));
+        }
+        // The server's words can quote the mailbox, so only its code is kept.
+        let code = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|answer| {
+                let body = &answer["Body"];
+                let code = body["ExceptionName"].as_str();
+                code.or(body["ResponseCode"].as_str()).map(str::to_owned)
+            });
+        Err(match code {
+            Some(code) => {
+                CoreError::Exchange(format!("{SERVICE} turned down {action} ({status}, {code})"))
+            }
+            None => CoreError::Network(format!("{SERVICE} answered {action} with {status}")),
+        })
+    }
+
+    /// The settings of the mailbox, or none when the server doesn't take the
+    /// token of `session`. In a `trial` the log says what they tell of limits.
+    async fn settings(&self, session: &Session, trial: bool) -> Result<Option<Settings>> {
+        let action = settings::ACTION;
+        let body = envelope(action, settings::request());
+        let Some(answer) = self.send(session, action, &body, settings::LIMIT).await? else {
+            return Ok(None);
+        };
+        let mut found = Settings::read(&answer)?;
+        if trial {
+            tracing::info!(fields = ?settings::about_limits(&answer), "what the mailbox's settings say of limits");
+            // There may be more of them where none are chosen.
+            let body = envelope(action, json!({ "Owaconfigs": [] }));
+            match self.send(session, action, &body, settings::LIMIT).await {
+                Ok(Some(all)) => {
+                    tracing::info!(fields = ?settings::about_limits(&all), "what all of them say of limits");
+                    found.limits = found.limits.or(settings::limits_in(&all));
+                }
+                Ok(None) => return Ok(None),
+                Err(error) => {
+                    tracing::info!(%error, "not all of the mailbox's settings could be read");
+                }
+            }
+        }
+        Ok(Some(found))
+    }
+}
+
 impl Client {
     pub(crate) fn new(owner: Owner, sign_in: Arc<dyn SignIn>) -> Self {
         Self {
@@ -241,125 +371,56 @@ impl Client {
         Self { changes, ..self }
     }
 
-    /// Whether `session` opens the mailbox. One that is for another service
-    /// is turned down.
-    pub(crate) async fn opens(owner: Owner, session: &Session) -> Result<bool> {
-        struct This(Session);
-        #[async_trait::async_trait]
-        impl SignIn for This {
-            async fn session(&self, rejected: Option<&str>) -> Result<Session> {
-                match rejected {
-                    None => Ok(self.0.clone()),
-                    Some(_) => Err(CoreError::NeedsReauth),
-                }
-            }
-        }
-        let body = json!({
-            "FolderShape": shape("FolderResponseShape", Vec::new()),
-            "ParentFolderIds": [typed("DistinguishedFolderId", json!({ "Id": "msgfolderroot" }))],
-            "Traversal": "Shallow",
-            "Paging": typed("IndexedPageView", json!({
-                "BasePoint": "Beginning", "Offset": 0, "MaxEntriesReturned": 1,
-            })),
-        });
-        let client = Self::new(owner, Arc::new(This(session.clone())));
-        match client.messages("FindFolder", body, FOLDERS_LIMIT, 1).await {
-            Ok(messages) => Ok(outcome(&messages[0]).is_ok()),
-            Err(CoreError::NeedsReauth | CoreError::Exchange(_)) => Ok(false),
-            Err(error) => Err(error),
+    /// The settings of the mailbox that `session` opens. None when it opens
+    /// none here, as one that is for another service.
+    pub(crate) async fn settings(
+        owner: Owner,
+        session: &Session,
+        trial: bool,
+    ) -> Result<Option<Settings>> {
+        match Requests(owner).settings(session, trial).await {
+            Err(CoreError::Exchange(_)) => Ok(None),
+            settings => settings,
         }
     }
 
     /// The body of the answer to `action`. A refused token gets one new
-    /// session, as the server didn't run the request.
+    /// session, as the server didn't run the request. With each new token the
+    /// mailbox's settings are read before anything else, as its organization
+    /// may have limited it since.
     async fn call(&self, action: &str, body: Value, limit: usize) -> Result<Vec<u8>> {
         let body = envelope(action, body);
+        let requests = Requests(self.owner);
         let mut rejected: Option<Session> = None;
         loop {
             let session = self
                 .sign_in
                 .session(rejected.as_ref().map(Session::token))
                 .await?;
-            let wait = timeouts::for_size(timeouts::scaled(timeouts::STANDARD), body.len() as u64);
-            let origin = session.origin.as_str();
-            // Tests stand a server in for the one of this token.
-            #[cfg(test)]
-            let stand_in = crate::graph::test_server::endpoint(&session.token);
-            #[cfg(test)]
-            let origin = stand_in.as_deref().unwrap_or(origin);
-            let mut request = http(self.owner)?
-                .post(format!("{origin}/owa/service.svc?action={action}&app=Mail"))
-                .bearer_auth(&session.token)
-                .header("Action", action)
-                .header("Content-Type", "application/json; charset=utf-8")
-                .header("Accept", "application/json")
-                // The same ids after a message moved, as with Graph.
-                .header("Prefer", r#"IdType="ImmutableId""#)
-                .header("X-Requested-With", "XMLHttpRequest")
-                .header("Origin", &session.origin)
-                .body(body.clone());
-            if let Some(anchor) = &session.anchor {
-                request = request.header("X-AnchorMailbox", anchor);
-            }
-            let response = match tokio::time::timeout(wait, request.send()).await {
-                Err(_) => return Err(CoreError::Offline),
-                // The server saw nothing of it.
-                Ok(Err(error)) if error.is_connect() => {
-                    return Err(CoreError::NotConnected(Box::new(CoreError::Offline)));
-                }
-                Ok(Err(error)) if error.is_timeout() => return Err(CoreError::Offline),
-                Ok(Err(error)) => {
-                    return Err(CoreError::Network(format!(
-                        "{SERVICE} request failed: {}",
-                        error.without_url()
-                    )));
-                }
-                Ok(Ok(response)) => response,
+            let admitted =
+                self.sign_in.admitted(&session) || self.admit(&requests, &session).await?;
+            let answer = match admitted {
+                true => requests.send(&session, action, &body, limit).await?,
+                false => None,
             };
-            crate::sync::progress::moved();
-            let status = response.status();
-            // A redirect leads to the sign-in page. 440 is Exchange's own
-            // status for a session that ended.
-            if matches!(status.as_u16(), 401 | 440) || status.is_redirection() {
-                if rejected.is_some() {
-                    return Err(CoreError::NeedsReauth);
-                }
-                rejected = Some(session);
-                continue;
+            match answer {
+                Some(answer) => return Ok(answer),
+                None if rejected.is_some() => return Err(CoreError::NeedsReauth),
+                None => rejected = Some(session),
             }
-            let retry_after = crate::net::retry_after::of(response.headers());
-            let limited = match status.as_u16() {
-                429 => Some(LimitKind::Requests),
-                503 if retry_after.is_some() => Some(LimitKind::Busy),
-                _ => None,
-            };
-            if let Some(kind) = limited {
-                return Err(CoreError::RateLimited {
-                    service: SERVICE.into(),
-                    kind,
-                    retry_after,
-                    detail: format!("HTTP {status}"),
-                });
-            }
-            let bytes = http_body::bytes_within(response, limit, SERVICE, wait).await?;
-            if status.is_success() {
-                return Ok(bytes);
-            }
-            // The server's words can quote the mailbox, so only its code is kept.
-            let code = serde_json::from_slice::<Value>(&bytes)
-                .ok()
-                .and_then(|answer| {
-                    let body = &answer["Body"];
-                    let code = body["ExceptionName"].as_str();
-                    code.or(body["ResponseCode"].as_str()).map(str::to_owned)
-                });
-            return Err(match code {
-                Some(code) => CoreError::Exchange(format!(
-                    "{SERVICE} turned down {action} ({status}, {code})"
-                )),
-                None => CoreError::Network(format!("{SERVICE} answered {action} with {status}")),
-            });
         }
+    }
+
+    /// Reads the settings with the token of `session`, and fails unless they
+    /// leave the mailbox open. False when the token is refused.
+    async fn admit(&self, requests: &Requests, session: &Session) -> Result<bool> {
+        let trial = self.sign_in.trial();
+        let Some(settings) = requests.settings(session, trial).await? else {
+            return Ok(false);
+        };
+        settings.admit(trial)?;
+        self.sign_in.admit(session);
+        Ok(true)
     }
 
     /// The response messages of an answer, one for each of the `expected`
