@@ -292,6 +292,13 @@ hand packing necessary — they are handled (and asserted) in the script, do not
 - **Notification actions**: a button starts the app's `EntryAbility` with the
   action payload; OHOS has no public static-subscriber API to run it without
   the window, so the action is performed as the window opens.
+- **Back**: `Index.mail.ets` handles `onBackPress` and calls the native
+  `backPressed()` hook. The backend sends `WindowEvent::CloseRequested` to the
+  shared window, which closes a top popup/dialog or steps back through the
+  app's mobile navigation (`navigate_back`). When the shared close handler
+  keeps the window it returns true and the ability stays; when it quits, Back
+  returns false so the system finishes the ability. The consent screen has no
+  Slint window yet and lets Back finish the ability.
 - **System pickers**: the document picker opens in a window over the
   XComponent without hiding it, and frames presented into the covered surface
   leave the window unresponsive once the picker closes. Each pending picker

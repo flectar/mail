@@ -121,6 +121,11 @@ pub enum BackendEvent {
     },
     /// Closure to run on the Slint thread (`slint::invoke_from_event_loop`).
     Task(Box<dyn FnOnce() + Send + 'static>),
+    /// The system handled Back: ask the window to step back, or close when
+    /// there is nowhere to step. `respond` gets `true` when the app kept the
+    /// window (a screen, dialog or popup took the Back), `false` when the
+    /// system should finish the ability.
+    Back(std::sync::mpsc::SyncSender<bool>),
     /// Wake the event loop without further work (`request_redraw` / quit).
     Wake,
 }
@@ -173,6 +178,7 @@ impl core::fmt::Debug for BackendEvent {
             BackendEvent::Key { down, repeat, .. } => {
                 write!(f, "Key {{ down: {down}, repeat: {repeat} }}")
             }
+            BackendEvent::Back(_) => write!(f, "Back(..)"),
             BackendEvent::Task(_) => write!(f, "Task(..)"),
             BackendEvent::Wake => write!(f, "Wake"),
         }

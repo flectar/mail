@@ -281,6 +281,16 @@ impl OhosPlatform {
                 }
                 crate::log::info("surface shown; repaint requested");
             }
+            BackendEvent::Back(respond) => {
+                // `WindowInner::request_close` runs the shared close handler.
+                // On a phone that steps back through the app's screens and
+                // returns false while the window stays; true means the app
+                // is done and the ability should finish.
+                let closes = self.window.borrow().as_ref().is_some_and(|w| {
+                    i_slint_core::window::WindowInner::from_pub(w.window()).request_close()
+                });
+                let _ = respond.send(!closes);
+            }
             BackendEvent::Task(task) => task(),
             BackendEvent::Wake => {}
         }

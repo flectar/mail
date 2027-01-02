@@ -307,6 +307,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::suspend_preview as ffi::napi_callback,
             ),
             (
+                &b"backPressed\0"[..],
+                bridge::back_pressed as ffi::napi_callback,
+            ),
+            (
                 &b"memoryLevel\0"[..],
                 bridge::memory_level as ffi::napi_callback,
             ),

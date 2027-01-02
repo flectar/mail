@@ -121,6 +121,7 @@ interface FlectarNativeModule {
   imeExtendAction?: (action: number) => void;
   setColorScheme?: (dark: boolean) => void;
   suspendPreview?: () => void;
+  backPressed?: () => boolean;
   memoryLevel?: (level: number) => void;
   reduceMotion?: (reduced: boolean) => void;
   clipboardResult?: (requestId: number, status: number, text: string, html: string,
@@ -301,6 +302,14 @@ struct Index {
     this.applyMagnifier(false, 0, 0);
     this.nativeModule?.suspendPreview?.();
   }
+  // The system Back closes a menu/dialog or steps through the app's screens
+  // before it leaves the app. The shared window decides; true keeps this
+  // ability alive. The consent screen has no native window yet, so Back there
+  // lets the system finish the ability.
+  onBackPress(): boolean {
+    return this.nativeModule?.backPressed?.() === true;
+  }
+
 
   // The IME controller is process-scoped; its listeners capture this page, so
   // they are released when the page goes away (they are also re-registered
