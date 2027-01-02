@@ -565,9 +565,11 @@ impl PaintScene for PageScene<'_, '_> {
         if !(0.0..self.height).contains(&line.y) {
             return;
         }
-        // A slant is drawn around the line the glyphs stand on.
+        // A slant is drawn around the line the glyphs stand on. It comes in
+        // font space, where up is up, and krilla turns the glyphs over later.
         let start = Affine::translate((f64::from(first.x), f64::from(first.y)));
-        let place = transform * start * glyph_transform.unwrap_or_default();
+        let slant = Affine::FLIP_Y * glyph_transform.unwrap_or_default() * Affine::FLIP_Y;
+        let place = transform * start * slant;
         let width = glyphs.iter().fold(size, |width, glyph| {
             let far = (glyph.x - first.x).abs().max((glyph.y - first.y).abs());
             width.max(far + size)

@@ -502,3 +502,28 @@ fn text_that_a_filter_hides_is_left_out() {
         <p style='filter:opacity(0.5) grayscale(1)'>Shown</p>";
     assert_eq!(read(hidden), "Shown");
 }
+
+#[test]
+#[ignore = "needs PDFium and fonts"]
+fn a_font_without_an_italic_leans_forward() {
+    let (bytes, _) = write(
+        "<p style='font-family:\"Noto Sans CJK SC\"'>你<i>好</i></p>",
+        1000.0,
+    );
+    let document = PDFIUM.load_pdf_from_byte_slice(&bytes, None).unwrap();
+    let page = document.pages().get(0).unwrap();
+    let text = page.text().unwrap();
+    // How far the top of each letter is to the right of its foot, for its height.
+    let leans: Vec<(String, f32)> = text
+        .chars()
+        .iter()
+        .filter_map(|letter| Some((letter.unicode_string()?, letter.matrix().unwrap())))
+        .filter(|(letter, _)| !letter.trim().is_empty())
+        .map(|(letter, matrix)| (letter, matrix.c() / matrix.d()))
+        .collect();
+    let [(_, upright), (_, italic)] = &leans[..] else {
+        panic!("read {leans:?}");
+    };
+    assert_eq!(*upright, 0.0);
+    assert!(*italic > 0.1, "the italic letter leans by {italic}");
+}
