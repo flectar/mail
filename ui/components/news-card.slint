@@ -121,7 +121,7 @@ component NewsAddressField inherits Rectangle {
         input-label: @tr("Email address");
         input-description: root.problem;
         placeholder-text: @tr("Email address");
-        takes-words: false;
+        text-kind: verbatim;
         enabled: !ProductNews.sending;
         invalid: root.refused;
         trailing-content-width: root.has-choice ? parent.height : 0px;

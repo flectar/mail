@@ -235,6 +235,8 @@ export global ComposerUi {
     // Text is being pasted, which stays as it is (src/rich_compose/as_you_type.rs).
     in-out property <bool> pasting;
     callback update-selection(string, int, int);
+    // The text has the focus now, so that it can be typed in.
+    callback text-focused();
     callback history(string);
     callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
     callback editor-key-event(string, bool, bool, bool, bool) -> bool;
@@ -444,6 +446,7 @@ export component BoundComposer inherits EmailComposer {
     link-requested(url, body, anchor, cursor) => { ComposerUi.link(url, body, anchor, cursor); }
     body-edited(body, anchor, cursor, key-text) => { ComposerUi.pasting = root.pasting; ComposerUi.edit-body(body, anchor, cursor, key-text); }
     selection-changed(body, anchor, cursor) => { ComposerUi.update-selection(body, anchor, cursor); }
+    text-focused => { ComposerUi.text-focused(); }
     history-requested(direction) => { ComposerUi.history(direction); }
     editor-pointer-event(x, y, kind, control, shift, alt, meta, touch, window-x, window-y) => {
         ComposerUi.editor-pointer-event(x, y, kind, control, shift, alt, meta, touch, window-x, window-y);

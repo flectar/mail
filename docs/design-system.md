@@ -132,8 +132,15 @@ button of an open menu closes it. The profile switcher is one
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 Screen readers call them by their `input-label`, or else by their placeholder,
 so each one has at least one of the two. Longer text scrolls with the caret,
-sideways in a text field (`line-input.slint`), which shows the start of its
-text while another part of the window has the keyboard.
+sideways in a text field (`line-input.slint`), which shows the start of its text
+while another part of the window has the keyboard. Each also says what it takes
+with its `text-kind`, which a phone's keyboard goes by. Prose, the default,
+starts with a capital and is corrected. A `title`, which is what a folder, a
+label or a file is called, starts with one too and stays as it is typed, and a
+name has a capital for each word. An address, a name to sign in with, a code, a
+link or a date is `verbatim`, and Android's keyboards don't learn from it. A
+number brings up number keys, and in a search the Return key says Search and
+puts the keyboard away.
 
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field
@@ -499,17 +506,38 @@ what stands beside the sidebar reads that.
 - A list below something else scrolls with it on a phone held sideways, such as
   the chosen day's events below the calendar's month. The bars above slide away
   as they do over a list alone.
+- A page goes back to its top when its tab is tapped again, as a
+  [navigation bar](https://m3.material.io/components/navigation-bar/guidelines)
+  does, and when an iPhone's or iPad's
+  [status bar](https://developer.apple.com/documentation/uikit/uiscrollview/scrollstotop)
+  is tapped. A page that is all in one scroll view is a `PageScroll` with its name,
+  which is the view's or the one `back-step` in `ui/app.slint` has for a page over
+  it. A list hears of it through a `BackToTop` and seeks its first row. In the wide
+  layout every part of a view has the view's name, and the tap means the part
+  below it. A `PickerCard` sees to it by itself. Something that is there but
+  doesn't show has no name.
 - A list that a computer opens beside its button is a page of its own on a phone,
   such as an open message's labels. Its search field waits for a tap, since the
   keyboard would cover the choices (`PickerCard`). No row is marked for Return
   until something is typed or a key moves to one, as in Android's
   [touch mode](https://developer.android.com/develop/ui/views/touch-and-input/input-events#TouchMode).
 - A tap into a field shows the keyboard again after it was put away, and
-  Android's long press selects the word at the cursor. A `TextInput` sees to both
-  by itself. Where the app draws the text and lays a `TouchArea` over the input,
-  as for a message's text, Rust calls `input_method::text_pressed` once the press
-  has moved the cursor and `input_method::show_keyboard_again` when the finger
-  lifts.
+  Android's long press selects a word. A `TextInput` sees to both by itself.
+  Where the app draws the text and lays a `TextPressArea` over the input, as for
+  a message's text, Rust calls `input_method::text_pressed` once the press has
+  moved the cursor, `input_method::text_held` once a held finger has selected the
+  word under it, and `input_method::show_keyboard_again` when the finger lifts.
+  Such an input takes over what the app shows as selected each time it gets the
+  focus, and Rust then calls `input_method::shows_in_field`. Where a tap opens
+  something of the app's own, as on a misspelled word, it calls
+  `input_method::tap_is_answered`, and iOS shows no menu there.
+- What a finger holds answers after the phone's own time, which people can choose
+  on Android. Ask `TouchFeedback.left-to-hold` for the rest of it as a press comes
+  and call `TouchFeedback.held` as the thing answers, so that the finger feels it.
+  A swipe or a pull that acts once it has gone far enough calls `begun` and
+  `armed`. Nothing else is felt, since
+  [too much of it](https://developer.apple.com/design/human-interface-guidelines/playing-haptics)
+  tells people nothing.
 
 ## Looks
 
@@ -847,10 +875,12 @@ and the names from a `model-titles` list or beside a `dot` stay as they are. On 
 Mac it is an `NSMenu`, where the app's menu would open or, for a select, over its
 field. A select, a menu's button and every button with `opens-menu: true` open on
 the press there (`ControlMetrics.menus-on-press`), so one press can open a menu,
-move to an entry and choose it. They leave the cursor in the text it is in, since
-an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of a clear
-button in that place, which the app presses. iOS lets it do so since 17.4, and
-before that the look draws its menus.
+move to an entry and choose it. A finger that rests on one in a page that scrolls
+may still want to scroll, so that menu opens as the finger lifts
+(`TouchFeedback.opens-at-press`). These controls leave the cursor in the text it
+is in, since an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of
+a clear button in that place, which the app presses. iOS lets it do so since
+17.4, and before that the look draws its menus.
 
 `src/look/apple/alerts.rs` asks a question with an `NSAlert`, a sheet of the
 window, or with a `UIAlertController`. A question that has a step before its

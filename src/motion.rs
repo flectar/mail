@@ -55,25 +55,30 @@ fn follow_animations(app: &AppWindow, enabled: bool) {
         .set_motion_preference_override((!enabled).then_some(MotionPreference::Reduced));
 }
 
-/// Answer how long the text cursor of `window`'s composer shows and hides.
-/// Slint knows the system's setting for the cursors it draws itself.
+/// Answer how long the text cursor of `window`'s composer shows and hides, and
+/// whether a finger keeps it in sight. Slint knows both for the cursors it
+/// draws itself.
 pub(crate) fn blink_as_the_system_does<T>(window: &T)
 where
     T: ComponentHandle + 'static,
     for<'a> MotionSettings<'a>: slint::Global<'a, T>,
 {
+    let motion = window.global::<MotionSettings>();
     let weak = window.as_weak();
-    window
-        .global::<MotionSettings>()
-        .on_cursor_blink_time(move || {
-            weak.upgrade().map_or(0, |window| {
-                let cycle = WindowInner::from_pub(window.window())
-                    .context()
-                    .platform()
-                    .cursor_flash_cycle();
-                i64::try_from(cycle.as_millis() / 2).unwrap_or_default()
-            })
-        });
+    motion.on_cursor_blink_time(move || {
+        weak.upgrade().map_or(0, |window| {
+            let cycle = WindowInner::from_pub(window.window())
+                .context()
+                .platform()
+                .cursor_flash_cycle();
+            i64::try_from(cycle.as_millis() / 2).unwrap_or_default()
+        })
+    });
+    let weak = window.as_weak();
+    motion.on_cursor_is_held(move || {
+        weak.upgrade()
+            .is_some_and(|window| WindowInner::from_pub(window.window()).text_cursor_is_held())
+    });
 }
 
 fn publish(app: &AppWindow, reduced: bool) {
@@ -100,6 +105,8 @@ fn refresh() {
         // text size may have changed as well.
         #[cfg(mobile)]
         crate::text_size::refresh(&app);
+        #[cfg(mobile)]
+        crate::touch_feedback::refresh(&app);
     }
 }
 
@@ -301,6 +308,10 @@ mod tests {
         assert_eq!(motion.invoke_cursor_blink_time(), 600);
         cycle.set(Duration::ZERO);
         assert_eq!(motion.invoke_cursor_blink_time(), 0);
+
+        assert!(!motion.invoke_cursor_is_held());
+        WindowInner::from_pub(app.window()).hold_text_cursor(true);
+        assert!(motion.invoke_cursor_is_held());
     }
 
     #[test]

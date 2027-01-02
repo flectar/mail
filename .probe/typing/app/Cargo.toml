@@ -1,0 +1,28 @@
+[package]
+name = "typing"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia"] }
+i-slint-core = { version = "=1.19.1", default-features = false }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[patch.crates-io]
+i-slint-backend-winit = { path = "../../../crates/i-slint-backend-winit" }
+winit = { path = "../../../crates/winit" }
+i-slint-renderer-software = { path = "../../../crates/i-slint-renderer-software" }
+i-slint-core = { path = "../../../crates/i-slint-core" }
+i-slint-compiler = { path = "../../../crates/i-slint-compiler" }
+slint = { path = "../../../crates/slint" }
+vtable = { path = "../../../crates/vtable" }
+fontique = { path = "../../../crates/fontique" }

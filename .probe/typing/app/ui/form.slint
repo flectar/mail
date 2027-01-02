@@ -1,0 +1,96 @@
+// The fields of the test app, and a page with some of them that builds with the app's main branch as well.
+export global State {
+    callback report(string, string, int, int);
+    callback focused(string);
+    // What a finger does over the text that the app draws itself.
+    callback pointed(string, float, float);
+    // How far a page is scrolled and how much room it has, then the keyboard's upper edge, its width and height.
+    callback page(float, float, float, float, float);
+    // Shows in a film how far the page's end is from the keyboard.
+    in property <bool> strip;
+}
+
+export component Text inherits TextInput {
+    in property <string> name;
+    x: 0;
+    y: 0;
+    font-size: 17px;
+    color: black;
+    changed has-focus => { if self.has-focus { State.focused(root.name); } }
+    Timer {
+        interval: 16ms;
+        running: root.has-focus;
+        triggered => { State.report(root.text, root.preedit-text, root.cursor-position-byte-offset, root.anchor-position-byte-offset); }
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> name;
+    in-out property <string> text <=> input.text;
+    in property <InputType> input-type <=> input.input-type;
+    in property <InputMethodHints> hints <=> input.input-method-hints;
+    in property <bool> single-line <=> input.single-line;
+    in property <bool> read-only <=> input.read-only;
+    out property <string> preedit-text: input.preedit-text;
+    out property <bool> has-focus: input.has-focus;
+    public function focus-text() { input.focus(); }
+    public function leave() { input.clear-focus(); }
+    public function to-end() { input.set-selection-offsets(100000, 100000); }
+    x: 20px;
+    height: 34px;
+    background: #e8eef8;
+    input := Text {
+        name: root.name;
+        width: parent.width;
+        height: parent.height;
+        wrap: root.single-line ? no-wrap : word-wrap;
+    }
+}
+
+// A page as the app's forms are: it scrolls and ends above the keyboard, by the rule of ui/app.slint.
+export component Form inherits Window {
+    property <length> keyboard: root.virtual-keyboard-size.width < root.width - 1px ? 0px : root.height - root.virtual-keyboard-position.y;
+    background: State.strip ? #00c800 : white;
+    if State.strip: Rectangle {
+        y: 0px;
+        height: page.height;
+        background: white;
+    }
+    page := Flickable {
+        // Slint centers it otherwise, and the fields would go along as it gets lower.
+        y: 0px;
+        width: root.width;
+        height: root.height - max(0px, root.keyboard > root.height - 44px ? 0px : min(root.keyboard, root.height - 144px));
+        content-height: 1700px;
+        a := Field { name: "a"; y: 130px; width: root.width - 40px; text: "alpha beta gamma delta"; }
+        b := Field { name: "b"; y: 320px; width: root.width - 40px; text: "alpha beta gamma delta"; }
+        c := Field { name: "c"; y: 470px; width: root.width - 40px; text: "alpha beta gamma delta"; }
+        // Takes the focus without a keyboard.
+        read := Field { name: "read"; y: 400px; width: root.width - 40px; text: "only to be read"; read-only: true; }
+        d := Field { name: "d"; y: 640px; width: root.width - 40px; text: "alpha beta gamma delta"; }
+        e := Field { name: "e"; y: 760px; width: root.width - 40px; text: "alpha beta gamma delta"; }
+        f := Field { name: "f"; y: 920px; width: root.width - 40px; text: "alpha beta gamma delta"; }
+        g := Field { name: "g"; y: 1200px; width: root.width - 40px; text: "alpha beta gamma delta"; }
+    }
+    // Red counts the pixels up from the page's end. Below that is the window's green.
+    if State.strip: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: page.height - self.height;
+        width: 16px;
+        height: 255px;
+        background: @linear-gradient(0deg, #0000ff 0%, #ff00ff 100%);
+    }
+    // A tap here takes the cursor away.
+    TouchArea {
+        y: 40px;
+        height: 60px;
+        clicked => { a.leave(); b.leave(); c.leave(); d.leave(); e.leave(); f.leave(); g.leave(); read.leave(); }
+    }
+    Timer {
+        interval: 8ms;
+        running: true;
+        triggered => {
+            State.page(page.content-y / 1px, page.height / 1px, root.virtual-keyboard-position.y / 1px, root.virtual-keyboard-size.width / 1px, root.virtual-keyboard-size.height / 1px);
+        }
+    }
+}
