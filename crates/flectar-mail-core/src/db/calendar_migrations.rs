@@ -181,6 +181,9 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_022_calendar_colors.sql")),
     Migration::TableRebuild(include_str!("migrations/calendar_023_subscriptions.sql")),
     Migration::TableRebuild(include_str!("migrations/calendar_024_owners.sql")),
+    Migration::Plain(include_str!(
+        "migrations/calendar_025_outlook_event_times.sql"
+    )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -1848,6 +1851,45 @@ mod tests {
             conn.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn outlook_calendars_sync_again_to_bring_the_events_left_out() {
+        let before_it = MIGRATIONS
+            .iter()
+            .position(
+                |migration| matches!(migration, Migration::Plain(sql) if sql.contains("(#2235)")),
+            )
+            .unwrap() as i64;
+        let mut conn = staged(before_it);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'microsoft', 'https://graph.test/'),
+                    (2, 7, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url, sync_token)
+             VALUES (1, 7, 1, 'graph-calendar', 'https://graph.test/delta?token=1'),
+                    (2, 7, 2, 'https://dav.test/cal/', 'dav-token');
+             INSERT INTO calendar_events (id, account_id, calendar_id, ical_uid, starts_at, dirty)
+             VALUES (1, 7, 1, 'edited', 1000, 1);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let tokens: Vec<Option<String>> = conn
+            .prepare("SELECT sync_token FROM calendars ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(tokens, [None, Some("dav-token".to_owned())]);
+        let waiting: i64 = conn
+            .query_row("SELECT dirty FROM calendar_events WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(waiting, 1, "an edit still to go up stays");
     }
 
     #[test]
