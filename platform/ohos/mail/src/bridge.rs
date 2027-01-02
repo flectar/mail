@@ -98,6 +98,16 @@ fn pending() -> &'static Mutex<HashMap<i64, Pending>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Display names of shared files staged by the ArkTS page, keyed by their
+/// cache path. `OhosDocuments::copy_shared` consumes each entry once.
+pub(super) fn take_shared_name(path: &str) -> Option<String> {
+    SHARED_FILES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(path)
+}
+
 /// Removes the request entry, and with it the presentation hold, when the
 /// awaiting future goes away (cancellation, timeout); a late page-side result
 /// is then dropped.
@@ -1828,6 +1838,102 @@ unsafe extern "C" fn call_zero_arg(
     unsafe { call_with_args(env, js_callback, &[], "notice") };
 }
 
+/// `sharedReceived(json)` from the ArkTS page: another app shared text and/or
+/// files to start a new message. Files are already copied into the app cache;
+/// the JSON is `{ subject, text, files: [{ path, name }] }`.
+pub(super) unsafe extern "C" fn shared_received(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info`; `argv` holds one JSON string.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(json) = read_string(env, argv[0])
+            && !json.is_empty()
+            && let Some(content) = shared_content(&json)
+            && (content.text.is_some() || !content.files.is_empty())
+        {
+            let paths = content.files.iter().map(|(path, _)| path.clone()).collect();
+            let files_map = SHARED_FILES.get_or_init(|| Mutex::new(HashMap::new()));
+            let mut map = files_map.lock().unwrap_or_else(|e| e.into_inner());
+            for (path, name) in content.files {
+                if let Some(name) = name {
+                    map.insert(path, name);
+                }
+            }
+            flectar_mail::open_shared(flectar_mail::Shared {
+                link: None,
+                extras: flectar_mail::flectar_mail_core::mailto::Extras {
+                    to: Vec::new(),
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    subject: content.subject,
+                    text: content.text,
+                },
+                files: paths,
+            });
+        }
+        undefined(env)
+    }
+}
+
+/// Names staged by `shared_received`, consumed by `OhosDocuments::copy_shared`.
+static SHARED_FILES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+/// Parsed shared content: subject, text and (path, name) files.
+struct SharedContent {
+    subject: Option<String>,
+    text: Option<String>,
+    files: Vec<(String, Option<String>)>,
+}
+
+/// Parse the shared-content JSON into subject, text and (path, name) files.
+fn shared_content(json: &str) -> Option<SharedContent> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let text = value
+        .get("text")
+        .and_then(|text| text.as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    let subject = value
+        .get("subject")
+        .and_then(|subject| subject.as_str())
+        .map(str::trim)
+        .filter(|subject| !subject.is_empty())
+        .map(str::to_owned);
+    let mut files = Vec::new();
+    if let Some(array) = value.get("files").and_then(|files| files.as_array()) {
+        for file in array {
+            let Some(path) = file.get("path").and_then(|path| path.as_str()) else {
+                continue;
+            };
+            let name = file
+                .get("name")
+                .and_then(|name| name.as_str())
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned);
+            files.push((path.to_owned(), name));
+        }
+    }
+    Some(SharedContent {
+        subject,
+        text,
+        files,
+    })
+}
+
 /// JS-thread half of [`withdraw_privacy_consent`].
 unsafe extern "C" fn call_withdraw_privacy(
     env: napi_env,
@@ -1916,7 +2022,7 @@ unsafe fn read_int64(env: napi_env, value: napi_value) -> Option<i64> {
     (rc == ffi::NAPI_OK).then_some(number)
 }
 
-unsafe fn read_string(env: napi_env, value: napi_value) -> Option<String> {
+pub(super) unsafe fn read_string(env: napi_env, value: napi_value) -> Option<String> {
     // SAFETY: NAPI two-step string read; the buffer matches the reported size.
     unsafe {
         let mut length: usize = 0;
@@ -1971,6 +2077,28 @@ mod tests {
             Err(ScanError::NoCode)
         );
         assert!(!pending().lock().unwrap().contains_key(&id));
+    }
+
+    #[test]
+    fn shared_content_reads_text_and_files_from_json() {
+        let parsed = shared_content(
+            r#"{"subject":" Report ","text":"hello","files":[{"path":"/cache/imports/a","name":"a.pdf"},{"path":"/cache/imports/b"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.subject.as_deref(), Some("Report"));
+        assert_eq!(parsed.text.as_deref(), Some("hello"));
+        assert_eq!(
+            parsed.files,
+            vec![
+                ("/cache/imports/a".to_owned(), Some("a.pdf".to_owned())),
+                ("/cache/imports/b".to_owned(), None),
+            ]
+        );
+        assert!(shared_content("not json").is_none());
+        assert!(
+            shared_content(r#"{"subject":"","text":"  ","files":[]}"#)
+                .is_some_and(|content| content.text.is_none() && content.files.is_empty())
+        );
     }
 
     #[test]

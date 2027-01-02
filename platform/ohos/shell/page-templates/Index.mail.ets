@@ -14,6 +14,7 @@ import { util } from '@kit.ArkTS';
 import { copyFileBounded } from './FileStaging';
 import { scanQr as scanWithKit } from './ScanQr';
 import { keepMailtoLink, MAILTO_LINKS } from '../common/MailtoLinks';
+import { keepSharedContent, SHARED_CONTENTS, SharedContent, takeSharedContent } from '../common/SharedContent';
 import { QR_PHOTO, ScanTexts } from '../common/QrScan';
 import { publishNotification, setBadge, withdrawNotifications } from '../common/NotificationPublisher';
 import { systemLanguages } from '../common/SystemLanguages';
@@ -134,6 +135,7 @@ interface FlectarNativeModule {
   filesDropped?: (filesJson: string) => void;
   dropFailed?: (message: string) => void;
   findQrCode?: (requestId: number, pixels: ArrayBuffer, width: number, height: number) => void;
+  sharedReceived?: (json: string) => void;
 }
 
 @Entry
@@ -212,6 +214,15 @@ struct Index {
       AppStorage.setOrCreate('flectarNotificationOpenOnly', only);
     }
   };
+  private sharedContentHandler: (json: string) => void = (json: string): void => {
+    // Another app shared content while the page is up. The ability keeps the
+    // payload queued until the page consumes it; drop the matching copy now.
+    takeSharedContent(json);
+    this.acceptShared(json).catch((error: BusinessError): void => {
+      hilog.error(0x0000, LOG_TAG, 'shared content could not be opened: %{public}s',
+        error.message ?? String(error));
+    });
+  };
   private mailtoHandler: (uri: string) => void = (uri: string): void => {
     // A mailto: link from the system, already while the app was running.
     // Take the matching queued copy so a later page load doesn't replay it.
@@ -268,6 +279,7 @@ struct Index {
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
       context.eventHub.on('flectarMailtoLink', this.mailtoHandler);
+      context.eventHub.on('flectarSharedContent', this.sharedContentHandler);
       context.eventHub.on('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
@@ -327,6 +339,7 @@ struct Index {
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
       context.eventHub.off('flectarMailtoLink', this.mailtoHandler);
+      context.eventHub.off('flectarSharedContent', this.sharedContentHandler);
       context.eventHub.off('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
@@ -381,6 +394,11 @@ struct Index {
           })
           .focusable(true)
           .defaultFocus(true)
+          // The surface is one custom-drawn node to ArkUI. Give the reader a
+          // name at least; controls inside Slint keep their own semantics.
+          .accessibilityGroup(true)
+          .accessibilityText($r('app.string.EntryAbility_label'))
+          .accessibilityLevel('yes')
           .onLoad((context?: object): void => {
             if (context) {
               this.installBridge(context);
@@ -874,6 +892,7 @@ struct Index {
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
     this.deliverPendingMailto();
+    this.deliverPendingShared();
     this.deliverPendingOAuthRedirect();
     this.nativeModule?.appSetActive?.(this.pageActive);
   }
@@ -892,6 +911,79 @@ struct Index {
     for (const uri of pending) {
       hilog.info(0x0000, LOG_TAG, 'pending mailto link handed to native');
       this.nativeModule.mailtoLink(uri);
+    }
+  }
+
+  // A share that launched the app waits until the native module is ready.
+  private deliverPendingShared(): void {
+    if (this.nativeModule?.sharedReceived === undefined) {
+      return;
+    }
+    const pending = AppStorage.get<string[]>(SHARED_CONTENTS);
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate(SHARED_CONTENTS, []);
+    for (const json of pending) {
+      this.acceptShared(json).catch((error: BusinessError): void => {
+        hilog.error(0x0000, LOG_TAG, 'pending shared content could not be opened: %{public}s',
+          error.message ?? String(error));
+      });
+    }
+  }
+
+  // Stage a shared payload's files into the app cache, then hand its text and
+  // staged copies to the shared app as a new message. Files that can't be
+  // read are left out rather than losing the share's text.
+  private async acceptShared(json: string): Promise<void> {
+    let payload: SharedContent;
+    try {
+      payload = JSON.parse(json) as SharedContent;
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'shared content was not valid JSON');
+      return;
+    }
+    const native = this.nativeModule;
+    if (native?.sharedReceived === undefined) {
+      keepSharedContent(json);
+      return;
+    }
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const staged: StagedFile[] = [];
+    try {
+      let remaining = await this.checkRoom(context, 0, Number.MAX_SAFE_INTEGER);
+      for (const uri of payload.uris ?? []) {
+        try {
+          const source = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+          try {
+            const size = (await fileIo.stat(source.fd)).size;
+            if (size > remaining || size > SINGLE_DOCUMENT_LIMIT) {
+              throw new Error('Shared file exceeds the transfer limit.');
+            }
+            const budget = Math.min(remaining, SINGLE_DOCUMENT_LIMIT);
+            const file = await this.stageCopyOf(context, source.fd,
+              this.pickerDisplayName(uri), budget);
+            staged.push(file);
+            remaining -= file.size;
+          } finally {
+            await fileIo.close(source);
+          }
+        } catch (error) {
+          const failure = error as BusinessError;
+          hilog.warn(0x0000, LOG_TAG, 'a shared file could not be opened: %{public}d',
+            failure.code ?? 0);
+        }
+      }
+      native.sharedReceived(JSON.stringify({
+        subject: payload.subject ?? '',
+        text: payload.text ?? '',
+        files: staged,
+      }));
+    } catch (error) {
+      this.discardStaged(staged);
+      const failure = error as BusinessError;
+      hilog.error(0x0000, LOG_TAG, 'shared files could not be staged: %{public}s',
+        failure.message ?? String(error));
     }
   }
 
