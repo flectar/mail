@@ -187,6 +187,9 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_026_jmap_gave_way_to.sql")),
     Migration::Plain(include_str!("migrations/calendar_027_kept_events.sql")),
     Migration::Rows(super::repo::calendar::reread_windows_times),
+    Migration::Plain(include_str!(
+        "migrations/calendar_029_outlook_event_zones.sql"
+    )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -1858,11 +1861,19 @@ mod tests {
 
     #[test]
     fn outlook_calendars_sync_again_to_bring_the_events_left_out() {
+        sync_again_since("(#2235)");
+    }
+
+    #[test]
+    fn outlook_calendars_sync_again_to_learn_the_time_zones_of_their_events() {
+        sync_again_since("(#2220)");
+    }
+
+    /// Calendars from before the migration that names `issue` start over, if they are Outlook's.
+    fn sync_again_since(issue: &str) {
         let before_it = MIGRATIONS
             .iter()
-            .position(
-                |migration| matches!(migration, Migration::Plain(sql) if sql.contains("(#2235)")),
-            )
+            .position(|migration| matches!(migration, Migration::Plain(sql) if sql.contains(issue)))
             .unwrap() as i64;
         let mut conn = staged(before_it);
         conn.execute_batch(
