@@ -34,6 +34,8 @@ void flectar_print_pdf(const char *title, const void *bytes, size_t length, doub
     NSString *name = [NSString stringWithUTF8String:title];
     NSData *pdf = [NSData dataWithBytes:bytes length:length];
     dispatch_async(dispatch_get_main_queue(), ^{
+        // Presenting again would close the window that is open.
+        if (current) return;
         UIWindow *window = nil;
         for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
             if (![scene isKindOfClass:UIWindowScene.class]) continue;
