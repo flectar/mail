@@ -306,41 +306,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         }
         let has_opacity = opacity < 1.0;
 
-        // TODO: account for overflow_x vs overflow_y
-        let overflow_x = styles.get_box().overflow_x;
-        let overflow_y = styles.get_box().overflow_y;
-        // `contain: paint` (and stronger values like `strict`/`content`) clips the element's
-        // contents to its padding box. Paint containment does not apply to non-atomic inlines
-        // or internal table boxes other than table-cell.
-        let contain_paint = styles.get_box().clone_contain().contains(Contain::PAINT) && {
-            let display = styles.clone_display();
-            let is_internal_table_box_other_than_cell = display.outside()
-                == DisplayOutside::InternalTable
-                && display.inside() != DisplayInside::TableCell;
-            !display.is_inline_flow() && !is_internal_table_box_other_than_cell
-        };
-        let is_image = node
-            .element_data()
-            .and_then(|e| e.raster_image_data())
-            .is_some();
-        let is_sub_doc = node
-            .element_data()
-            .and_then(|el| el.sub_doc_data())
-            .is_some();
-        let is_text_input = node
-            .element_data()
-            .and_then(|el| el.text_input_data())
-            .is_some();
-        // The root element's overflow is propagated to the viewport (which is clipped by the
-        // window/surface bounds), so the root element must not clip its own overflow. An HTML
-        // document's body passes its overflow on the same way when the root's is `visible`,
-        // and then keeps only the clips that aren't overflow's.
-        let is_root_element = self.root_element_id == Some(node_id);
-        let overflow_clips = !node.overflow_applies_to_viewport()
-            && (!matches!(overflow_x, Overflow::Visible)
-                || !matches!(overflow_y, Overflow::Visible));
-        let should_clip = !is_root_element
-            && (is_image || is_sub_doc || is_text_input || contain_paint || overflow_clips);
+        let (should_clip, is_text_input) = self.node_clip_info(node, node_id, &styles);
 
         // Apply padding/border offset to inline root
         let taffy::Layout {
@@ -619,6 +585,50 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         self.layer_manager
             .maybe_pop_layer(scene, css_clip_layer_pushed);
+    }
+
+    fn node_clip_info(
+        &self,
+        node: &Node,
+        node_id: NodeId,
+        styles: &style::properties::ComputedValues,
+    ) -> (bool, bool) {
+        // TODO: account for overflow_x vs overflow_y
+        let overflow_x = styles.get_box().overflow_x;
+        let overflow_y = styles.get_box().overflow_y;
+        // `contain: paint` (and stronger values like `strict`/`content`) clips the element's
+        // contents to its padding box. Paint containment does not apply to non-atomic inlines
+        // or internal table boxes other than table-cell.
+        let contain_paint = styles.get_box().clone_contain().contains(Contain::PAINT) && {
+            let display = styles.clone_display();
+            let is_internal_table_box_other_than_cell = display.outside()
+                == DisplayOutside::InternalTable
+                && display.inside() != DisplayInside::TableCell;
+            !display.is_inline_flow() && !is_internal_table_box_other_than_cell
+        };
+        let is_image = node
+            .element_data()
+            .and_then(|e| e.raster_image_data())
+            .is_some();
+        let is_sub_doc = node
+            .element_data()
+            .and_then(|el| el.sub_doc_data())
+            .is_some();
+        let is_text_input = node
+            .element_data()
+            .and_then(|el| el.text_input_data())
+            .is_some();
+        // The root element's overflow is propagated to the viewport (which is clipped by the
+        // window/surface bounds), so the root element must not clip its own overflow. An HTML
+        // document's body passes its overflow on the same way when the root's is `visible`,
+        // and then keeps only the clips that aren't overflow's.
+        let is_root_element = self.root_element_id == Some(node_id);
+        let overflow_clips = !node.overflow_applies_to_viewport()
+            && (!matches!(overflow_x, Overflow::Visible)
+                || !matches!(overflow_y, Overflow::Visible));
+        let should_clip = !is_root_element
+            && (is_image || is_sub_doc || is_text_input || contain_paint || overflow_clips);
+        (should_clip, is_text_input)
     }
 
     fn render_node(
@@ -1392,20 +1402,9 @@ impl ElementCx<'_, '_> {
         clip_rect: Rect,
     ) {
         // Negative z_index hoisted nodes
-
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.neg_z_hoisted_children() {
-                let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
+                self.render_hoisted_child(scene, hoisted_child, parent_style_transform, clip_rect);
             }
         }
 
@@ -1435,18 +1434,118 @@ impl ElementCx<'_, '_> {
         // Positive z_index hoisted nodes
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.pos_z_hoisted_children() {
-                let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
+                self.render_hoisted_child(scene, hoisted_child, parent_style_transform, clip_rect);
             }
+        }
+    }
+
+    /// Paint a z-indexed child hoisted into this stacking context, applying any
+    /// overflow / containment clips on ancestors along its containing-block chain
+    /// between this stacking-context root and the child (#2233).
+    fn render_hoisted_child(
+        &self,
+        scene: &mut impl PaintScene,
+        hoisted_child: &blitz_dom::HoistedPaintChild,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+    ) {
+        let tree = self.node.tree();
+        let mut ancestors: Vec<NodeId> = Vec::new();
+        let mut current = tree[hoisted_child.node_id].containing_block();
+        while let Some(id) = current {
+            if id == self.node.id {
+                break;
+            }
+            let Some(node) = tree.get(id) else {
+                break;
+            };
+            ancestors.push(id);
+            current = node.containing_block();
+        }
+
+        let position = hoisted_child.position(tree, self.node.id);
+        let pos = kurbo::Vec2 {
+            x: position.x as f64 * self.scale,
+            y: position.y as f64 * self.scale,
+        };
+
+        if ancestors.is_empty() {
+            self.render_node(
+                scene,
+                hoisted_child.node_id,
+                parent_style_transform.pre_translate(pos),
+                clip_rect,
+            );
+            return;
+        }
+
+        ancestors.reverse();
+        let mut acc_transform = parent_style_transform;
+        let mut effective_clip_rect = clip_rect;
+        let mut pushed_layers = 0u32;
+        let mut skip_child = false;
+
+        for anc_id in ancestors {
+            let anc = &tree[anc_id];
+            let layout = *anc.final_layout();
+            let anc_transform = acc_transform
+                * Affine::translate(
+                    Vec2::new(layout.location.x as f64, layout.location.y as f64) * self.scale,
+                )
+                * anc.transform().as_deref().copied().unwrap_or_default();
+
+            if let Some(styles) = anc.primary_styles() {
+                let (should_clip, is_text_input) =
+                    self.context.node_clip_info(anc, anc_id, &styles);
+                if should_clip {
+                    let anc_cx = self.context.element_cx(anc, layout, anc_transform, None);
+                    let clip_shape = if is_text_input {
+                        anc_cx.frame.content_box_path()
+                    } else {
+                        anc_cx.frame.padding_box_path()
+                    };
+                    let anc_screen_transform = Affine::translate(Vec2 {
+                        x: -self.context.initial_x,
+                        y: -self.context.initial_y,
+                    }) * anc_transform;
+                    effective_clip_rect = effective_clip_rect.intersect(
+                        anc_screen_transform.transform_rect_bbox(clip_shape.bounding_box()),
+                    );
+                    if effective_clip_rect.is_zero_area() {
+                        skip_child = true;
+                        break;
+                    }
+                    if self.context.layer_manager.maybe_push_layer(
+                        scene,
+                        true,
+                        1.0,
+                        anc_transform,
+                        &clip_shape,
+                        None,
+                        None,
+                    ) {
+                        pushed_layers += 1;
+                    }
+                }
+            }
+
+            acc_transform = anc_transform.then_translate(Vec2 {
+                x: -anc.scroll_offset().x * self.scale,
+                y: -anc.scroll_offset().y * self.scale,
+            });
+        }
+
+        if !skip_child {
+            self.render_node(
+                scene,
+                hoisted_child.node_id,
+                parent_style_transform.pre_translate(pos),
+                effective_clip_rect,
+            );
+        }
+
+        for _ in 0..pushed_layers {
+            self.context.layer_manager.maybe_pop_layer(scene, true);
         }
     }
 
