@@ -26,6 +26,79 @@ pub fn from_icalendar(input: &str) -> Result<Vec<Event>, Error> {
     Ok(Import::new(input, &calendar).run(&calendar))
 }
 
+/// Reads an iCalendar object for JMAP uploads and comparisons. JMAP servers
+/// may discard the iCalendar member, which is where X-ALT-DESC otherwise
+/// travels, so send its consistent HTML as the event's HTML description.
+pub(super) fn from_icalendar_for_jmap(input: &str) -> Result<Vec<Event>, Error> {
+    let mut calendar = ical::parse(input)?;
+    for component in &mut calendar.components {
+        if component.name == "VEVENT" {
+            promote_alternate_description(component);
+        }
+    }
+    Ok(Import::new(input, &calendar).run(&calendar))
+}
+
+fn promote_alternate_description(component: &mut Component) {
+    // A standard STYLED-DESCRIPTION keeps the mapping it already has.
+    if component.property("STYLED-DESCRIPTION").is_some() {
+        return;
+    }
+    // The editor opens the last formatted alternative.
+    let Some(index) = component
+        .properties
+        .iter()
+        .rposition(|line| line.name == "X-ALT-DESC")
+    else {
+        return;
+    };
+    let alternative = &component.properties[index];
+    let is_html = alternative.param("FMTTYPE").is_none_or(|format| {
+        format
+            .text()
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .eq_ignore_ascii_case("text/html")
+    });
+    if !is_html || !matches!(alternative.value_type().as_deref(), None | Some("text")) {
+        return;
+    }
+    let html = unescape(&alternative.value);
+    if html.trim().is_empty()
+        || html
+            .chars()
+            .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+    {
+        return;
+    }
+    // A stale alternative must not replace a newer plain description.
+    if component.property("DESCRIPTION").is_some_and(|plain| {
+        crate::mime::html_description(&html)
+            .replace("\r\n", "\n")
+            .trim()
+            != unescape(&plain.value).replace("\r\n", "\n").trim()
+    }) {
+        return;
+    }
+
+    let alternative = &mut component.properties[index];
+    alternative.name = "STYLED-DESCRIPTION".into();
+    if !alternative.has_param("FMTTYPE") {
+        alternative
+            .params
+            .push(crate::jsconvert::line::Param::new("FMTTYPE", "text/html"));
+    }
+    for line in &mut component.properties {
+        if line.name == "DESCRIPTION" && !derived(line) {
+            line.params.retain(|param| param.name != "DERIVED");
+            line.params
+                .push(crate::jsconvert::line::Param::new("DERIVED", "TRUE"));
+        }
+    }
+}
+
 /// The members of the `iCalendar` member (section 5.1) one component
 /// collects: what didn't convert, and how what converted was written.
 #[derive(Default)]
