@@ -1,6 +1,6 @@
 import { VerticalBox } from "std-widgets.slint";
 import { Button } from "components/button.slint";
-import { LineEdit } from "components/controls.slint";
+import { LineEdit, TextKind } from "components/controls.slint";
 import { SettingsSelect } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
 import { LayoutMetrics, SettingsMetrics } from "design-system.slint";
@@ -68,6 +68,7 @@ component Field inherits VerticalLayout {
     in property <string> label;
     in property <string> placeholder;
     in property <bool> secret: false;
+    in property <TextKind> text-kind: TextKind.verbatim;
     in property <color> label-color;
     in-out property <string> text;
     out property <bool> has-text: input.has-text;
@@ -82,6 +83,7 @@ component Field inherits VerticalLayout {
     input := LineEdit {
         height: LayoutMetrics.medium-control-height;
         text <=> root.text;
+        text-kind: root.text-kind;
         input-label: root.label;
         placeholder-text: root.placeholder;
         input-type: root.secret ? InputType.password : InputType.text;
@@ -169,6 +171,7 @@ export component AiPage inherits VerticalLayout {
                         horizontal-stretch: 1;
                         height: LayoutMetrics.medium-control-height;
                         text <=> Ai.model;
+                        text-kind: verbatim;
                         input-label: @tr("Model");
                         placeholder-text: @tr("The model's name on the server");
                         changed composing => { root.model-composing = self.composing; }
@@ -262,6 +265,7 @@ export component AiPage inherits VerticalLayout {
                 Field {
                     label: @tr("Name");
                     placeholder: @tr("Shorter");
+                    text-kind: title;
                     label-color: root.secondary-text;
                     text <=> prompt.name;
                     edited => { Ai.prompts-state = ""; }
@@ -269,6 +273,7 @@ export component AiPage inherits VerticalLayout {
                 Field {
                     label: @tr("What it asks for");
                     placeholder: @tr("Make it shorter, keeping what matters.");
+                    text-kind: prose;
                     label-color: root.secondary-text;
                     text <=> prompt.instruction;
                     edited => { Ai.prompts-state = ""; }

@@ -159,6 +159,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
                 width: 88px;
                 height: root.field-height;
                 text <=> CalendarEditorForm.interval;
+                text-kind: number;
                 input-label: @tr("Repeat interval");
                 enabled: CalendarEditorForm.recurrence-changeable;
                 invalid: CalendarEditorForm.recurrence-error == CalendarEditorForm.validation-error("interval");
@@ -205,6 +206,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         if CalendarEditorForm.monthly-mode == 0 : LineEdit {
             height: root.field-height;
             text <=> CalendarEditorForm.month-day;
+            text-kind: number;
             input-label: @tr("Day of the month");
             placeholder-text: @tr("Day from 1 to 31");
             enabled: CalendarEditorForm.recurrence-changeable;
@@ -237,6 +239,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         LineEdit {
             height: root.field-height;
             text <=> CalendarEditorForm.custom-rule;
+            text-kind: verbatim;
             input-label: @tr("Recurrence rule");
             enabled: CalendarEditorForm.recurrence-changeable;
         }
@@ -258,6 +261,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         if CalendarEditorForm.end-index == 1 : LineEdit {
             height: root.field-height;
             text <=> CalendarEditorForm.count;
+            text-kind: number;
             input-label: @tr("Number of events");
             enabled: CalendarEditorForm.recurrence-changeable;
         }
@@ -323,6 +327,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
         Text { text: @tr("CATEGORIES"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
         categories-input := LineEdit {
             text <=> CalendarEditorForm.categories;
+            text-kind: title;
             input-label: @tr("Categories");
             placeholder-text: @tr("Work; Personal");
             height: root.field-height;
@@ -369,6 +374,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
             reminder-amount := LineEdit {
                 height: root.field-height;
                 text <=> CalendarEditorForm.custom-reminder;
+                text-kind: number;
                 input-label: @tr("Custom reminder amount");
                 placeholder-text: @tr("Before the event");
                 enabled: CalendarEditorForm.reminders.length < CalendarEditorForm.most-reminders;

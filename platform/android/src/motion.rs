@@ -1,9 +1,10 @@
 //! Bridge to FlectarActivity: animationsRemoved for the Reduce motion
-//! setting, takesSwipeFrom for the swipes that are Android's own, and
-//! navigationHasButtons for the ground its buttons stand on.
+//! setting, takesSwipeFrom for the swipes that are Android's own,
+//! navigationHasButtons for the ground its buttons stand on, and feel for what
+//! a finger feels.
 use jni::{
     JavaVM,
-    objects::{GlobalRef, JObject, JValue},
+    objects::{GlobalRef, JObject, JValue, JValueOwned},
 };
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -53,11 +54,26 @@ pub fn install(app: &slint::android::AndroidApp) -> Result<(), String> {
             false
         })
     });
+    flectar_mail::platform::configure_touch_feedback(|what| {
+        if let Err(error) = call("feel", "(I)V", &[JValue::Int(what)], |answer| answer.v()) {
+            tracing::warn!(%error, "could not let the finger feel it");
+        }
+    });
     Ok(())
 }
 
 /// What a method of the activity answers.
 fn ask(method: &str, signature: &str, arguments: &[JValue]) -> Result<bool, String> {
+    call(method, signature, arguments, |answer| answer.z())
+}
+
+/// Calls a method of the activity, and `read`s what it answers.
+fn call<T>(
+    method: &str,
+    signature: &str,
+    arguments: &[JValue],
+    read: impl FnOnce(JValueOwned) -> jni::errors::Result<T>,
+) -> Result<T, String> {
     let bridge = BRIDGE.get().ok_or("motion bridge is not initialized")?;
     let mut env = bridge
         .vm
@@ -76,7 +92,5 @@ fn ask(method: &str, signature: &str, arguments: &[JValue]) -> Result<bool, Stri
     if result.is_err() {
         let _ = env.exception_clear();
     }
-    result
-        .and_then(|value| value.z())
-        .map_err(|e| e.to_string())
+    result.and_then(read).map_err(|e| e.to_string())
 }

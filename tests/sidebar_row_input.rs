@@ -271,11 +271,25 @@ fn rows_take_taps_and_open_their_menus_on_right_click_or_hold() {
     run_first_menu_item(ui.window());
     assert_eq!(ui.get_new_subfolders(), 0, "a tap opens no menu");
 
+    // Up to half a second it still is one. Nothing here scrolls, so the press
+    // is on the row at once.
+    ui.set_selected_scope("".into());
+    touch(ui.window(), 150.0, 14.0, TouchPhase::Started);
+    for _ in 0..30 {
+        advance(16);
+    }
+    touch(ui.window(), 150.0, 14.0, TouchPhase::Ended);
+    assert_eq!(ui.get_selected_scope(), "Folder:5", "a slow tap as well");
+    run_first_menu_item(ui.window());
+    assert_eq!(ui.get_new_subfolders(), 0, "a slow tap opens no menu");
+
     // Holding a finger still for half a second opens the menu, as on Android
     // and iOS, and lifting it afterwards is not a tap.
     ui.set_selected_scope("".into());
     touch(ui.window(), 150.0, 14.0, TouchPhase::Started);
-    advance(600);
+    for _ in 0..33 {
+        advance(16);
+    }
     touch(ui.window(), 150.0, 14.0, TouchPhase::Ended);
     assert_eq!(ui.get_selected_scope(), "");
     run_first_menu_item(ui.window());

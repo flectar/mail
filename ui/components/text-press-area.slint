@@ -1,3 +1,5 @@
+import { TouchFeedback } from "../touch-feedback.slint";
+
 // What the finger on a text turns out to do.
 enum TextFinger {
     none,
@@ -6,7 +8,9 @@ enum TextFinger {
     // It held still, and may go on to select.
     holds,
     selects,
-    // It scrolls, or goes nowhere.
+    // It held still on iOS, where the text input goes on with it.
+    stays,
+    // It scrolls, goes nowhere, or is the text input's alone.
     moves,
 }
 
@@ -16,16 +20,33 @@ enum TextFinger {
 // As in a phone's own text fields, a tap places the cursor as the finger lifts,
 // and a scroll leaves the cursor and the keyboard alone. A finger that holds
 // still presses the text where it is and selects from there once it moves on.
-// So does the second tap of a double tap, as soon as it goes down.
+// On Android it selects the word there at once, and goes on by words. So does
+// the second tap of a double tap everywhere, as soon as it goes down. In iOS's
+// texts a finger that held still takes the cursor along instead, and while
+// something is being composed the cursor stays inside of that. Both are up to
+// the text input there (crates/i-slint-backend-winit/ios/text_input.rs).
 export component TextPressArea inherits TouchArea {
+    in property <bool> as-ios: Platform.os == OperatingSystemType.ios;
+    in property <bool> as-android: Platform.os == OperatingSystemType.android;
+    // Whether the text's input has the focus.
+    in property <bool> text-has-focus;
     // What an input method is still at.
     in property <string> preedit-text;
+    // The margin around the text in this area. A press there goes to the line
+    // beside it, as in the system's own text fields.
+    in property <length> margin-x;
+    in property <length> margin-y;
     // Puts that into the text, where it stands, as a press does in the system's
     // own text fields.
     callback commit-preedit();
     callback take-focus();
-    // `kind` is "down", "move", "up" or "cancel". A finger that didn't press the
-    // text after all only says "cancel".
+    // The input takes over what is selected. Only with the focus does it say so,
+    // and Android's handles hang where the app shows the letters.
+    callback take-selection();
+    // `kind` is "down", "move", "up" or "cancel". A finger on iOS says "land"
+    // first, and in the text with the focus "touch" for "down". One that Android
+    // has held says "hold" for it. One that didn't press the text after all only
+    // says "cancel".
     callback pointed(kind: string, at: Point, event: PointerEvent);
     // A finger was lifted where it went down.
     callback tapped(at: Point);
@@ -37,10 +58,22 @@ export component TextPressArea inherits TouchArea {
     // it, as the keyboard opens.
     private property <Point> finger-origin;
     private property <PointerEvent> finger-press;
-    private property <bool> just-tapped;
+    private property <duration> hold-time;
+    // When the finger came down for the last tap, unless the text was pressed since.
+    private property <duration> tapped-at;
+    // The cursor stays inside of that on iOS, also if the other hand has only
+    // begun it since the finger came down.
+    private property <bool> composes-on-ios: root.as-ios && root.preedit-text != "";
+    // On iOS a tap on what is selected leaves that alone. Without the focus nothing
+    // is, though the app may go on to show it.
+    private property <string> press: root.as-ios && root.text-has-focus ? "touch" : "down";
 
-    pure function in-window(at: Point) -> Point {
-        return { x: root.absolute-position.x + at.x, y: root.absolute-position.y + at.y };
+    // Where a place in the text is in the window.
+    public pure function in-window(at: Point) -> Point {
+        return {
+            x: root.absolute-position.x + root.margin-x + at.x,
+            y: root.absolute-position.y + root.margin-y + at.y,
+        };
     }
 
     pure function near(a: Point, b: Point) -> bool {
@@ -48,53 +81,64 @@ export component TextPressArea inherits TouchArea {
         return abs(a.x - b.x) <= 10px && abs(a.y - b.y) <= 10px;
     }
 
-    function press-with-finger() {
+    function press-with-finger(kind: string) {
         if root.preedit-text != "" {
             root.commit-preedit();
         }
         // The focus shows the line with the cursor, so the cursor goes first.
-        root.pointed("down", root.finger-start, root.finger-press);
+        root.pointed(kind, root.finger-start, root.finger-press);
         root.take-focus();
+        if kind == "hold" {
+            root.take-selection();
+        }
     }
 
     mouse-cursor: text;
 
-    // Slint holds a finger's press back for 100ms. Up to a long press, after 400ms
-    // on Android and 500ms elsewhere, the finger can still scroll. Android's then
-    // selects the word at the cursor as soon as the text has taken the press.
+    // Up to a long press the finger can still scroll.
     Timer {
-        interval: Platform.os == OperatingSystemType.android ? 300ms : 400ms;
+        interval: root.hold-time;
         running: root.finger == TextFinger.rests;
         triggered => {
-            root.finger = TextFinger.holds;
-            root.press-with-finger();
+            root.finger = root.composes-on-ios ? TextFinger.moves
+                : root.as-ios ? TextFinger.stays : TextFinger.holds;
+            if root.finger != TextFinger.moves {
+                root.press-with-finger(root.as-android ? "hold" : root.press);
+            }
         }
     }
 
-    // As long as the editor waits for the second tap of a double tap.
-    Timer {
-        interval: 450ms;
-        running: root.just-tapped;
-        triggered => { root.just-tapped = false; }
-    }
-
     pointer-event(event) => {
-        let at: Point = { x: root.mouse-x, y: root.mouse-y };
+        let at: Point = { x: root.mouse-x - root.margin-x, y: root.mouse-y - root.margin-y };
         let by-finger = event.touch-finger-id != 0;
         if by-finger && event.kind == PointerEventKind.down {
-            let double-tap = root.just-tapped && root.near(at, root.finger-start);
-            root.just-tapped = false;
+            // As in Slint's own fields, whenever the app gets to the two.
+            let right = (at.x - root.finger-start.x) / 1px;
+            let down = (at.y - root.finger-start.y) / 1px;
+            let double-tap = root.tapped-at > 0ms && TouchFeedback.press-time() - root.tapped-at < 500ms
+                && right * right + down * down < 40 * 40;
+            root.tapped-at = 0ms;
             root.finger-start = at;
             root.finger-origin = root.in-window(at);
             root.finger-press = event;
-            root.finger = double-tap ? TextFinger.holds : TextFinger.rests;
-            if double-tap {
-                root.press-with-finger();
+            // iOS's keyboard then first corrects the word that was typed last, where the
+            // cursor still is.
+            root.hold-time = TouchFeedback.left-to-hold(event, 0ms) + (root.as-ios ? 10ms : 0ms);
+            root.finger = root.composes-on-ios ? TextFinger.moves
+                : double-tap ? TextFinger.holds
+                : TextFinger.rests;
+            if root.finger == TextFinger.holds {
+                root.press-with-finger(root.press);
+            } else if root.as-ios {
+                root.pointed("land", at, event);
             }
             return;
         }
         // A cancelled press doesn't say whose it was.
         if root.finger != TextFinger.none && (by-finger || event.kind == PointerEventKind.cancel) {
+            if root.finger == TextFinger.rests && root.composes-on-ios {
+                root.finger = TextFinger.moves;
+            }
             // A finger never holds quite still, and each small move would cut the
             // word that a double tap or Android's long press has selected.
             if !root.near(root.in-window(at), root.finger-origin) {
@@ -103,7 +147,7 @@ export component TextPressArea inherits TouchArea {
                     : root.finger;
             }
             if event.kind == PointerEventKind.move {
-                if root.finger == TextFinger.selects {
+                if root.finger == TextFinger.selects && !root.composes-on-ios {
                     root.pointed("move", at, event);
                 }
                 return;
@@ -112,11 +156,11 @@ export component TextPressArea inherits TouchArea {
             let taps = lifts && root.finger == TextFinger.rests;
             root.finger = TextFinger.none;
             if taps {
-                root.press-with-finger();
+                root.press-with-finger(root.press);
             }
             root.pointed(lifts ? "up" : "cancel", at, event);
             if taps {
-                root.just-tapped = true;
+                root.tapped-at = TouchFeedback.press-time();
                 root.tapped(at);
             }
             return;

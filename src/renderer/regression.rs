@@ -1637,6 +1637,106 @@ fn touch_long_press_selection_slop_word_drag_and_handle_order() {
     assert_eq!(r.selected_text().as_deref(), Some(" hello"));
 }
 
+/// A finger hardly ever comes down at the same place twice.
+#[test]
+fn the_second_of_two_taps_may_be_beside_the_first() {
+    let mut r = renderer("<body style='margin:0;font-size:16px'>Cafe\u{301} hello world</body>");
+    let mut twice = |kind, zoom, first, second| {
+        r.set_zoom(zoom);
+        r.last_pointer_down = None;
+        for x in [first, second] {
+            r.handle_pointer_event(x, 10.0, kind, InputModifiers::default());
+            r.handle_pointer_event(x, 10.0, "up", InputModifiers::default());
+        }
+        r.selected_text()
+    };
+    let word = Some("hello".to_owned());
+    assert_eq!(twice("tap", 1.0, 20.0, 55.0), word);
+    assert_eq!(twice("tap", 1.0, 10.0, 55.0), None);
+    assert_eq!(twice("down", 1.0, 20.0, 55.0), None);
+    assert_eq!(twice("down", 1.0, 53.0, 55.0), word);
+    // How far apart they are on the screen counts, however large the message shows.
+    assert_eq!(twice("tap", 2.0, 75.0, 110.0), word);
+    assert_eq!(twice("tap", 2.0, 65.0, 110.0), None);
+}
+
+/// A finger that missed a small link taps once more, on the link then. A tap
+/// after a held finger is the first of its own as well.
+#[test]
+fn a_tap_right_after_one_that_missed_opens_a_link() {
+    let mut r = renderer(BODY);
+    let on_link = |x: &f32| r.link_at(*x, 10.0).is_some();
+    let edge = (0..300).map(|x| x as f32).find(on_link).expect("a link");
+    let mut tap = |kind, x| {
+        r.handle_pointer_event(x, 10.0, kind, InputModifiers::default());
+        r.handle_pointer_event(x, 10.0, "up", InputModifiers::default());
+        (r.take_activation().is_some(), r.selected_text())
+    };
+    assert_eq!(tap("tap", edge - 5.0), (false, None));
+    assert_eq!(tap("tap", edge + 5.0), (true, None));
+    // Twice on the link opens it once and selects a word there.
+    assert_eq!(tap("tap", edge + 10.0), (false, Some("linked".to_owned())));
+
+    let hello = Some("hello".to_owned());
+    assert_eq!(tap("long-press", edge - 20.0), (false, hello));
+    assert_eq!(tap("tap", edge - 20.0), (false, None));
+}
+
+/// A finger always moves a little while it taps.
+#[test]
+fn a_tap_that_moves_a_little_opens_a_link() {
+    let after = |body: &str, kind: &str, way: f32| {
+        let mut r = renderer(&format!(
+            "<body style='margin:0'><a href='https://example.com'>{body}</a></body>"
+        ));
+        for (kind, x) in [(kind, 10.0), ("move", 10.0 + way), ("up", 10.0 + way)] {
+            r.handle_pointer_event(x, 10.0, kind, InputModifiers::default());
+        }
+        (r.take_activation().is_some(), r.selected_text().is_some())
+    };
+    let words = "a link that is long enough";
+    assert_eq!(after(words, "tap", 8.0), (true, false));
+    assert_eq!(after(words, "tap", 12.0), (false, true));
+    // A mouse drags from the fourth pixel on.
+    assert_eq!(after(words, "down", 8.0), (false, true));
+    let picture = "<img width='100' height='40' alt='Shop'>";
+    assert!(after(picture, "tap", 8.0).0);
+}
+
+/// Android's magnifier goes along with a finger as far as the letters of its
+/// line do, so a caret says where they begin and end.
+#[test]
+fn a_caret_says_where_its_line_begins_and_ends() {
+    let mut r = renderer(
+        "<body style='margin:0;font:20px/32px sans-serif'><p style='margin:0 40px'>\
+         Go internationalization<br>Stop</p><p dir=rtl style='margin:0'>שלום עולם</p></body>",
+    );
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let word_at = |r: &mut GpuEmailRenderer, x, y| {
+        r.clear_selection();
+        r.handle_pointer_event(x, y, "long-press", InputModifiers::default());
+        r.handle_pointer_event(x, y, "up", InputModifiers::default());
+        r.selection_carets()
+    };
+    let (go, go_end) = word_at(&mut r, 45., 16.);
+    assert_eq!(r.selected_text().as_deref(), Some("Go"));
+    assert!(near(go.x, 40.) && near(go.line_left, 40.), "{go:?}");
+    assert!(go_end.line_right > go_end.x + 100., "{go_end:?}");
+    let (long, long_end) = word_at(&mut r, go_end.line_right - 10., 16.);
+    assert_eq!(long.line_left, go.line_left);
+    assert!(near(long_end.x, go_end.line_right), "{long_end:?}");
+    // The line below is a short one.
+    let (stop, stop_end) = word_at(&mut r, 45., 48.);
+    assert_eq!(r.selected_text().as_deref(), Some("Stop"));
+    assert!(near(stop.line_left, stop.x), "{stop:?}");
+    assert!(near(stop_end.line_right, stop_end.x), "{stop_end:?}");
+    // From right to left, the first word begins at the right end.
+    r.find("שלום", 0);
+    let (first, first_end) = r.selection_carets();
+    assert!(near(first.x, first.line_right), "{first:?}");
+    assert!(first_end.x > first_end.line_left + 20., "{first_end:?}");
+}
+
 #[test]
 fn links_include_images_padding_transforms_and_exclude_hidden() {
     let mut r = renderer(
@@ -1837,13 +1937,269 @@ fn rich_copy_resolves_directions_without_copying_sender_markup() {
     assert_eq!(r.selected_text().as_deref(), Some("da & Ben!"));
     let partial = r.selected_html();
     assert!(
-        partial.starts_with(r#"<p dir="rtl" style="white-space:pre-wrap"><bdi dir="ltr">"#),
+        partial.starts_with(r#"<span dir="rtl" style="white-space:pre-wrap"><bdi dir="ltr">"#),
         "{partial}"
     );
     assert!(
         partial.contains("<strong>da</strong> &amp; Ben!"),
         "{partial}"
     );
+}
+
+/// The copied markup without what nearly every tag says.
+fn copied(r: &GpuEmailRenderer) -> String {
+    r.selected_html()
+        .replace(r#" dir="ltr""#, "")
+        .replace(r#" style="white-space:pre-wrap""#, "")
+}
+
+/// What the composer makes of a copy.
+fn pasted_text(r: &GpuEmailRenderer) -> String {
+    let (text, _) =
+        crate::compose_paste::styled_text(&r.selected_html(), &Default::default()).unwrap();
+    text
+}
+
+#[test]
+fn rich_copy_keeps_lists_headings_and_quotes() {
+    let mut r = renderer(concat!(
+        "<h2>Trip</h2><ol start=2><li>Pack <u>the</u> tent<ul><li>and its <code>pegs</code></li></ul></li>",
+        "<li><p>Lock the door</p></li><li value=9>Go</li></ol>",
+        "<ul style='list-style:none'><li>A row</li></ul>",
+        "<blockquote><p>See <s>you</s></p><p>there</p></blockquote>",
+    ));
+    r.select_all();
+    assert_eq!(
+        copied(&r),
+        concat!(
+            r#"<h2>Trip</h2><ol start="2"><li>Pack <u>the</u> tent"#,
+            "<ul><li>and its <code>pegs</code></li></ul></li>",
+            r#"<li><p>Lock the door</p></li><li value="9">Go</li></ol><div>A row</div>"#,
+            "<blockquote><p>See <s>you</s></p><p>there</p></blockquote>",
+        )
+    );
+    assert_eq!(
+        pasted_text(&r),
+        concat!(
+            "Trip\n2. Pack the tent\n\t• and its pegs\n3. Lock the door\n9. Go\n",
+            "A row\n\n│ See you\n│ \n│ there",
+        )
+    );
+}
+
+#[test]
+fn rich_copy_leaves_what_holds_all_of_it_behind() {
+    let mut r = renderer(concat!(
+        "<blockquote><h1>Order AB12</h1><ol><li>Pack the tent </li><li>Lock the door</li><li>Leave</li></ol>",
+        "<ul style='list-style-position:inside'><li>One</li><li>Two<p>Three</p></li></ul></blockquote>",
+    ));
+    let mut copy = |text: &str| {
+        assert_eq!(r.find(text, 0).1, 1, "{text}");
+        copied(&r)
+    };
+    // One line, or part of it, goes into the line that it is pasted in.
+    assert_eq!(copy("AB12"), "<span>AB12</span>");
+    assert_eq!(copy("tent"), "<span>tent</span>");
+    assert_eq!(copy("Three"), "<span>Three</span>");
+    assert_eq!(copy("Order AB12"), "<h1>Order AB12</h1>");
+    assert_eq!(copy("Pack the tent"), "<ol><li>Pack the tent</li></ol>");
+    assert_eq!(
+        copy("Lock the door"),
+        r#"<ol start="2"><li>Lock the door</li></ol>"#
+    );
+    // The bullet inside its line isn't copied twice.
+    assert_eq!(copy("One"), "<ul><li>One</li></ul>");
+    // The item goes on.
+    assert_eq!(copy("Two"), "<span>Two</span>");
+
+    // A list goes along with several of its items.
+    let document = &mut r.email.as_mut().unwrap().document;
+    let roots = details::inline_roots(document);
+    document.set_text_selection(roots[2], 5, roots[3], 3);
+    assert_eq!(
+        copied(&r),
+        r#"<ol start="2"><li>the door</li><li>Lea</li></ol>"#
+    );
+}
+
+#[test]
+fn rich_copy_keeps_tables_but_not_layouts() {
+    let mut r = renderer(concat!(
+        "<table><tr><td><h1>Order</h1></td></tr><tr><td><table>",
+        "<tr><td></td><th>Price</th><th>Count</th></tr>",
+        "<tr><td><p>Tent</p></td><td>120</td><td></td></tr>",
+        "<tr><td colspan=2>Total</td><td>1</td></tr>",
+        "</table></td></tr></table>",
+    ));
+    r.select_all();
+    assert_eq!(
+        copied(&r),
+        concat!(
+            "<h1>Order</h1><table><tr><td></td><th>Price</th><th>Count</th></tr>",
+            "<tr><td><p>Tent</p></td><td>120</td></tr>",
+            r#"<tr><td colspan="2">Total</td><td>1</td></tr></table>"#,
+        )
+    );
+    r.find("Total", 0);
+    assert_eq!(copied(&r), "<span>Total</span>");
+}
+
+#[test]
+fn rich_copy_keeps_cells_in_their_columns() {
+    let mut r = renderer(concat!(
+        "<table><tr><td><img src='https://example.org/1.png'></td><th style='font-weight:400'>Tent</th><td>120</td></tr>",
+        "<tr><td></td><td rowspan=2>Pegs</td><td>8</td></tr><tr><td></td><td>9</td></tr>",
+        "<tr><td colspan=2></td><td>137</td></tr></table>",
+        "<div style='display:table'><span style='display:table-cell'>A</span>",
+        "<span style='display:table-cell'>B</span></div>",
+        // Rows that scroll below the headings.
+        "<table><tbody style='display:block'><tr><td></td><td>Jan</td><td>Feb</td></tr>",
+        "<tr><td>Rent</td><td></td><td>9</td></tr></tbody></table>",
+    ));
+    r.select_all();
+    assert_eq!(
+        copied(&r),
+        concat!(
+            "<table><tr><td>Tent</td><td>120</td></tr><tr><td>Pegs</td><td>8</td></tr>",
+            "<tr><td></td><td>9</td></tr><tr><td></td><td>137</td></tr></table>",
+            "<table><tr><td>A</td><td>B</td></tr></table>",
+            "<table><tr><td></td><td>Jan</td><td>Feb</td></tr>",
+            "<tr><td>Rent</td><td></td><td>9</td></tr></table>",
+        )
+    );
+    assert_eq!(
+        pasted_text(&r),
+        "Tent\t120\nPegs\t8\n\t9\n\t137\nA\tB\n\tJan\tFeb\nRent\t\t9"
+    );
+}
+
+#[test]
+fn rich_copy_keeps_the_number_after_a_list_in_a_list() {
+    // The inner list is in no item, as web editors write it.
+    let mut r = renderer(
+        "<ol><li>Pack</li><ol><li>tent</li><li>mat</li></ol><li>Drive</li><li>Rest</li></ol>",
+    );
+    let document = &mut r.email.as_mut().unwrap().document;
+    let roots = details::inline_roots(document);
+    document.set_text_selection(roots[2], 0, roots[4], 4);
+    assert_eq!(
+        copied(&r),
+        r#"<ol><ol start="2"><li>mat</li></ol><li value="2">Drive</li><li>Rest</li></ol>"#
+    );
+    assert_eq!(pasted_text(&r), "\t2. mat\n2. Drive\n3. Rest");
+}
+
+#[test]
+fn rich_copy_keeps_letters_and_roman_numerals() {
+    for (list, tag, text) in [
+        ("type='a'", r#"<ol type="a" start="2">"#, "2. two\n3. three"),
+        (
+            "type='A' start='26'",
+            r#"<ol type="A" start="27">"#,
+            "27. two\n28. three",
+        ),
+        (
+            "style='list-style:lower-roman' start='43'",
+            r#"<ol type="i" start="44">"#,
+            "44. two\n45. three",
+        ),
+        (
+            "type='I' start='1993'",
+            r#"<ol type="I" start="1994">"#,
+            "1994. two\n1995. three",
+        ),
+        (
+            "style='list-style:lower-greek' start='25'",
+            r#"<ol start="26">"#,
+            "26. two\n27. three",
+        ),
+        // There is no letter for it, so it shows the number.
+        (
+            "type='a' start='-1'",
+            r#"<ol type="a" start="0">"#,
+            "0. two\n1. three",
+        ),
+    ] {
+        let mut r = renderer(&format!(
+            "<ol {list}><li>one</li><li>two</li><li>three</li></ol>"
+        ));
+        let document = &mut r.email.as_mut().unwrap().document;
+        let roots = details::inline_roots(document);
+        document.set_text_selection(roots[1], 0, roots[2], 5);
+        assert_eq!(copied(&r), format!("{tag}<li>two</li><li>three</li></ol>"));
+        assert_eq!(pasted_text(&r), text);
+    }
+}
+
+#[test]
+fn rich_copy_leaves_out_markers_inside_their_line() {
+    for style in [
+        "inside",
+        "inside decimal",
+        "inside '-  '",
+        "inside ' * '",
+        "inside '-'",
+        "inside '-\u{a0}'",
+    ] {
+        let mut r = renderer(&format!(
+            "<ul style=\"list-style:{style}\"><li>Hello</li>{}</ul>",
+            "<li style='white-space:pre-wrap'>  code</li>"
+        ));
+        r.select_all();
+        let copy = copied(&r);
+        assert!(copy.contains(">Hello</li>"), "{style}: {copy}");
+        assert!(copy.contains(">  code</li>"), "{style}: {copy}");
+    }
+}
+
+#[test]
+fn rich_copy_goes_by_what_shows() {
+    let mut r = renderer(concat!(
+        "<div><b style='font-weight:normal'>not <span style='font-weight:700'>bold</span></b></div>",
+        "<div><a href='https://example.org/' style='font-weight:bold'><u>link</u>",
+        "<span style='font-weight:normal'>ed</span></a></div>",
+        "<div>no<span style='visibility:hidden'>thing</span></div><div><br></div>",
+        "<p style='margin:0 0 .0001pt'>one<br>two</p><p>three</p>",
+        "<h1>Big <span style='font-weight:300'>light</span></h1><h2 style='font-weight:400'>Thin</h2>",
+        "<table><tr><th>Only</th></tr></table>",
+        "<ol><li>Open</li><li><img src='https://example.org/1.png'></li><li>Close</li></ol>",
+        "<ul style='list-style-type:decimal'><li>First</li></ul>",
+        "<ol style='list-style-type:disc'><li>Point</li></ol><menu><li>Cut</li></menu>",
+    ));
+    r.select_all();
+    assert_eq!(
+        copied(&r),
+        concat!(
+            "<div>not <strong>bold</strong></div>",
+            r#"<div><strong><a href="https://example.org/">link</a></strong>"#,
+            r#"<a href="https://example.org/">ed</a></div>"#,
+            "<div>no</div><div><br></div><div>one<br>two</div><p>three</p>",
+            r#"<h1>Big <span style="font-weight:normal">light</span></h1>"#,
+            r#"<h2><span style="font-weight:normal">Thin</span></h2>"#,
+            "<div><strong>Only</strong></div>",
+            r#"<ol><li>Open</li><li value="3">Close</li></ol>"#,
+            "<ol><li>First</li></ol><ul><li>Point</li></ul><ul><li>Cut</li></ul>",
+        )
+    );
+}
+
+/// In the composer a copy reads as the plain one, with the same lines, blank
+/// lines and rows.
+#[test]
+fn rich_copy_arrives_as_the_plain_one() {
+    for html in [
+        "<div>one</div><div>two</div><div><br></div><div>three<br>four</div>",
+        "<p>one</p><p>two</p><div>three</div><p>four</p>",
+        "<table><tr><td><p>Tent</p></td><td><p>120</p></td></tr><tr><td>Pegs</td><td>8</td></tr></table>",
+        "<table><tr><td><table><tr><td>Only</td></tr><tr><td>a layout</td></tr></table></td></tr></table>",
+        "<p>Before <span style='display:block'>between</span> after</p><p>last</p>",
+        "<pre>a\tb\n  c</pre><div>d</div>",
+        "<p>one line</p>",
+    ] {
+        let mut r = renderer(html);
+        r.select_all();
+        assert_eq!(Some(pasted_text(&r)), r.selected_text(), "{html}");
+    }
 }
 
 #[test]

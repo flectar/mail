@@ -183,6 +183,16 @@ scrolling the message list does
 pixels a frame of that scroll took 15 to 17 ms of processor time instead of 2 to
 4 ms. The list kept its 64 frames a second there.
 
+## Text input on iOS
+
+winit takes text on iOS from a view that answers
+[`UIKeyInput`](https://developer.apple.com/documentation/uikit/uikeyinput),
+which Apple gives "only a small subset" of its keyboards and languages. Chinese
+couldn't be typed
+([Slint #14032](https://github.com/slint-ui/slint/issues/14032)), a password had
+the same keyboard as any other text, and a finger couldn't cut, copy or paste
+(Mail #1039).
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
@@ -376,8 +386,7 @@ field is pressed while the input method composes a word, as Slint 1.20 does
 ([Slint #15048](https://github.com/slint-ui/slint/pull/15048)). That closes the
 accent menu of a held key and, on a Mac with winit's patch 0008
 (`patches/winit/README.md`), ends the word, which the field has put into its
-text already. On iOS it would put the keyboard away, so there the input method
-stays on.
+text already. On iOS patch 0046 takes its place.
 
 `0022-ios-forget-a-closed-keyboard.patch` reports no on-screen keyboard once it
 has left the window. The backend follows the keyboard's frame and kept the last
@@ -487,6 +496,52 @@ X11 also in the tray. winit's patch 0019 goes with it.
 to a window that the event loop made while the application kept it hidden, as at a
 start into the tray, too. It came up taller by a title bar.
 
+`0046-ios-text-input.patch` puts a view of its own over the text input with the
+focus. It answers
+[`UITextInput`](https://developer.apple.com/documentation/uikit/uitextinput)
+with the text there, and passes on what UIKit changes as the composition or the
+commit of an input method. It draws none of the text and lets every finger
+through. The menu, the handles and the magnifying glass are iOS's own, as Apple
+describes for
+[a text view of one's own](https://developer.apple.com/documentation/uikit/adopting-system-selection-ui-in-custom-text-views).
+When they show, and what a tap, a held finger and one near the cursor do, is as
+it was measured at Apple's text fields on iOS 18.6, 26.5 and 27.2. The rules are
+in `ios/text_input/touches.rs`. The menu waits until the text and the keyboard
+rest, and for a text that the keyboard covers until the application has brought
+that into sight. A finger counts from when it touched the screen, also in an
+application that gets to it late
+(`patches/winit/0027-ios-when-a-finger-touched.patch`). The glass only grows out
+of UIKit's own cursor and shrinks into that, so this is there as well, unseen
+behind an empty mask. A finger
+[near](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/WebProcess/WebPage/Cocoa/PositionInformationForWebPage.mm)
+a word that is still being composed moves the cursor
+[inside of that](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/WebProcess/WebPage/Cocoa/WebPageCocoa.mm),
+as in WebKit, and a tap farther away only finishes the word. The keyboard does
+that itself where one of Apple's text fields loses the cursor, as another view
+takes over from it. So a text field takes over for a moment, which keeps the
+keyboard on the screen. UIKit hears of a change before it is made. Otherwise the
+keyboard puts a correction that it still holds back over what is selected by
+then. A whole drag is one change to it, as the keyboard can take longer over
+each than a finger does to its next movement. After a correction UIKit hears of
+one more change, as iOS leaves the faded bubble of its suggestion over the word,
+where no finger gets past it. The keyboard also ends the word that it finds the
+cursor in with a space, so it comes to a text only once the cursor is where a
+tap leaves it. Someone who puts the keyboard away, as with the key that an
+iPad's has for that, takes the focus from the text input, as in
+[WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/ios/WKContentViewInteraction.mm).
+One for a password keeps it, as the search in iOS's list of passwords
+[takes the keyboard](https://github.com/libsdl-org/SDL/pull/11845) as well, and
+what is chosen there comes to the view of that text input. So does one whose
+keyboard goes to an application beside this one on an iPad, and iOS gives it
+back to the same view. An application that keeps the formatting of what is
+pasted gets Cut, Copy and Paste from the menu as its keys for them, and the menu
+then has iOS's own Paste and Match Style as well. An open pull request brings
+composed text to winit's own view, without a menu, handles or a magnifying glass
+([winit #4592](https://github.com/rust-windowing/winit/pull/4592)).
+
+`0047-the-cursor-in-the-loupe.patch` keeps the cursor in sight while the
+magnifying glass shows it, by the core's `0043-the-cursor-in-a-magnifier.patch`.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -514,6 +569,7 @@ cargo test --locked --test accent_keys
 cargo test --locked --test kde_settings
 cargo test --locked --test wheel_step
 cargo test --locked --test accesskit_pace
+cargo test --locked --test ios_text_menu
 cargo test --locked --test surrounding_deletion
 ```
 
@@ -577,4 +633,7 @@ patched module directly. Patch 0032 goes with the first Slint release that has
 backend passes them, and the kind of glide goes with the core's 0032.
 Patch 0034 stays until a Slint release turns these reports off.
 Patch 0038 goes with patch 0007.
-Remove the vendored crate when none is left.
+Patches 0046 and 0047 stay until winit or Slint answers `UITextInput` and shows
+iOS's menu and handles at a text. The tests of their rules,
+`tests/ios_text_menu.rs`, use the patched module. Remove the vendored crate when
+none is left.

@@ -22,7 +22,8 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { MailView } from "../ui/views/mail-view.slint";
-    export { EmailLink, EmailReader, ThreadMessageRow } from "../ui/models.slint";
+    export { EmailLink, EmailReader, ReaderCaret, ThreadMessageRow } from "../ui/models.slint";
+    export { PopupMenuSpace } from "../ui/components/popup-menu.slint";
     export { ReaderUi } from "../ui/reader-ui.slint";
 
     export component ReaderScrollHarness inherits Window {
@@ -455,6 +456,45 @@ fn a_finger_on_a_link_shows_no_address() {
     }
 }
 
+/// The bar at a selection has the only Copy of a phone, so it takes the
+/// formatting along as the phone's own apps do.
+#[test]
+fn copying_on_a_phone_keeps_the_formatting() {
+    let h = Harness::new();
+    h.ui.window().set_size(slint::PhysicalSize::new(390, 600));
+    let email = h.ui.global::<EmailReader>();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let log = commands.clone();
+    email.on_command(move |command| {
+        if command != "viewport" {
+            log.borrow_mut().push(command.to_string());
+        }
+    });
+    let caret = |x| ReaderCaret {
+        valid: true,
+        x,
+        y: 120.0,
+        height: 20.0,
+        ..Default::default()
+    };
+    email.set_selection_start(caret(40.0));
+    email.set_selection_end(caret(90.0));
+    let reader = h.ui.global::<ReaderUi>();
+    reader.set_selected_text("Words".into());
+    for (touch, expected) in [
+        (true, &["copy-rich", "clear-selection"][..]),
+        (false, &["clear-selection"][..]),
+    ] {
+        h.ui.global::<PopupMenuSpace>().set_touch(touch);
+        reader.set_has_selection(true);
+        h.settle();
+        commands.take();
+        let copy = h.rect("Copy").expect("the bar at the selection");
+        h.click(copy.center());
+        assert_eq!(commands.take(), expected, "touch: {touch}");
+    }
+}
+
 /// As when two fingers move apart to make the message larger (#1491).
 #[test]
 fn two_fingers_on_a_link_do_not_open_it() {
@@ -476,7 +516,7 @@ fn two_fingers_on_a_link_do_not_open_it() {
         let [left, right] = [width as f32 - 250.0, width as f32 - 150.0];
         h.touch(right, y, TouchPhase::Started);
         h.touch(right, y, TouchPhase::Ended);
-        assert_eq!(clicks.take(), ["down", "up"], "one finger, {width}");
+        assert_eq!(clicks.take(), ["tap", "up"], "one finger, {width}");
 
         for last in [0, 1] {
             let mut at = [left, right];
