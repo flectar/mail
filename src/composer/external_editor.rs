@@ -233,21 +233,21 @@ pub(crate) fn answer_keys(ui: &ExternalEditor<'_>, app: &slint::Weak<AppWindow>)
 
 /// Splits a command template into program and arguments without invoking a
 /// shell. Supports double quotes, and outside Windows, where paths have them,
-/// single quotes and backslash escapes. Puts `file` where `%f` stands, or at
-/// the end without one.
+/// single quotes and backslash escapes. A `~/` at the start of one is the home
+/// folder. Puts `file` where `%f` stands, or at the end without one.
 #[cfg(any(desktop, test))]
 pub(crate) fn parse_command(
     template: &str,
     file: &Path,
 ) -> Result<(OsString, Vec<OsString>), &'static str> {
     let tokens = split_command_tokens(template, cfg!(windows))?;
-    let Some((program, rest)) = tokens.split_first() else {
+    if tokens.is_empty() {
         return Err("empty");
-    };
+    }
     let mut substituted = false;
     let file_lossy = file.to_string_lossy();
-    let mut args = Vec::with_capacity(rest.len() + 1);
-    for token in rest {
+    let mut args = Vec::with_capacity(tokens.len() + 1);
+    for token in &tokens {
         if token == "%f" {
             args.push(file.as_os_str().to_os_string());
             substituted = true;
@@ -269,13 +269,24 @@ pub(crate) fn parse_command(
             args.push(OsString::from(token.replace("%f", &replacement)));
             substituted = true;
         } else {
-            args.push(OsString::from(token));
+            args.push(in_home(token));
         }
     }
     if !substituted {
         args.push(file.as_os_str().to_os_string());
     }
-    Ok((OsString::from(program), args))
+    let program = args.remove(0);
+    Ok((program, args))
+}
+
+/// `token` with a `~` at its start as the person's home folder, as a shell
+/// puts it.
+#[cfg(any(desktop, test))]
+fn in_home(token: &str) -> OsString {
+    token
+        .strip_prefix("~/")
+        .and_then(|rest| Some(std::env::home_dir()?.join(rest).into_os_string()))
+        .unwrap_or_else(|| OsString::from(token))
 }
 
 #[cfg(any(desktop, test))]
@@ -881,6 +892,27 @@ mod tests {
                 OsString::from("--wait"),
             ]
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_command_names_the_file_twice_and_the_home_folder() {
+        let file = Path::new("/tmp/draft.eml");
+        let home = std::env::home_dir().unwrap();
+        let (program, args) = parse_command("~/bin/edit %f ~/notes a~/b --copy=%f", file).unwrap();
+        assert_eq!(program, home.join("bin/edit"));
+        assert_eq!(
+            args,
+            [
+                "/tmp/draft.eml".into(),
+                home.join("notes").into_os_string(),
+                "a~/b".into(),
+                "--copy=/tmp/draft.eml".into(),
+            ]
+        );
+        let (program, args) = parse_command("/opt/edit-%f", file).unwrap();
+        assert_eq!(program, "/opt/edit-/tmp/draft.eml");
+        assert!(args.is_empty());
     }
 
     #[test]
