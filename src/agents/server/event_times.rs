@@ -180,6 +180,7 @@ mod tests {
             rsvp_status: None,
             is_local: false,
             editable: false,
+            deletable: false,
             calendar_id: None,
             rrule: None,
             starts_at: utc(starts_at),
@@ -191,6 +192,7 @@ mod tests {
             answerable: false,
             removable: false,
             private: false,
+            owner: None,
             recurrence_id: None,
         }
     }

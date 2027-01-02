@@ -20,6 +20,7 @@ mod macos;
 
 /// Whether the app opens `uri`: a mailto link, or one to a message (RFC 2392),
 /// which [`crate::message_link`] opens.
+#[cfg(desktop)]
 pub(crate) fn is_link(uri: &str) -> bool {
     mailto::is_mailto(uri) || mid_url::is_mid(uri)
 }

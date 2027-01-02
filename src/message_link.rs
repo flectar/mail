@@ -140,9 +140,6 @@ pub(super) fn open(link: String, from: Source) {
     let Some(core) = links.state.borrow().core.clone() else {
         return;
     };
-    let Some(app) = links.app.upgrade() else {
-        return;
-    };
     // Written anew, a link from elsewhere has only what a search reads.
     let Some(link) = mid_url::message_id(&link).and_then(|id| mid_url::for_message_id(&id)) else {
         return;
@@ -155,7 +152,8 @@ pub(super) fn open(link: String, from: Source) {
     };
     let typed = links.state.borrow().query.clone();
     #[cfg(desktop)]
-    let own_window = from == Source::Outside && app.get_notification_open_in_window();
+    let own_window = from == Source::Outside
+        && (links.app.upgrade()).is_some_and(|app| app.get_notification_open_in_window());
     let query = format!("{link} in:anywhere");
     let task = links.runtime.spawn(async move {
         let found = core.message_for_link(link, account_id).await?;
