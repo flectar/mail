@@ -1,5 +1,6 @@
 //! Buffered calendar metadata and the native rich description editor.
 //! Nothing is written to the calendar until the dialog's Save succeeds.
+use crate::calendar_editor::{EditorZones, editor_wall};
 use crate::{
     AppWindow, CalendarDescription, CalendarEditorForm, ComposeEditorTile, EventReminders,
     compose_editor::{ComposeEditorStyle, LazyComposeEditor},
@@ -7,6 +8,7 @@ use crate::{
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use flectar_mail_core::calendar::editor::{EventEditorDetails, EventEditorPatch};
+use flectar_mail_core::calendar::event_zones;
 use flectar_mail_core::models::Address;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
@@ -46,7 +48,8 @@ struct RepeatForm {
 }
 
 impl RepeatForm {
-    fn from_rule(rule: Option<&str>, date: &str) -> Self {
+    /// `zone` is the one the series starts in, as `EditorZones` has it.
+    fn from_rule(rule: Option<&str>, date: &str, zone: &str) -> Self {
         let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
         let weekday = date.map_or(0, |date| date.weekday().num_days_from_monday() as usize);
         let mut form = Self {
@@ -167,19 +170,13 @@ impl RepeatForm {
         if let Some(until) = fields.get("UNTIL") {
             form.end = 2;
             if let Some((at, all_day)) = flectar_mail_core::calendar::editor::rule_end(until) {
-                form.until = if all_day {
-                    chrono::Utc
-                        .timestamp_millis_opt(at)
-                        .unwrap()
-                        .format("%Y-%m-%d")
-                        .to_string()
+                let last = if all_day {
+                    chrono::DateTime::from_timestamp_millis(at).map(|at| at.naive_utc())
                 } else {
-                    Local
-                        .timestamp_millis_opt(at)
-                        .unwrap()
-                        .format("%Y-%m-%d")
-                        .to_string()
+                    editor_wall(at, zone)
                 };
+                form.until =
+                    last.map_or_else(String::new, |last| last.format("%Y-%m-%d").to_string());
             } else {
                 form.index = 7;
             }
@@ -209,7 +206,7 @@ impl RepeatForm {
         }
     }
 
-    fn rule(&self, all_day: bool) -> Result<String, &'static str> {
+    fn rule(&self, all_day: bool, zone: &str) -> Result<String, &'static str> {
         if self.index == 0 {
             return Ok(String::new());
         }
@@ -291,11 +288,17 @@ impl RepeatForm {
                 let until = if all_day {
                     date.format("%Y%m%d").to_string()
                 } else {
-                    Local
-                        .from_local_datetime(&date.and_hms_opt(23, 59, 59).ok_or("until")?)
-                        .latest()
+                    let last = date.and_hms_opt(23, 59, 59).ok_or("until")?;
+                    let at = if zone.is_empty() {
+                        Local
+                            .from_local_datetime(&last)
+                            .latest()
+                            .map(|last| last.timestamp_millis())
+                    } else {
+                        event_zones::instant(zone, last)
+                    };
+                    at.and_then(chrono::DateTime::from_timestamp_millis)
                         .ok_or("until")?
-                        .with_timezone(&chrono::Utc)
                         .format("%Y%m%dT%H%M%SZ")
                         .to_string()
                 };
@@ -426,6 +429,7 @@ pub(crate) struct CalendarForm {
     opened_repeat: Option<RepeatForm>,
     opened_all_day: bool,
     opened_times: (Option<NaiveDateTime>, Option<NaiveDateTime>),
+    opened_zones: EditorZones,
     opened_title: String,
     opened_location: String,
     opened_calendar: i32,
@@ -477,6 +481,7 @@ impl CalendarForm {
         let repeat = RepeatForm::from_rule(
             details.rrule.as_deref(),
             &app.global::<crate::CalendarEditorTimes>().get_start_date(),
+            &app.global::<crate::CalendarEditorTimes>().get_start_zone(),
         );
         ui.set_repeat_index(repeat.index);
         ui.set_custom_rule(repeat.custom.into());
@@ -522,6 +527,7 @@ impl CalendarForm {
             crate::calendar_editor_times::fields(&app.global::<crate::CalendarEditorTimes>());
         self.opened_all_day = times.all_day;
         self.opened_times = (times.start(), times.end());
+        self.opened_zones = shown_zones(app);
         self.opened_title = app.get_calendar_event_title().trim().to_owned();
         self.opened_location = app.get_calendar_event_location().trim().to_owned();
         self.opened_calendar = app
@@ -641,7 +647,10 @@ impl CalendarForm {
                 return Err(error.to_string());
             }
             let mut rule = repeat
-                .rule(app.global::<crate::CalendarEditorTimes>().get_all_day())
+                .rule(
+                    app.global::<crate::CalendarEditorTimes>().get_all_day(),
+                    &app.global::<crate::CalendarEditorTimes>().get_start_zone(),
+                )
                 .map_err(|code| {
                     let error = ui.invoke_validation_error(code.into());
                     ui.set_recurrence_error(error.clone());
@@ -692,11 +701,20 @@ impl CalendarForm {
             ui.set_recurrence_error(error.clone());
             return Err(error.to_string());
         }
+        let zones = self
+            .zones_changed(app)
+            .then(|| {
+                shown_zones(app)
+                    .named(event_zones::device().as_deref())
+                    .ok_or_else(|| ui.invoke_validation_error("time-zone".into()).to_string())
+            })
+            .transpose()?;
         Ok(EventEditorPatch {
             categories: (categories != self.opened_categories).then_some(parsed_categories),
             html,
             rrule,
             reminders: self.reminders_changed().then(|| self.sorted_reminders()),
+            zones,
         })
     }
 
@@ -710,6 +728,7 @@ impl CalendarForm {
             crate::calendar_editor_times::fields(&app.global::<crate::CalendarEditorTimes>());
         times.all_day == self.opened_all_day
             && (times.start(), times.end()) == self.opened_times
+            && !self.zones_changed(app)
             && app.get_calendar_event_title().trim() == self.opened_title
             && app.get_calendar_event_location().trim() == self.opened_location
             && app
@@ -725,6 +744,12 @@ impl CalendarForm {
                 .opened_repeat
                 .as_ref()
                 .is_none_or(|opened| *opened == RepeatForm::read(app))
+    }
+
+    /// Whether the times are in other zones than the event opened in.
+    fn zones_changed(&self, app: &AppWindow) -> bool {
+        !app.global::<crate::CalendarEditorTimes>().get_all_day()
+            && shown_zones(app) != self.opened_zones
     }
 
     /// The reminders in order. Their rows keep the order they're changed in.
@@ -870,6 +895,15 @@ impl CalendarForm {
     }
 }
 
+/// The zones the editor shows.
+fn shown_zones(app: &AppWindow) -> EditorZones {
+    let times = app.global::<crate::CalendarEditorTimes>();
+    EditorZones {
+        start: times.get_start_zone().into(),
+        end: times.get_end_zone().into(),
+    }
+}
+
 /// Whether the open editor holds something that ending the app would lose, as
 /// closing the editor finds it: a change to the event, or a date or a time
 /// whose text isn't read yet. A word an input method is still at counts too.
@@ -913,7 +947,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             if let Some(app) = weak.upgrade() {
                 let ui = app.global::<CalendarEditorForm>();
                 if !ui.get_repeat_days_changed() {
-                    let defaults = RepeatForm::from_rule(None, &date);
+                    let defaults = RepeatForm::from_rule(None, &date, "");
                     ui.set_weekdays(shown_weekdays(defaults.weekdays, first_weekday(&app)));
                     ui.set_month_day(defaults.month_day.into());
                     ui.set_month_ordinal(defaults.month_ordinal);
@@ -1186,6 +1220,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             weak.upgrade().is_some_and(|app| {
                 let state = kept.borrow();
                 state.opened_all_day != app.global::<crate::CalendarEditorTimes>().get_all_day()
+                    || state.zones_changed(&app)
                     || state
                         .opened_repeat
                         .as_ref()
@@ -1304,49 +1339,53 @@ mod tests {
             count: "10".into(),
             until: "2026-12-31".into(),
             custom: String::new(),
-            ..RepeatForm::from_rule(None, "2026-12-10")
+            ..RepeatForm::from_rule(None, "2026-12-10", "")
         };
         assert_eq!(
-            form.rule(false).unwrap(),
+            form.rule(false, "").unwrap(),
             "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;COUNT=10"
         );
         form.index = 4;
         form.end = 2;
         assert_eq!(
-            form.rule(true).unwrap(),
+            form.rule(true, "").unwrap(),
             "FREQ=WEEKLY;BYDAY=TH;INTERVAL=2;UNTIL=20261231"
         );
         form.index = 2;
         form.interval = "0".into();
-        assert_eq!(form.rule(false), Err("interval"));
+        assert_eq!(form.rule(false, ""), Err("interval"));
         form.index = 7;
         form.custom = "FREQ=MONTHLY;BYDAY=-1FR;COUNT=4".into();
-        assert_eq!(form.rule(false).unwrap(), form.custom);
-        let standard = RepeatForm::from_rule(Some("FREQ=WEEKLY;INTERVAL=2;COUNT=4"), "2026-12-10");
+        assert_eq!(form.rule(false, "").unwrap(), form.custom);
+        let standard =
+            RepeatForm::from_rule(Some("FREQ=WEEKLY;INTERVAL=2;COUNT=4"), "2026-12-10", "");
         assert_eq!(standard.index, 4);
         assert_eq!(
-            standard.rule(false).unwrap(),
+            standard.rule(false, "").unwrap(),
             "FREQ=WEEKLY;BYDAY=TH;INTERVAL=2;COUNT=4"
         );
     }
 
     #[test]
     fn weekdays_and_monthly_patterns_open_as_structured_controls() {
-        let weekly =
-            RepeatForm::from_rule(Some("FREQ=WEEKLY;BYDAY=MO,WE,FR;INTERVAL=3"), "2026-12-10");
+        let weekly = RepeatForm::from_rule(
+            Some("FREQ=WEEKLY;BYDAY=MO,WE,FR;INTERVAL=3"),
+            "2026-12-10",
+            "",
+        );
         assert_eq!(weekly.index, 2);
         assert_eq!(
             weekly.weekdays,
             [true, false, true, false, true, false, false]
         );
         assert_eq!(
-            weekly.rule(false).unwrap(),
+            weekly.rule(false, "").unwrap(),
             "FREQ=WEEKLY;BYDAY=MO,WE,FR;INTERVAL=3"
         );
-        let mut fortnight = RepeatForm::from_rule(Some("FREQ=WEEKLY;INTERVAL=2"), "2026-12-10");
+        let mut fortnight = RepeatForm::from_rule(Some("FREQ=WEEKLY;INTERVAL=2"), "2026-12-10", "");
         fortnight.interval = "2".into();
         assert_eq!(
-            fortnight.rule(false).unwrap(),
+            fortnight.rule(false, "").unwrap(),
             "FREQ=WEEKLY;BYDAY=TH;INTERVAL=2"
         );
         for rule in [
@@ -1355,41 +1394,44 @@ mod tests {
             "FREQ=MONTHLY;BYDAY=-1FR",
             "FREQ=MONTHLY;BYDAY=-2MO",
         ] {
-            let monthly = RepeatForm::from_rule(Some(rule), "2026-12-10");
+            let monthly = RepeatForm::from_rule(Some(rule), "2026-12-10", "");
             assert_eq!(monthly.index, 5, "{rule}");
-            assert_eq!(monthly.rule(false).unwrap(), rule);
+            assert_eq!(monthly.rule(false, "").unwrap(), rule);
         }
         let raw = "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=10";
-        assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").index, 7);
-        assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").custom, raw);
+        assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10", "").index, 7);
+        assert_eq!(
+            RepeatForm::from_rule(Some(raw), "2026-12-10", "").custom,
+            raw
+        );
     }
 
     #[test]
     fn every_weekday_and_every_two_weeks_keep_their_own_interval() {
-        let open = |rule| RepeatForm::from_rule(Some(rule), "2026-12-10");
+        let open = |rule| RepeatForm::from_rule(Some(rule), "2026-12-10", "");
         let every = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR");
         assert_eq!((every.index, every.interval.as_str()), (3, "1"));
         let mut second = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2");
         assert_eq!((second.index, second.interval.as_str()), (4, "1"));
         assert_eq!(
-            second.rule(false).unwrap(),
+            second.rule(false, "").unwrap(),
             "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2"
         );
         let third = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=3");
         assert_eq!((third.index, third.interval.as_str()), (2, "3"));
         assert_eq!(
-            third.rule(false).unwrap(),
+            third.rule(false, "").unwrap(),
             "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=3"
         );
         // The interval field shows for neither preset, so it can't change them.
         second.interval = "5".into();
         assert_eq!(
-            second.rule(false).unwrap(),
+            second.rule(false, "").unwrap(),
             "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2"
         );
         second.index = 3;
         assert_eq!(
-            second.rule(false).unwrap(),
+            second.rule(false, "").unwrap(),
             "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
         );
         assert_eq!(
@@ -2134,6 +2176,58 @@ mod tests {
         );
         ui.invoke_change_reminder(1, choice(60));
         assert_eq!(shown(), [choice(60)], "the same reminder twice is one");
+    }
+
+    /// A series ends with its last day where it starts.
+    #[test]
+    fn the_last_repeat_date_is_on_the_clock_of_the_zone() {
+        let mut form = RepeatForm::from_rule(Some("FREQ=DAILY"), "2026-12-10", "Asia/Tokyo");
+        form.end = 2;
+        form.until = "2026-12-31".into();
+        let rule = form.rule(false, "Asia/Tokyo").unwrap();
+        assert_eq!(rule, "FREQ=DAILY;UNTIL=20261231T145959Z");
+        let opened = RepeatForm::from_rule(Some(&rule), "2026-12-10", "Asia/Tokyo");
+        assert_eq!(opened.until, "2026-12-31");
+        // The same moment is already the next day further east.
+        let east = RepeatForm::from_rule(Some(&rule), "2026-12-10", "Pacific/Auckland");
+        assert_eq!(east.until, "2027-01-01");
+    }
+
+    #[test]
+    fn another_zone_is_a_change_of_the_whole_series() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let times = app.global::<crate::CalendarEditorTimes>();
+        times.set_start_date("2026-12-10".into());
+        times.set_end_date("2026-12-10".into());
+        let form = install(&app);
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails {
+                rrule: Some("FREQ=DAILY".into()),
+                ..Default::default()
+            },
+            "",
+            Vec::new(),
+            false,
+            false,
+        );
+        let ui = app.global::<CalendarEditorForm>();
+        assert!(ui.invoke_unchanged());
+        assert!(!ui.invoke_recurrence_changed());
+        assert_eq!(form.borrow().patch(&app).unwrap().zones, None);
+        times.set_start_zone("Asia/Tokyo".into());
+        times.set_end_zone("Asia/Tokyo".into());
+        assert!(!ui.invoke_unchanged());
+        assert!(ui.invoke_recurrence_changed());
+        let patch = form.borrow().patch(&app).unwrap();
+        assert_eq!(patch.zones.unwrap().end, "Asia/Tokyo");
+        assert_eq!(patch.rrule, None);
+        // An all-day event is in none.
+        times.set_all_day(true);
+        assert_eq!(form.borrow().patch(&app).unwrap().zones, None);
     }
 
     #[test]

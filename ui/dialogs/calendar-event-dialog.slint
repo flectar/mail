@@ -16,6 +16,8 @@ import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar
 import { CalendarDescription, CalendarDescriptionLinkEditor } from "../components/calendar-description.slint";
 import { ComposerContactMenu } from "../components/composer-contact-menu.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { SearchChoice } from "../components/search-picker.slint";
+import { TimeZoneField, TimeZonePicker } from "../components/time-zone-field.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
 import { FormTitle, Icons } from "../look.slint";
 import { FormAnswers } from "../look-parts.slint";
@@ -83,6 +85,35 @@ export global CalendarEditorTimes {
     callback start-changed;
     callback end-changed;
     callback mode-changed;
+
+    // The time zones of the start and the end, by their names in Rust. Empty
+    // stands for this device's.
+    in property <string> start-zone;
+    in property <string> end-zone;
+    in property <string> start-zone-label;
+    in property <string> end-zone-label;
+    // Whether the end has a field for its own.
+    in-out property <bool> two-zones;
+    // Dates of the series that were changed on their own hold it in its zone.
+    in property <bool> zones-kept;
+    // When it starts and ends on this device's clock, where that differs.
+    in property <string> start-here-date;
+    in property <int> start-here-minutes;
+    in property <string> end-here-date;
+    in property <int> end-here-minutes;
+    out property <string> device-zone: @tr("This device's time zone");
+    // The picker's search, the zones it matches, and the row of the one in
+    // use, or -1.
+    in-out property <string> zone-query;
+    in property <[SearchChoice]> zone-rows;
+    in property <int> zone-row: -1;
+    // Whether it is for the end, and for a calendar of Outlook's, which
+    // doesn't know every zone.
+    callback zones-searched(bool, bool);
+    callback zone-chosen(int, bool, bool);
+    callback two-zones-changed;
+    // Another calendar was chosen, Outlook's or not.
+    callback calendar-changed(bool);
 }
 
 // A start or an end: its date and, unless the event lasts all day, its time,
@@ -323,12 +354,35 @@ export component CalendarEventDialog inherits Rectangle {
             CalendarDescription.link-editor-open = false;
             CalendarEditorForm.confirm-discard = false;
             root.asking-series = false;
+            root.zone-picker-open = false;
         }
     }
     init => { CalendarEditorForm.unread-times = false; }
     private property <bool> unread-times: start-row.unread || end-row.unread || extras.unread-dates;
     changed unread-times => { CalendarEditorForm.unread-times = root.unread-times; }
     private property <bool> question-open: root.asking-series || CalendarEditorForm.confirm-discard;
+    // The time zone picker, for the end's or the start's.
+    private property <bool> zone-picker-open: false;
+    private property <bool> picking-end: false;
+    function pick-zone(end: bool) {
+        root.picking-end = end;
+        CalendarEditorTimes.zone-query = "";
+        CalendarEditorTimes.zones-searched(end, CalendarEditorForm.microsoft);
+        root.zone-picker-open = true;
+    }
+    function close-zone-picker() {
+        root.zone-picker-open = false;
+        if root.picking-end && CalendarEditorTimes.two-zones {
+            end-zone-field.take-focus();
+        } else {
+            start-zone-field.take-focus();
+        }
+    }
+    pure function on-this-device(date: string, minutes: int) -> string {
+        // {} is a date and time, as this device's clock has it.
+        return date == "" ? "" : @tr("{} on this device",
+            DateTimeFields.format-date(date, DateTimeFields.revision) + " " + DateTimeFields.format-time(minutes, DateTimeFields.revision));
+    }
     changed question-open => {
         if root.calendar_editor_open && !root.question-open {
             UnsavedChanges.answered(UnsavedForm.event, false);
@@ -336,8 +390,8 @@ export component CalendarEventDialog inherits Rectangle {
     }
     // Where they open on a phone. The window dims around it while one is open.
     out property <DialogArea> dialog-area: {
-        open: root.question-open || CalendarDescription.link-editor-open,
-        form: CalendarDescription.link-editor-open,
+        open: root.question-open || CalendarDescription.link-editor-open || root.zone-picker-open,
+        form: CalendarDescription.link-editor-open || root.zone-picker-open,
         x: root.absolute-position.x,
         y: root.absolute-position.y,
         width: root.width,
@@ -350,6 +404,8 @@ export component CalendarEventDialog inherits Rectangle {
     function step-back() {
         if CalendarDescription.link-editor-open {
             CalendarDescription.link-editor-open = false;
+        } else if root.zone-picker-open {
+            root.close-zone-picker();
         } else if root.question-open {
             // The question gives the focus back.
             DialogBack.presses += 1;
@@ -499,6 +555,7 @@ export component CalendarEventDialog inherits Rectangle {
                                     CalendarEditorForm.microsoft = CalendarEditorCalendars.targets[self.current-index].provider == "microsoft";
                                     CalendarEditorForm.most-reminders = CalendarEditorForm.microsoft ? 1 : 5;
                                     CalendarEditorForm.request-category-suggestions();
+                                    CalendarEditorTimes.calendar-changed(CalendarEditorForm.microsoft);
                                 }
                             }
                             if CalendarEditorCalendars.local || CalendarEditorCalendars.paused : Text {
@@ -568,27 +625,77 @@ export component CalendarEventDialog inherits Rectangle {
                             compact: root.compact;
                             all-day: CalendarEditorTimes.all-day;
                             problem: CalendarEditorTimes.problem == CalendarEditorProblem.start-not-on-clock
-                                ? @tr("That local time does not exist in the current time zone.") : "";
+                                ? (CalendarEditorTimes.start-zone != "" ? @tr("That time does not exist in the chosen time zone.")
+                                    : @tr("That local time does not exist in the current time zone.")) : "";
                             date <=> CalendarEditorTimes.start-date;
                             minutes <=> CalendarEditorTimes.start-minutes;
                             edited => { CalendarEditorTimes.start-changed(); }
                         }
-                        end-row := EventTimeRow {
-                            heading: @tr("TO");
-                            date-label: @tr("End date");
-                            time-label: @tr("End time");
-                            date-picker-label: @tr("Choose end date");
-                            time-list-label: @tr("Choose end time");
-                            label-color: root.muted-text;
-                            compact: root.compact;
-                            all-day: CalendarEditorTimes.all-day;
-                            problem: CalendarEditorTimes.problem == CalendarEditorProblem.end-before-start
-                                ? (CalendarEditorTimes.all-day ? @tr("Choose an end date on or after the start date.") : @tr("Choose an end date and time after the start."))
-                                : CalendarEditorTimes.problem == CalendarEditorProblem.end-not-on-clock
-                                ? @tr("That local time does not exist in the current time zone.") : "";
-                            date <=> CalendarEditorTimes.end-date;
-                            minutes <=> CalendarEditorTimes.end-minutes;
-                            edited => { CalendarEditorTimes.end-changed(); }
+                        VerticalLayout {
+                            end-row := EventTimeRow {
+                                heading: @tr("TO");
+                                date-label: @tr("End date");
+                                time-label: @tr("End time");
+                                date-picker-label: @tr("Choose end date");
+                                time-list-label: @tr("Choose end time");
+                                label-color: root.muted-text;
+                                compact: root.compact;
+                                all-day: CalendarEditorTimes.all-day;
+                                problem: CalendarEditorTimes.problem == CalendarEditorProblem.end-before-start
+                                    ? (CalendarEditorTimes.all-day ? @tr("Choose an end date on or after the start date.") : @tr("Choose an end date and time after the start."))
+                                    : CalendarEditorTimes.problem == CalendarEditorProblem.end-not-on-clock
+                                    ? (CalendarEditorTimes.end-zone != "" ? @tr("That time does not exist in the chosen time zone.")
+                                        : @tr("That local time does not exist in the current time zone.")) : "";
+                                date <=> CalendarEditorTimes.end-date;
+                                minutes <=> CalendarEditorTimes.end-minutes;
+                                edited => { CalendarEditorTimes.end-changed(); }
+                            }
+                            // All-day events are in no time zone.
+                            VerticalLayout {
+                                visible: !CalendarEditorTimes.all-day;
+                                height: self.visible ? self.preferred-height : 0px;
+                                padding-top: 16px;
+                                spacing: 8px;
+                                start-zone-field := TimeZoneField {
+                                    heading: @tr("TIME ZONE");
+                                    label: @tr("Time zone");
+                                    zone: CalendarEditorTimes.start-zone == "" ? CalendarEditorTimes.device-zone : CalendarEditorTimes.start-zone-label;
+                                    here: root.on-this-device(CalendarEditorTimes.start-here-date, CalendarEditorTimes.start-here-minutes);
+                                    compact: root.compact;
+                                    enabled: !CalendarEditorTimes.zones-kept && !CalendarEditorTimes.all-day;
+                                    open: root.zone-picker-open && !root.picking-end;
+                                    label-color: root.muted-text;
+                                    choose => { root.pick-zone(false); }
+                                }
+                                VerticalLayout {
+                                    CheckBox {
+                                        text: @tr("The end is in another time zone");
+                                        enabled: !CalendarEditorTimes.zones-kept && !CalendarEditorTimes.all-day;
+                                        checked <=> CalendarEditorTimes.two-zones;
+                                        toggled => { CalendarEditorTimes.two-zones-changed(); }
+                                    }
+                                    // Without a gap while it is hidden.
+                                    end-zone-field := TimeZoneField {
+                                        padding-top: 8px;
+                                        visible: CalendarEditorTimes.two-zones && !CalendarEditorTimes.all-day;
+                                        height: self.visible ? self.preferred-height : 0px;
+                                        label: @tr("Time zone of the end");
+                                        zone: CalendarEditorTimes.end-zone == "" ? CalendarEditorTimes.device-zone : CalendarEditorTimes.end-zone-label;
+                                        here: root.on-this-device(CalendarEditorTimes.end-here-date, CalendarEditorTimes.end-here-minutes);
+                                        compact: root.compact;
+                                        enabled: !CalendarEditorTimes.zones-kept && self.visible;
+                                        open: root.zone-picker-open && root.picking-end;
+                                        label-color: root.muted-text;
+                                        choose => { root.pick-zone(true); }
+                                    }
+                                }
+                                if CalendarEditorTimes.zones-kept : Text {
+                                    text: CalendarEditorForm.validation-error("kept-zone");
+                                    color: root.muted-text;
+                                    font-size: TypeScale.caption;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
                         extras := CalendarEditorExtras { reminder-removed => { card.hold-focus(); } compact: root.compact; start-date: CalendarEditorTimes.start-date; all-day: CalendarEditorTimes.all-day; }
                     }
@@ -659,6 +766,21 @@ export component CalendarEventDialog inherits Rectangle {
                 root.calendar_editor_open = false;
                 UnsavedChanges.answered(UnsavedForm.event, true);
             }
+        }
+        if root.zone-picker-open : TimeZonePicker {
+            z: 1000;
+            width: parent.width;
+            height: parent.height;
+            compact: root.compact;
+            rows: CalendarEditorTimes.zone-rows;
+            current-row: CalendarEditorTimes.zone-row;
+            query <=> CalendarEditorTimes.zone-query;
+            search(query) => { CalendarEditorTimes.zones-searched(root.picking-end, CalendarEditorForm.microsoft); }
+            choose(index) => {
+                CalendarEditorTimes.zone-chosen(index, root.picking-end, CalendarEditorForm.microsoft);
+                root.close-zone-picker();
+            }
+            close => { root.close-zone-picker(); }
         }
         CalendarDescriptionLinkEditor {
             z: 6000;

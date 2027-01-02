@@ -1,0 +1,113 @@
+import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { FocusRing, SelectFace } from "../look.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { SearchPicker } from "search-picker.slint";
+
+// The time zone of an event's start or end: a field that shows it and opens
+// the picker, and under it when the time is on this device's clock, where
+// that differs.
+export component TimeZoneField inherits VerticalLayout {
+    in property <string> heading;
+    in property <string> label;
+    in property <string> zone;
+    // The date and time here, or none where it is the same.
+    in property <string> here;
+    in property <bool> compact;
+    in property <bool> enabled: true;
+    in property <bool> open;
+    in property <color> label-color;
+    callback choose;
+
+    // Gives the keyboard back to the field as its picker closes.
+    public function take-focus() {
+        trigger.focus();
+    }
+
+    spacing: 4px;
+
+    if root.heading != "" : Text {
+        text: root.heading;
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+        border-radius: LayoutMetrics.corner-radius;
+        accessible-role: combobox;
+        accessible-label: root.label;
+        accessible-value: root.zone;
+        accessible-description: root.here;
+        accessible-enabled: root.enabled;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-expand => { root.ask(); }
+        accessible-action-default => { root.ask(); }
+
+        trigger := FocusVisibleScope {
+            enabled: root.enabled;
+            accessible-role: none;
+            key-pressed(event) => {
+                if event.modifiers.control || event.modifiers.meta {
+                    return reject;
+                }
+                if event.text == Key.DownArrow || event.text == Key.UpArrow || event.text == Key.Return || event.text == Key.Space {
+                    root.ask();
+                    return accept;
+                }
+                reject
+            }
+            touch := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? ControlMetrics.press-cursor : default;
+                clicked => {
+                    trigger.focus();
+                    trigger.pointer-activated();
+                    root.ask();
+                }
+            }
+        }
+        // A look whose faces draw the focus in their own shape has no ring here.
+        if trigger.focus-visible && !ControlMetrics.faces-draw-focus : FocusRing {
+            radius: LayoutMetrics.corner-radius;
+            around-width: parent.width;
+            around-height: parent.height;
+        }
+        SelectFace {
+            width: parent.width;
+            height: parent.height;
+            border-radius: LayoutMetrics.corner-radius;
+            text: root.zone;
+            has-value: true;
+            enabled: root.enabled;
+            hovered: touch.has-hover;
+            pressed: touch.pressed;
+            press-x: touch.pressed-x;
+            press-y: touch.pressed-y;
+            focus-visible: trigger.focus-visible;
+            open: root.open;
+        }
+    }
+    if root.here != "" : Text {
+        text: root.here;
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+
+    function ask() {
+        if root.enabled {
+            root.choose();
+        }
+    }
+}
+
+// Finding a time zone by its place.
+export component TimeZonePicker inherits SearchPicker {
+    title: @tr("Time zone");
+    search-label: @tr("Search time zones");
+    empty-text: @tr("No matches");
+    matches: root.rows.length;
+}

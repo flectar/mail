@@ -1,0 +1,21 @@
+// The time of the event whose details show in its own time zone, where that
+// isn't this device's time (src/event_own_time.rs).
+export global EventOwnTime {
+    // From its start to its end, in `zone`, or none to show.
+    in property <string> times;
+    in property <string> zone;
+    // The end when that is in another zone. `times` is only the start then.
+    in property <string> end;
+    in property <string> end-zone;
+    // The event, and for one occurrence of a repeating event its
+    // RECURRENCE-ID, or else none.
+    callback load(int, string);
+
+    out property <string> text: EventOwnTime.times == "" ? ""
+        : EventOwnTime.end == "" ? EventOwnTime.in-zone(EventOwnTime.times, EventOwnTime.zone)
+        : EventOwnTime.in-zone(EventOwnTime.times, EventOwnTime.zone) + " – " + EventOwnTime.in-zone(EventOwnTime.end, EventOwnTime.end-zone);
+    pure function in-zone(time: string, zone: string) -> string {
+        // A time and a time zone, such as 09:00 in America/New York.
+        return @tr("{} in {}", time, zone);
+    }
+}

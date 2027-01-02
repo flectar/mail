@@ -1318,6 +1318,16 @@ start and end date/time pickers, reminders and a formatted description.
 Separate categories with semicolons, or choose a suggestion from the selected
 calendar. Moving the start keeps the event's duration; setting the end sets a
 new duration. All-day end dates include the last day shown.
+An event is in this device's time zone until you choose another one under
+**Time zone**. You find a zone by typing a part of its name, such as `york`. The
+hours you typed stay and are on the clock there, and a line below says when that
+is on this device. **The end is in another time zone** is for a flight or a
+train that arrives on another clock. The calendar keeps showing every event in
+this device's time, and the details of an event from another zone give its own
+time as well. A series repeats on the clock of the zone its events start in, so
+another zone applies to the whole series. One with dates changed or deleted on
+their own keeps its zone, and for Outlook calendars only the zones that Outlook
+knows are offered.
 Choose a repeating pattern and interval, weekdays for a weekly event or a day
 of the month, with no end, a last date or a number of events. Custom rules
 support daily, weekly, monthly and yearly patterns.

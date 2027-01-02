@@ -43,6 +43,7 @@ mod calendar_files;
 mod calendar_form;
 mod calendar_layout;
 mod calendar_subscriptions;
+mod calendar_zones;
 mod calendars;
 mod certificate_trust;
 #[cfg(test)]
@@ -73,6 +74,7 @@ mod emoji_font;
 mod event_from_message;
 #[cfg(test)]
 mod event_from_message_tests;
+mod event_own_time;
 mod event_reminder_choice;
 mod exchange_setup;
 pub mod favicon;
@@ -4634,10 +4636,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         editing_event_for_edit.set(Some(i64::from(event.id)));
         editing_occurrence_for_edit.set(occurrence);
         editing_opened_for_edit.replace(Some(event.clone()));
-        timing_for_edit.replace(calendar_editor::EditorTiming::new(
-            event.given_end.map(|end| end - event.occurrence_start),
-            event.all_day,
-        ));
+        let device = flectar_mail_core::calendar::event_zones::device();
+        let zones = calendar_editor::EditorZones::of(details.zones.as_ref(), device.as_deref());
+        timing_for_edit.replace(
+            calendar_editor::EditorTiming::new(
+                event.given_end.map(|end| end - event.occurrence_start),
+                event.all_day,
+            )
+            .opened_in(zones.clone()),
+        );
         app.set_calendar_event_editing(true);
         app.set_calendar_event_repeats(occurrence.is_some());
         app.set_calendar_event_untitled(event.title.trim().is_empty());
@@ -4649,28 +4656,34 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             Some(&event),
             &inbox_for_edit.borrow().calendar_connections,
         );
-        let date = event.date.format("%Y-%m-%d").to_string();
+        let start = event.editor_start(&zones.start);
+        let date = start.date().format("%Y-%m-%d").to_string();
         app.set_calendar_event_opened_date(date.as_str().into());
         // An all-day event's hidden times are the ones a new event gets, for
         // when it gets times.
-        let end = event.editor_end();
+        let end = event.editor_end(&zones);
         let (start_minutes, end_minutes) = if event.all_day {
             (9 * 60, 10 * 60)
         } else {
             (
-                event.start_minutes.clamp(0, 24 * 60 - 1),
+                (start.hour() * 60 + start.minute()) as i32,
                 (end.hour() * 60 + end.minute()) as i32,
             )
         };
-        calendar_editor_times::show(
-            &app.global::<CalendarEditorTimes>(),
-            &calendar_editor::EditorFields {
-                start_date: date,
-                start_minutes,
-                end_date: end.date().format("%Y-%m-%d").to_string(),
-                end_minutes,
-                all_day: event.all_day,
-            },
+        let times = app.global::<CalendarEditorTimes>();
+        let fields = calendar_editor::EditorFields {
+            start_date: date,
+            start_minutes,
+            end_date: end.date().format("%Y-%m-%d").to_string(),
+            end_minutes,
+            all_day: event.all_day,
+        };
+        calendar_editor_times::show(&times, &fields);
+        calendar_editor_times::open_zones(
+            &times,
+            &timing_for_edit.borrow(),
+            &fields,
+            details.zones_kept,
         );
         form_for_edit.borrow_mut().open(
             &app,
@@ -8481,6 +8494,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     message_link::install(&app, &state, &runtime);
     event_from_message::install(&app, &state, &calendar_state, &runtime);
     event_reminder_choice::install(&app, &state, &runtime);
+    event_own_time::install(&app, &state, &calendar_state, &runtime);
     exchange_setup::install(
         &app,
         &state,

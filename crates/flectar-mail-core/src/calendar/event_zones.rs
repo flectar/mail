@@ -33,6 +33,12 @@ pub fn offered(microsoft: bool) -> impl Iterator<Item = &'static str> {
         .filter(move |name| !microsoft || windows_zones::graph_time_zone(name).is_ok())
 }
 
+/// `text` as a search for a zone compares it: without case, accents or the
+/// marks between the words of a name.
+pub fn folded(text: &str) -> String {
+    crate::search::fold(text).replace(['_', '/', '-'], " ")
+}
+
 /// This device's time zone.
 pub fn device() -> Option<String> {
     super::local_zone().ok().map(|(name, _)| name)

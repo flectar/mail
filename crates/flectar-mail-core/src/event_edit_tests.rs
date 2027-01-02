@@ -338,6 +338,7 @@ async fn supplied_unchanged_occurrence_metadata_keeps_reminder_saves_private() {
             html: shown.html,
             rrule: shown.rrule,
             reminders: Some(vec![30]),
+            zones: None,
         },
     )
     .await
@@ -541,6 +542,7 @@ async fn reminder_only_editor_saves_are_private_for_events_and_occurrences() {
                 categories: Some(unchanged.categories),
                 html: unchanged.html,
                 rrule: Some(unchanged.rrule.unwrap_or_default()),
+                zones: None,
             },
         )
         .await
@@ -2110,6 +2112,7 @@ async fn full_editor_metadata_round_trips_and_can_be_cleared() {
         html: Some("<p><b>Agenda</b> <span style=\"color:#b91c1c\">red</span></p>".into()),
         rrule: Some("FREQ=WEEKLY;COUNT=4".into()),
         reminders: Some(vec![5, 60]),
+        zones: None,
     };
     core.update_event_with_details(edit(&before), patch.clone())
         .await
@@ -2155,6 +2158,7 @@ async fn full_editor_metadata_round_trips_and_can_be_cleared() {
             html: Some(String::new()),
             rrule: Some(String::new()),
             reminders: Some(vec![]),
+            zones: None,
         },
     )
     .await
@@ -2297,6 +2301,7 @@ async fn local_creation_keeps_all_editor_fields_and_expands_the_rule() {
                 html: Some("<p><b>Agenda</b></p>".into()),
                 rrule: Some("FREQ=DAILY;COUNT=3".into()),
                 reminders: Some(vec![5, 15]),
+                zones: None,
             },
         )
         .await
@@ -3509,6 +3514,7 @@ async fn a_new_meetings_guests_are_invited_by_its_server_or_from_here() {
             html: Some("<p><b>Agenda</b></p>".into()),
             rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
             reminders: Some(vec![15]),
+            zones: None,
         },
     )
     .await

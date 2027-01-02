@@ -73,6 +73,7 @@ pub(crate) fn install(
         let timing = calendar_editor::EditorTiming::of_fields(&times);
         let fields = app.global::<CalendarEditorTimes>();
         calendar_editor_times::show(&fields, &times);
+        calendar_editor_times::open_zones(&fields, &timing, &times, false);
         calendar_editor_times::check(&fields, &timing, &times);
         timing_for_new.replace(timing);
         let mut form = form_for_new.borrow_mut();
@@ -159,8 +160,14 @@ pub(crate) fn install(
             undo::warn(&app, UiMessage::plain("Add an event title."));
             return;
         }
-        let show_time_error =
-            |error| times.set_problem(calendar_editor_times::problem(error, &fields));
+        let show_time_error = |error| {
+            let timing = timing_for_save.borrow();
+            times.set_problem(calendar_editor_times::problem(
+                error,
+                &fields,
+                timing.zones(),
+            ));
+        };
         let Some(core) = inbox_for_calendar_save.borrow().core.clone() else {
             undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
             return;
@@ -175,13 +182,13 @@ pub(crate) fn install(
         let changed_description = form_for_save.borrow().changed_description();
         let result = if let Some((event, opened)) = editing_event.zip(opened) {
             let mode_changed = all_day != opened.all_day;
-            let edited_times = if mode_changed {
-                timing_for_save
-                    .borrow()
-                    .new_event_times(start, end)
-                    .map(|(start, end)| (start, Some(end)))
-            } else {
-                event.edited_times(&opened, start, end, timing_for_save.borrow().end_edited())
+            let edited_times = {
+                let timing = timing_for_save.borrow();
+                if mode_changed || timing.zones_changed() {
+                    timing.times(start, end)
+                } else {
+                    event.edited_times(&opened, start, end, timing.end_edited(), timing.zones())
+                }
             };
             let (starts_at, ends_at) = match edited_times {
                 Ok(times) => times,
@@ -280,6 +287,9 @@ pub(crate) fn install(
                     flectar_mail_core::calendar::editor::LOCAL_TIME_ZONE_ERROR => {
                         form.invoke_validation_error("time-zone".into())
                     }
+                    flectar_mail_core::calendar::event_zones::KEPT_ZONE_ERROR => {
+                        form.invoke_validation_error("kept-zone".into())
+                    }
                     flectar_mail_core::calendar::editor::EXCEPTION_MODE_ERROR => {
                         form.invoke_validation_error("exception-mode".into())
                     }
@@ -298,8 +308,12 @@ pub(crate) fn install(
         let device_only = app.global::<CalendarEditorCalendars>().get_local();
         let today = Local::now().date_naive();
         let mut calendar = calendar_for_save.borrow_mut();
-        calendar.selected_date = start.date();
-        calendar.visible_month = first_of_month(start.date());
+        // The day it starts on here.
+        let here = fields
+            .start_on_device(timing_for_save.borrow().zones())
+            .unwrap_or(start);
+        calendar.selected_date = here.date();
+        calendar.visible_month = first_of_month(here.date());
         let refresh_result = refresh_calendar_events(
             &core,
             &runtime_for_calendar_save,

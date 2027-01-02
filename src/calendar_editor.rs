@@ -2,7 +2,8 @@
 //! event's length, and setting the end sets a new length, as calendar apps
 //! do it (Thunderbird's calendar-item-iframe.js, Outlook's Office.js
 //! `Time.setAsync`).
-use chrono::{Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use flectar_mail_core::calendar::event_zones::{self, EventZones};
 
 /// The editor's time fields as the dialog holds them: ISO 8601 dates and
 /// minutes after midnight. All-day events hide the times, which keep their
@@ -25,6 +26,18 @@ impl EditorFields {
     pub(crate) fn end(&self) -> Option<NaiveDateTime> {
         editor_endpoint(&self.end_date, self.end_minutes, self.all_day)
     }
+
+    /// The start shown, on this device's clock.
+    pub(crate) fn start_on_device(&self, zones: &EditorZones) -> Option<NaiveDateTime> {
+        let start = self.start()?;
+        if self.all_day || zones.start.is_empty() {
+            return Some(start);
+        }
+        editor_wall(
+            editor_timestamp(start, false, false, &zones.start).ok()?,
+            "",
+        )
+    }
 }
 
 /// An endpoint from its fields. An all-day event's is its date, whatever its
@@ -40,6 +53,44 @@ pub(crate) fn editor_endpoint(date: &str, minutes: i32, all_day: bool) -> Option
     Some(date.and_time(time))
 }
 
+/// The time zones the editor shows the start and the end in, by their IANA
+/// names. Empty stands for this device's, whichever it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EditorZones {
+    pub(crate) start: String,
+    pub(crate) end: String,
+}
+
+impl EditorZones {
+    /// Those of an event, on a device in the zone `device`.
+    pub(crate) fn of(zones: Option<&EventZones>, device: Option<&str>) -> Self {
+        let shown = |name: &str| {
+            if Some(name) == device {
+                String::new()
+            } else {
+                name.to_owned()
+            }
+        };
+        zones.map_or_else(Self::default, |zones| Self {
+            start: shown(&zones.start),
+            end: shown(&zones.end),
+        })
+    }
+
+    /// What an event in them keeps. None when one of them is this device's
+    /// and that isn't known.
+    pub(crate) fn named(&self, device: Option<&str>) -> Option<EventZones> {
+        let name = |zone: &str| match zone {
+            "" => device.map(str::to_owned),
+            zone => Some(zone.to_owned()),
+        };
+        Some(EventZones {
+            start: name(&self.start)?,
+            end: name(&self.end)?,
+        })
+    }
+}
+
 pub(crate) struct EditorTiming {
     /// How long the event lasts, which a moved start keeps. None for an event
     /// without an end.
@@ -48,6 +99,8 @@ pub(crate) struct EditorTiming {
     /// The end was set in the editor, rather than kept by the length the
     /// event came with.
     end_edited: bool,
+    zones: EditorZones,
+    opened_zones: EditorZones,
 }
 
 impl Default for EditorTiming {
@@ -62,7 +115,40 @@ impl EditorTiming {
             duration: duration_millis.map(Duration::milliseconds),
             all_day,
             end_edited: false,
+            zones: EditorZones::default(),
+            opened_zones: EditorZones::default(),
         }
+    }
+
+    /// The same for an event whose times are in `zones`.
+    pub(crate) fn opened_in(mut self, zones: EditorZones) -> Self {
+        self.opened_zones = zones.clone();
+        self.zones = zones;
+        self
+    }
+
+    pub(crate) fn zones(&self) -> &EditorZones {
+        &self.zones
+    }
+
+    /// Whether the times shown are in other zones than the event opened in.
+    /// An all-day event is in none.
+    pub(crate) fn zones_changed(&self) -> bool {
+        !self.all_day && self.zones != self.opened_zones
+    }
+
+    /// Other zones were chosen. The times shown stay, and stand for other
+    /// moments from then on. An event without an end keeps having none.
+    pub(crate) fn zones_chosen(
+        &mut self,
+        zones: EditorZones,
+        fields: &EditorFields,
+    ) -> Result<(), EventTimeError> {
+        self.zones = zones;
+        if self.all_day || (self.duration.is_none() && !self.end_edited) {
+            return Ok(());
+        }
+        self.end_changed(fields)
     }
 
     /// A new event's that opens with `fields`: as long as they show, which a
@@ -125,8 +211,8 @@ impl EditorTiming {
         end: NaiveDateTime,
     ) -> Result<(i64, i64), EventTimeError> {
         valid_range(
-            editor_timestamp(start, self.all_day, false)?,
-            editor_timestamp(end, self.all_day, true)?,
+            editor_timestamp(start, self.all_day, false, &self.zones.start)?,
+            editor_timestamp(end, self.all_day, true, &self.zones.end)?,
         )
     }
 
@@ -141,25 +227,36 @@ impl EditorTiming {
         if self.end_edited {
             return self.explicit_times(start, end);
         }
-        let start = editor_timestamp(start, self.all_day, false)?;
+        let start = editor_timestamp(start, self.all_day, false, &self.zones.start)?;
         let end = start
             .checked_add(self.duration.unwrap_or_default().num_milliseconds())
             .ok_or(EventTimeError::EndBeforeStart)?;
         valid_range(start, end)
     }
 
+    /// The times shown, with no end for an event that came without one, until
+    /// one is set.
+    pub(crate) fn times(
+        &self,
+        start: NaiveDateTime,
+        end: NaiveDateTime,
+    ) -> Result<(i64, Option<i64>), EventTimeError> {
+        if self.duration.is_none() && !self.end_edited {
+            return editor_timestamp(start, self.all_day, false, &self.zones.start)
+                .map(|start| (start, None));
+        }
+        self.new_event_times(start, end)
+            .map(|(start, end)| (start, Some(end)))
+    }
+
     /// What saving would find wrong with the times shown, as the editor can
     /// tell it while they change: a time the clocks skip, or an end before
-    /// the start. An event that came without an end keeps having none until
-    /// one is set, so it has none to check.
+    /// the start.
     pub(crate) fn check(&self, fields: &EditorFields) -> Result<(), EventTimeError> {
         let (Some(start), Some(end)) = (fields.start(), fields.end()) else {
             return Ok(());
         };
-        if self.duration.is_none() && !self.end_edited {
-            return editor_timestamp(start, self.all_day, false).map(|_| ());
-        }
-        self.new_event_times(start, end).map(|_| ())
+        self.times(start, end).map(|_| ())
     }
 
     /// Where the end goes when the start moves to `start`. All-day dates are
@@ -174,15 +271,9 @@ impl EditorTiming {
                 .checked_sub_signed(Duration::days(1))?;
             Some(end)
         } else {
-            let start = Local.from_local_datetime(&start).earliest()?;
-            let end = start.checked_add_signed(self.duration.unwrap_or_default())?;
-            // Going through UTC also normalizes the offset across DST.
-            Some(
-                Utc.timestamp_millis_opt(end.timestamp_millis())
-                    .single()?
-                    .with_timezone(&Local)
-                    .naive_local(),
-            )
+            let start = editor_timestamp(start, false, false, &self.zones.start).ok()?;
+            let length = self.duration.unwrap_or_default().num_milliseconds();
+            editor_wall(start.checked_add(length)?, &self.zones.end)
         }
     }
 }
@@ -193,10 +284,19 @@ pub(crate) enum EventTimeError {
     EndBeforeStart,
 }
 
+/// What the clocks in `zone` read at `ms`, `zone` as [`EditorZones`] has it.
+pub(crate) fn editor_wall(ms: i64, zone: &str) -> Option<NaiveDateTime> {
+    if zone.is_empty() {
+        return Some(Local.timestamp_millis_opt(ms).single()?.naive_local());
+    }
+    event_zones::wall(zone, ms)
+}
+
 pub(crate) fn editor_timestamp(
     value: NaiveDateTime,
     all_day: bool,
     end: bool,
+    zone: &str,
 ) -> Result<i64, EventTimeError> {
     if all_day {
         let date = if end {
@@ -208,12 +308,14 @@ pub(crate) fn editor_timestamp(
             value.date()
         };
         Ok(date.and_time(NaiveTime::MIN).and_utc().timestamp_millis())
-    } else {
+    } else if zone.is_empty() {
         Local
             .from_local_datetime(&value)
             .earliest()
             .map(|value| value.timestamp_millis())
             .ok_or(EventTimeError::MissingLocalTime)
+    } else {
+        event_zones::instant(zone, value).ok_or(EventTimeError::MissingLocalTime)
     }
 }
 
@@ -224,8 +326,8 @@ pub(crate) fn new_event_times(
     end: NaiveDateTime,
 ) -> Result<(i64, i64), EventTimeError> {
     valid_range(
-        editor_timestamp(start, false, false)?,
-        editor_timestamp(end, false, true)?,
+        editor_timestamp(start, false, false, "")?,
+        editor_timestamp(end, false, true, "")?,
     )
 }
 
@@ -367,6 +469,75 @@ mod tests {
         );
         let (start, end) = timing.new_event_times(at(11, 9, 0), at(11, 10, 0)).unwrap();
         assert_eq!(end - start, 3_600_000);
+    }
+
+    fn zones(start: &str, end: &str) -> EditorZones {
+        EditorZones {
+            start: start.into(),
+            end: end.into(),
+        }
+    }
+
+    /// The hours typed stay as the zone changes, and a moved start takes the end along
+    /// to its own clock.
+    #[test]
+    fn times_are_on_the_clocks_of_their_zones() {
+        let flight = zones("Europe/Madrid", "America/New_York");
+        let mut timing = EditorTiming::default();
+        let shown = fields((10, 12 * 60), (10, 14 * 60), false);
+        assert_eq!(timing.zones_chosen(flight.clone(), &shown), Ok(()));
+        assert!(timing.zones_changed());
+        let (start, end) = timing.times(at(10, 12, 0), at(10, 14, 0)).unwrap();
+        assert_eq!(start, at(10, 11, 0).and_utc().timestamp_millis());
+        assert_eq!(end, Some(at(10, 19, 0).and_utc().timestamp_millis()));
+        let later = fields((10, 20 * 60), (10, 14 * 60), false);
+        assert_eq!(
+            timing.start_changed(&later),
+            Some(("2026-12-10".into(), 22 * 60))
+        );
+        // An event that opens in them has changed nothing yet.
+        let opened = EditorTiming::new(Some(8 * 3_600_000), false).opened_in(flight);
+        assert!(!opened.zones_changed());
+    }
+
+    #[test]
+    fn another_zone_leaves_an_event_without_an_end_without_one() {
+        let mut timing = EditorTiming::new(None, false);
+        let shown = fields((10, 9 * 60), (10, 9 * 60), false);
+        let tokyo = zones("Asia/Tokyo", "Asia/Tokyo");
+        assert_eq!(timing.zones_chosen(tokyo, &shown), Ok(()));
+        assert_eq!(
+            timing.times(at(10, 9, 0), at(10, 9, 0)),
+            Ok((at(10, 0, 0).and_utc().timestamp_millis(), None))
+        );
+    }
+
+    #[test]
+    fn a_time_that_the_clocks_of_its_zone_skip_is_none() {
+        let gap = NaiveDate::from_ymd_opt(2026, 3, 29)
+            .unwrap()
+            .and_hms_opt(2, 30, 0)
+            .unwrap();
+        assert_eq!(
+            editor_timestamp(gap, false, false, "Europe/Madrid"),
+            Err(EventTimeError::MissingLocalTime)
+        );
+        assert!(editor_timestamp(gap, false, false, "Asia/Tokyo").is_ok());
+    }
+
+    /// This device's zone shows without its name, and is kept by it once the other is chosen.
+    #[test]
+    fn the_devices_own_zone_has_no_name_in_the_editor() {
+        let here = Some("Europe/Madrid");
+        let event = EventZones {
+            start: "Europe/Madrid".into(),
+            end: "Asia/Tokyo".into(),
+        };
+        let shown = EditorZones::of(Some(&event), here);
+        assert_eq!(shown, zones("", "Asia/Tokyo"));
+        assert_eq!(shown.named(here), Some(event));
+        assert_eq!(shown.named(None), None);
+        assert_eq!(EditorZones::of(None, here), EditorZones::default());
     }
 
     #[test]

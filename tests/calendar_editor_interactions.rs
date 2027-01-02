@@ -29,6 +29,9 @@ mod calendar_editor;
 #[path = "../src/calendar_editor_times.rs"]
 #[allow(dead_code)]
 mod calendar_editor_times;
+#[path = "../src/calendar_zones.rs"]
+#[allow(dead_code)]
+mod calendar_zones;
 #[path = "../src/date_fields.rs"]
 #[allow(dead_code)]
 mod date_fields;
@@ -245,6 +248,14 @@ fn description(ui: &CalendarEditorHarness, label: &str) -> String {
         .to_string()
 }
 
+fn value(ui: &CalendarEditorHarness, label: &str) -> String {
+    labelled(ui, label)
+        .unwrap_or_else(|| panic!("no control labelled {label}"))
+        .accessible_string_property(AccessibleStringProperty::Value)
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn click(ui: &CalendarEditorHarness, label: &str) {
     let item = labelled(ui, label).unwrap_or_else(|| panic!("no control labelled {label}"));
     let rect = item.geometry();
@@ -395,6 +406,137 @@ fn targets(ui: &CalendarEditorHarness, targets: Vec<CalendarEditorTarget>) {
     calendars.set_targets(slint::ModelRc::new(slint::VecModel::from(targets)));
     calendars.set_current_index(0);
     settle();
+}
+
+/// A zone is found by typing a part of it. The hours stay as they were typed and stand for
+/// other moments then.
+#[test]
+fn a_time_zone_is_found_and_gives_the_hours_another_moment() {
+    use flectar_mail_core::calendar::event_zones;
+    const ZONE: &str = "Time zone";
+    const END_ZONE: &str = "Time zone of the end";
+    const DEVICE: &str = "This device's time zone";
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditorHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let timing = Rc::new(RefCell::new(EditorTiming::default()));
+    calendar_editor_times::install(&ui, Rc::clone(&timing));
+    date_fields_ui::install(&ui, || Rc::new(English));
+    ui.window().set_size(slint::PhysicalSize::new(800, 720));
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 9 * 60),
+        ("2026-12-10", 10 * 60),
+        false,
+    );
+    ui.show().unwrap();
+    render(&window, "zones-device");
+    let at = |zone: &str, hour: u32| {
+        let wall = NaiveDate::from_ymd_opt(2026, 12, 10)
+            .unwrap()
+            .and_hms_opt(hour, 0, 0)
+            .unwrap();
+        event_zones::instant(zone, wall).unwrap()
+    };
+    let moments = || {
+        let fields = calendar_editor_times::fields(&ui.global::<CalendarEditorTimes>());
+        timing
+            .borrow()
+            .times(fields.start().unwrap(), fields.end().unwrap())
+    };
+    let find = |label: &str, query: &str| {
+        reveal(&ui, label);
+        click(&ui, label);
+        for letter in query.chars() {
+            key(&ui, letter.to_string().into());
+        }
+    };
+    let hours = || {
+        let ((_, start), (_, end)) = times(&ui);
+        (start / 60, end / 60)
+    };
+
+    assert_eq!(value(&ui, ZONE), DEVICE);
+    assert_eq!(description(&ui, ZONE), "");
+    assert!(!timing.borrow().zones_changed());
+
+    // Escape closes the picker alone.
+    find(ZONE, "tok");
+    render(&window, "zones-picker");
+    key(&ui, Key::Escape.into());
+    assert!(ui.get_open());
+    assert_eq!(value(&ui, ZONE), DEVICE);
+
+    find(ZONE, "tokyo");
+    key(&ui, Key::Return.into());
+    assert_eq!(value(&ui, ZONE), "Asia/Tokyo · UTC+09:00");
+    assert_eq!(hours(), (9, 10));
+    assert_eq!(
+        moments(),
+        Ok((at("Asia/Tokyo", 9), Some(at("Asia/Tokyo", 10))))
+    );
+    assert!(timing.borrow().zones_changed());
+    // It says when that is here, unless it is the same.
+    let here = calendar_editor::editor_wall(at("Asia/Tokyo", 9), "").unwrap();
+    let same = here
+        == NaiveDate::from_ymd_opt(2026, 12, 10)
+            .unwrap()
+            .and_hms_opt(9, 0, 0)
+            .unwrap();
+    assert_eq!(
+        description(&ui, ZONE),
+        if same {
+            String::new()
+        } else {
+            format!("{} on this device", here.format("%a, %b %-d, %Y %-I:%M %p"))
+        }
+    );
+    // The keyboard is back in the field, which a key opens again on the zone in use.
+    key(&ui, Key::Return.into());
+    assert!(labelled(&ui, "Search time zones").is_some());
+    key(&ui, Key::Return.into());
+    assert_eq!(value(&ui, ZONE), "Asia/Tokyo · UTC+09:00");
+
+    // The end in another zone, where ten is before nine in the first.
+    assert!(labelled(&ui, END_ZONE).is_none());
+    reveal(&ui, "The end is in another time zone");
+    click(&ui, "The end is in another time zone");
+    assert_eq!(value(&ui, END_ZONE), "Asia/Tokyo · UTC+09:00");
+    find(END_ZONE, "Sydney");
+    key(&ui, Key::Return.into());
+    assert_eq!(value(&ui, END_ZONE), "Australia/Sydney · UTC+11:00");
+    assert_eq!(hours(), (9, 10));
+    let problem = || ui.global::<CalendarEditorTimes>().get_problem();
+    assert_eq!(problem(), CalendarEditorProblem::EndBeforeStart);
+    reveal(&ui, "End time");
+    enter(&ui, "End time", "1:00 PM");
+    assert_eq!(problem(), CalendarEditorProblem::None);
+    assert_eq!(
+        moments(),
+        Ok((at("Asia/Tokyo", 9), Some(at("Australia/Sydney", 13))))
+    );
+    reveal(&ui, END_ZONE);
+    render(&window, "zones-two");
+    // A later start takes the end along on the clock there.
+    reveal(&ui, "Start time");
+    enter(&ui, "Start time", "10:00 AM");
+    assert_eq!(hours(), (10, 14));
+    // Together again, the end is in the zone of the start.
+    reveal(&ui, "The end is in another time zone");
+    click(&ui, "The end is in another time zone");
+    assert!(labelled(&ui, END_ZONE).is_none());
+    assert_eq!(
+        moments(),
+        Ok((at("Asia/Tokyo", 10), Some(at("Asia/Tokyo", 14))))
+    );
+
+    // An all-day event is in none.
+    reveal(&ui, "All day");
+    click(&ui, "All day");
+    assert!(labelled(&ui, ZONE).is_none());
+    assert!(!timing.borrow().zones_changed());
 }
 
 /// A finger that rests on the description before it scrolls the form leaves the cursor

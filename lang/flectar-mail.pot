@@ -6955,6 +6955,12 @@ msgstr ""
 
 #: ui/components/calendar-editor-extras.slint
 msgid ""
+"This series has dates changed on their own, so its time zone can't be "
+"changed."
+msgstr ""
+
+#: ui/components/calendar-editor-extras.slint
+msgid ""
 "This series has events with their own clock times or durations. Keep its "
 "current timed or all-day mode to preserve them."
 msgstr ""
@@ -8316,6 +8322,7 @@ msgid "Close find"
 msgstr ""
 
 #: ui/components/composer-find.slint
+#: ui/components/time-zone-field.slint
 msgid "No matches"
 msgstr ""
 
@@ -10497,6 +10504,15 @@ msgstr ""
 msgid "Enter a time such as {}"
 msgstr ""
 
+#: ui/components/time-zone-field.slint
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "Time zone"
+msgstr ""
+
+#: ui/components/time-zone-field.slint
+msgid "Search time zones"
+msgstr ""
+
 #: ui/components/workspace-layout.slint
 msgid "Sidebar width"
 msgstr ""
@@ -11387,6 +11403,10 @@ msgid "ATTENDEES"
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
+msgid "This device's time zone"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
 msgid "Add people by email address"
 msgstr ""
 
@@ -11397,6 +11417,11 @@ msgstr ""
 #: ui/dialogs/calendar-event-dialog.slint
 msgid ""
 "Separate addresses with commas. Each attendee gets an invitation by email."
+msgstr ""
+
+#. {} is a date and time, as this device's clock has it.
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "{} on this device"
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
@@ -11473,6 +11498,10 @@ msgid "Choose start time"
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
+msgid "That time does not exist in the chosen time zone."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
 msgid "That local time does not exist in the current time zone."
 msgstr ""
 
@@ -11502,6 +11531,18 @@ msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
 msgid "Choose an end date and time after the start."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "TIME ZONE"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "The end is in another time zone"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "Time zone of the end"
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
@@ -16454,6 +16495,11 @@ msgstr ""
 #. Asked before a meeting is deleted. Only its server knows.
 #: ui/event-deletion.slint
 msgid "Its guests may be told that it's cancelled."
+msgstr ""
+
+#. A time and a time zone, such as 09:00 in America/New York.
+#: ui/event-own-time.slint
+msgid "{} in {}"
 msgstr ""
 
 #: ui/event-reminders.slint

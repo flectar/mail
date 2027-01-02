@@ -94,6 +94,7 @@ export global CalendarEditorForm {
         if code == "rule" { return @tr("Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."); }
         if code == "outlook-rule" { return @tr("Outlook supports up to 999 events, monthly dates up to 28, and first through fourth or last weekday patterns. Choose a supported pattern."); }
         if code == "time-zone" { return @tr("The local time zone is unavailable. Configure an IANA time zone before creating a timed repeating event."); }
+        if code == "kept-zone" { return @tr("This series has dates changed on their own, so its time zone can't be changed."); }
         if code == "exception-mode" { return @tr("This series has events with their own clock times or durations. Keep its current timed or all-day mode to preserve them."); }
         return "";
     }
