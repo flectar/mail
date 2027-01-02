@@ -794,7 +794,7 @@ impl ComposeSession {
             None => return,
             Some(active) => match read_saved(&active.file) {
                 Saved::Unreadable => None,
-                Saved::Gone => Some(None),
+                Saved::Gone => Some(Some(String::new())),
                 Saved::Text(text) => Some((text != active.last_text).then_some(text)),
             },
         };
@@ -850,10 +850,32 @@ impl ComposeSession {
         }
     }
 
+    /// A full disk leaves an empty file, as may an editor that puts a new one
+    /// in its place. The next save with a text ends it.
+    #[cfg(desktop)]
+    fn show_empty_save(&self, empty: bool) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        let ui = host.ui();
+        let notice = UiMessage::plain(
+            "The file in your editor is empty or gone, so the message keeps the text it had.",
+        );
+        if empty {
+            ui.set_notice(notice, true);
+        } else if ui.get_message().key == notice.key() {
+            ui.set_notice(UiMessage::EMPTY, false);
+        }
+    }
+
     /// A save in the editor, which goes on.
     #[cfg(desktop)]
     fn take_external_save(self: &Rc<Self>, text: String) {
         self.show_unreadable_save(false);
+        self.show_empty_save(text.is_empty());
+        if text.is_empty() {
+            return;
+        }
         if let Some(active) = self.external_editor.borrow_mut().as_mut() {
             active.last_text.clone_from(&text);
             active.is_noted = false;
@@ -871,6 +893,8 @@ impl ComposeSession {
             return;
         }
         let is_changed = text.is_some();
+        let is_empty = text.as_ref().is_some_and(String::is_empty);
+        let text = text.filter(|text| !text.is_empty());
         if let Some(text) = &text
             && let Some(active) = self.external_editor.borrow_mut().as_mut()
         {
@@ -879,6 +903,9 @@ impl ComposeSession {
         self.leave_external_editor();
         if let Some(text) = text {
             self.apply_external_editor_text(text);
+        }
+        if is_changed {
+            self.show_empty_save(is_empty);
         }
         if !succeeded
             && !is_changed
@@ -1604,5 +1631,42 @@ mod tests {
         session.host().unwrap().ui().invoke_open_external_editor();
         let file = file_of(&session);
         (session, file)
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn an_empty_or_missing_file_leaves_the_text_as_it_was() {
+        const KEPT: &str =
+            "The file in your editor is empty or gone, so the message keeps the text it had.";
+        let (setup, events) = super::super::tests::setup_that_waits();
+        let app = &setup.app;
+        let (_session, file) = in_editor(app, &setup.composers);
+        let ui = app.global::<ComposerUi>();
+        std::fs::write(&file, "First\n").unwrap();
+        pump_until(&setup._runtime, &events, || ui.get_body() == "First");
+
+        // As a full disk leaves it.
+        std::fs::write(&file, "").unwrap();
+        pump_until(&setup._runtime, &events, || ui.get_message().key == KEPT);
+        assert!(ui.get_external_editor_open());
+        assert_eq!(ui.get_body().as_str(), "First");
+        std::fs::write(&file, "Second\n").unwrap();
+        pump_until(&setup._runtime, &events, || ui.get_body() == "Second");
+        assert_ne!(ui.get_message().key, KEPT);
+
+        for leave in [
+            |file: &Path| std::fs::write(file, "").unwrap(),
+            |file: &Path| std::fs::remove_file(file).unwrap(),
+        ] {
+            ui.set_notice(UiMessage::EMPTY, false);
+            if !ui.get_external_editor_open() {
+                ui.invoke_open_external_editor();
+            }
+            leave(&file_of(&setup.composers.in_app().unwrap()));
+            ui.invoke_finish_external_editor();
+            assert!(!ui.get_external_editor_open());
+            assert_eq!(ui.get_message().key, KEPT);
+            assert_eq!(ui.get_body().as_str(), "Second");
+        }
     }
 }

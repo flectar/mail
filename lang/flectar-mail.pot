@@ -4049,6 +4049,12 @@ msgid "Could not start the external editor: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid ""
+"The file in your editor is empty or gone, so the message keeps the text it "
+"had."
+msgstr ""
+
+#: ui/app.slint
 msgid "The external editor exited with an error."
 msgstr ""
 
