@@ -9,6 +9,8 @@ work is ongoing while the app is in development.
 - Keyboard navigation for the folders, the message list and the reader,
   including arrow keys, Home/End, Page Up/Page Down, Enter, Space, F6, and
   Shift+F6.
+- The days of the small month in the calendar's sidebar are one Tab stop, with
+  arrow keys, Home/End, Page Up/Page Down, Enter, and Space.
 - Keyboard shortcuts for tabs, with the available shortcuts listed in Settings.
 - Search fields clear with Escape as well as with their clear button, which
   screen readers announce.
