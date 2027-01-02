@@ -1,3 +1,4 @@
+import { TextKind } from "components/controls.slint";
 import { FormField } from "components/settings-components.slint";
 
 // The name people see next to a new account's address in mail from it
@@ -35,6 +36,7 @@ export component NewSenderNameField inherits FormField {
 
     label: @tr("Sender name");
     placeholder: @tr("Name shown to recipients (optional)");
+    text-kind: TextKind.name;
     value <=> NewSenderName.name;
     error: NewSenderName.error;
     edited => {

@@ -1,0 +1,169 @@
+name: A page in place as the keyboard opens
+
+# Temporary, on a throwaway branch: whether a page is there at once when iOS names a place in a time of 0, whether it stays at
+# its end after an iPad was turned, and whether all else stays as it was. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-ios-places]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: probe-ios-places
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+jobs:
+  # A mistake shows here, before the long jobs ask for a Mac.
+  check:
+    name: Check the tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          swiftc -swift-version 5 -emit-module -module-name UIKit -o "$RUNNER_TEMP/UIKit.swiftmodule" .probe/typing/check/uikit.swift
+          swiftc -swift-version 5 -typecheck -I "$RUNNER_TEMP" .probe/typing/check/stubs.swift .probe/typing/{Typing,Menus,Keyboards}.swift
+  build:
+    name: Build for ${{ matrix.target }}
+    strategy:
+      matrix:
+        target: [aarch64-apple-ios-sim, x86_64-apple-ios]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      # The app's main branch with the keyboard's place by the guide, then our own text input with that.
+      - run: |
+          main="$RUNNER_TEMP/main"; mkdir done
+          git worktree add --quiet --detach "$main" HEAD^
+          cp -r .probe "$main/"
+          git -C "$main" apply .probe/typing/pages.patch
+          ROOT=page bash "$main/.probe/typing/build.sh" ${{ matrix.target }}
+          mv lib done/pages
+          git apply .probe/typing/all.patch
+          bash .probe/typing/build.sh ${{ matrix.target }}
+          mv lib done/all
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lib-${{ matrix.target }}
+          path: done
+          retention-days: 3
+  place:
+    name: ${{ matrix.name }}
+    needs: check
+    strategy:
+      fail-fast: false
+      # Others need these Macs as well.
+      max-parallel: 4
+      matrix:
+        include:
+          - name: nowpad27
+            os: xcode-27
+            target: aarch64-apple-ios-sim
+            xcode: ""
+            scenes: 1
+            system: ""
+            device: iPad-Pro-13-inch[^)]*
+            parts: floats-pages turned-all turned-pages cancel-pages moved-pages winturn-all winturn-pages beside-pages
+          - name: nowpad26
+            os: macos-15-intel
+            target: x86_64-apple-ios
+            xcode: /Applications/Xcode_26.3.app/Contents/Developer
+            scenes: 0
+            system: "26.2"
+            device: iPad-Pro-13-inch[^)]*
+            parts: cancel-pages turned-pages floats-pages moved-pages winturn-pages beside-pages beside-all
+          - name: nowphone27
+            os: xcode-27
+            target: aarch64-apple-ios-sim
+            xcode: ""
+            scenes: 1
+            system: ""
+            device: iPhone-1[67]
+            parts: form-pages cancel-pages form-all
+          - name: nowpad18
+            os: macos-15-intel
+            target: x86_64-apple-ios
+            xcode: /Applications/Xcode_26.3.app/Contents/Developer
+            scenes: 0
+            system: "18.6"
+            device: iPad-Pro-13-inch[^)]*
+            parts: cancel-pages turned-pages floats-pages moved-pages winturn-pages
+          - name: nowphone26
+            os: macos-15-intel
+            target: x86_64-apple-ios
+            xcode: /Applications/Xcode_26.3.app/Contents/Developer
+            scenes: 0
+            system: "26.2"
+            device: iPhone-1[67]
+            parts: form-pages cancel-pages form-all
+          - name: nowphone18
+            os: macos-15-intel
+            target: x86_64-apple-ios
+            xcode: /Applications/Xcode_26.3.app/Contents/Developer
+            scenes: 0
+            system: "18.6"
+            device: iPhone-1[67]
+            parts: form-pages cancel-pages
+          - name: nowduo27
+            os: xcode-27
+            target: aarch64-apple-ios-sim
+            xcode: /Applications/Xcode_27.3.app/Contents/Developer
+            scenes: 1
+            system: ""
+            device: iPhone-Duo
+            parts: folds-pages26 folds-all26 folds-all folds-pages
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 230
+    steps:
+      # A Mac can take hours to come. So the job takes the newest tests, and the libraries that these name.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: tmp/probe-ios-files
+      - name: Wait for the libraries
+        id: which
+        timeout-minutes: 45
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          NAME: lib-${{ matrix.target }}
+        run: |
+          said=$(cat .probe/typing/libraries.txt); [ "$said" = own ] || RUN=$said
+          mkdir -p out; { git log -1 --format='tests %H'; echo "libraries of run $RUN"; } | tee out/version.txt
+          until [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?name=$NAME" --jq .total_count)" = 1 ]; do echo "not yet"; sleep 20; done
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: lib-${{ matrix.target }}
+          path: lib
+          run-id: ${{ steps.which.outputs.run }}
+          github-token: ${{ github.token }}
+      # An app whose name ends in 26 says that it was built with Xcode 26, as the real one is.
+      - run: |
+          cp -r lib/all lib/all26; cp -r lib/pages lib/pages26
+          ls lib
+      - run: bash .probe/typing/typing.sh
+        env:
+          PARTS: ${{ matrix.parts }}
+          SYSTEM: ${{ matrix.system }}
+          DEVICE: ${{ matrix.device }}
+          SCENES: ${{ matrix.scenes }}
+          DEVELOPER_DIR: ${{ matrix.xcode }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: typing-${{ matrix.name }}
+          path: out
+          retention-days: 5

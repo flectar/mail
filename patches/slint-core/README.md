@@ -104,11 +104,16 @@ message it covered Send.
 On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 1.19 doesn't at its top, unless the application binds its `content-y`.
 
+What a finger holds should answer after the phone's own time. A `Flickable` that
+can scroll keeps a press to itself for 100 ms, and one inside another does so
+again. Slint 1.19 doesn't tell what is pressed how long the finger has been down
+by then, nor the backend that a text input without the focus is held.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
-ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below. The ninth,
+the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
@@ -410,6 +415,13 @@ not for one followed by U+FE0E
 The fonts for text were asked first. Segoe UI and Arial have a heart of their
 own, DejaVu Sans has faces, and these stayed black.
 
+`0035-what-a-finger-holds.patch` tells the application how long ago a press
+reached the window, and the backend which text input is pressed. On Android an
+input gets the focus only as a finger lifts from it. A word held in it is
+selected before that, and not selected any more if the touch is taken away. The
+Android backend's `0016-a-held-word-without-the-focus.patch` goes together with
+it.
+
 `0040-text-without-spare-room.patch` keeps the layout of a text on the screen
 in exactly the room it takes. Parley's lists grow by doubling while a text is
 shaped and its lines are broken, and its layouts stay in the cache with what
@@ -459,15 +471,15 @@ keyboard, clicks nothing with two fingers, gives the hover to what is under the
 mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
 line of a tall text input in view, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
-with a finger that stops a list, takes a swipe by the finger's own times, asks
-the application where the text is that it draws itself, places each end of a
-selection beside its own letter, pastes a line without its line break and a
-password without any, asks the
-font for emoji first for an emoji and glides after a touchpad as other apps do
-(the times of patch 0032 can go before that, once a release has slint#15678 and
-its winit backend passes the time, which master doesn't yet, and GTK's measure
-and glide with slint#15680, though KDE's glide isn't in either),
-remove the vendored crate, this directory, the three manifest patches, the root
+with a finger that stops a list, takes a swipe by the finger's own times, tells
+how long ago a press was and which input it is on, asks the application where
+the text is that it draws itself, places each end of a selection beside its own
+letter, pastes a line without its line break and a password without any, asks
+the font for emoji first for an emoji and glides after a touchpad as other apps
+do (the times of patch 0032 can go before that, once a release has slint#15678
+and its winit backend passes the time, which master doesn't yet, and GTK's
+measure and glide with slint#15680, though KDE's glide isn't in either), remove
+the vendored crate, this directory, the three manifest patches, the root
 workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
 its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and

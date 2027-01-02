@@ -4,7 +4,7 @@ import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { Select } from "select.slint";
-import { IconButton, LineEdit } from "controls.slint";
+import { IconButton, LineEdit, TextKind } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
@@ -952,6 +952,7 @@ export component SettingsTextRow inherits Rectangle {
         width: root.compact ? under.width : beside.width;
         enabled: root.enabled;
         text: root.value;
+        text-kind: TextKind.title;
         placeholder-text: root.placeholder;
         input-label: root.title;
         accepted(text) => { root.commit(text); }
@@ -971,6 +972,7 @@ export component FormField inherits VerticalBox {
     in-out property <string> value;
     in property <string> placeholder;
     in property <InputType> input-type: InputType.text;
+    in property <TextKind> text-kind: TextKind.prose;
     in property <color> label-color;
     // As in LineEdit.
     out property <bool> composing: field.composing;
@@ -1001,6 +1003,7 @@ export component FormField inherits VerticalBox {
         placeholder-text: root.placeholder;
         input-label: root.label;
         input-type: root.input-type;
+        text-kind: root.text-kind;
         invalid: root.error != "";
         input-description: root.error;
         edited(value) => { root.edited(value); }

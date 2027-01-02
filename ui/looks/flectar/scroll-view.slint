@@ -1,3 +1,23 @@
+import { ScrollView as SlintScrollView } from "std-widgets.slint";
+import { MotionSettings } from "../../design-system.slint";
+
 // The default look scrolls with Slint's own views (docs/design-system.md,
 // Looks).
-export { ListView, ScrollView } from "std-widgets.slint";
+export { ListView } from "std-widgets.slint";
+
+component PageView inherits SlintScrollView {
+    private property <length> place <=> self.content-y;
+    private property <duration> way: 0ms;
+    animate place { duration: root.way; easing: ease-in-out-sine; }
+
+    // As a Flickable's, which Slint's view keeps to itself. An animated offset
+    // ends a glide as that one does. A glide goes on from one that is only set.
+    public function scroll-to(pos: Point, behavior: ScrollBehavior) {
+        root.way = behavior == ScrollBehavior.smooth && MotionSettings.movement ? 300ms : 0ms;
+        self.content-x = -pos.x;
+        root.place = -pos.y;
+        root.way = 0ms;
+    }
+}
+
+export { PageView as ScrollView }
