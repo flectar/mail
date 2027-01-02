@@ -6642,7 +6642,7 @@ export component SettingsDialog inherits Rectangle {
                         if account-panel.buttons-stacked : VerticalLayout {
                             spacing: 8px;
                             Button {
-                                height: max(LayoutMetrics.touch-target, self.label-height);
+                                height: max(LayoutMetrics.touch-target, self.label-height + 8px);
                                 wrap-label: true;
                                 text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
                                 primary: true;
@@ -6664,7 +6664,7 @@ export component SettingsDialog inherits Rectangle {
                                 enabled: root.oauth_in_progress || (root.ready_without_password && !root.account_setup_in_progress);
                                 clicked => { root.sign-in-through-organization(); }
                             }
-                            Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                            Button { height: max(LayoutMetrics.touch-target, self.label-height + 8px); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
                         }
                     }
                 // The two labels whole, as the face measures them. Hidden, so

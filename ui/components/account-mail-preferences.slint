@@ -223,7 +223,7 @@ component ActionButton inherits HorizontalLayout {
     alignment: root.compact ? LayoutAlignment.stretch : LayoutAlignment.start;
     Button {
         min-width: root.compact ? 64px : max(64px, self.content-width);
-        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.small-control-height;
+        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.small-control-height;
         wrap-label: root.compact;
         text: root.text;
         primary: root.primary;

@@ -241,7 +241,7 @@ export component LargeFilesCard inherits Rectangle {
             if root.compact : VerticalLayout {
                 spacing: 8px;
                 Button {
-                    height: max(32px, self.label-height);
+                    height: max(32px, self.label-height + 8px);
                     wrap-label: true;
                     primary: true;
                     text: root.with-password ? @tr("Connect") : @tr("Sign in");
@@ -249,7 +249,7 @@ export component LargeFilesCard inherits Rectangle {
                     clicked => { root.connect(); }
                 }
                 Button {
-                    height: max(32px, self.label-height);
+                    height: max(32px, self.label-height + 8px);
                     wrap-label: true;
                     text: root.with-password ? @tr("Sign in in the browser") : @tr("Use an app password");
                     enabled: LinkServices.state == "idle";
