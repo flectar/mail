@@ -248,6 +248,22 @@ fn a_limit_is_known_by_its_name() {
         assert_eq!(settings.address, None);
         settings.limits
     };
+    for (name, value) in [
+        ("OfflineEnabledWeb", json!(false)),
+        ("OfflineEnabled", json!("Off")),
+        ("DirectFileAccessOnPrivateComputersEnabled", json!(false)),
+        ("Conditional_Access-Policy", json!("ReadOnly")),
+    ] {
+        assert_eq!(limits(json!({ name: value })), Limits::Limited, "{name}");
+    }
+    for (name, value) in [
+        ("OfflineEnabledWeb", json!(true)),
+        ("OfflineEnabledWeb", json!(null)),
+        ("DirectFileAccessOnPublicComputersEnabled", json!(false)),
+        ("AttachmentsOfflineEnabledWin", json!(false)),
+    ] {
+        assert_eq!(limits(json!({ name: value })), Limits::CantTell, "{name}");
+    }
     for off in [
         json!("Off"),
         json!("none"),
@@ -281,7 +297,48 @@ fn a_limit_is_known_by_its_name() {
     assert!(settings(Limits::Limited).admit(true).is_err());
 }
 
-/// What the log of a trial gets names nobody.
+/// A mailbox is free only once all three limits are there and leave the way
+/// open. One that is missing never counts as open.
+#[test]
+fn a_mailbox_is_free_only_when_all_three_limits_say_so() {
+    let open = settings::Said {
+        any_computer: Some(true),
+        offline: Some(true),
+        files: Some(true),
+    };
+    assert_eq!(open.limits(), Limits::Free);
+    let each = |value| {
+        [
+            settings::Said {
+                any_computer: value,
+                ..open
+            },
+            settings::Said {
+                offline: value,
+                ..open
+            },
+            settings::Said {
+                files: value,
+                ..open
+            },
+        ]
+    };
+    for missing in each(None) {
+        assert_eq!(missing.limits(), Limits::CantTell, "{missing:?}");
+    }
+    for closed in each(Some(false)) {
+        assert_eq!(closed.limits(), Limits::Limited, "{closed:?}");
+    }
+    // And no answer says it yet, whatever it holds.
+    let all = json!({
+        "SessionSettings": {}, "ConditionalAccessPolicy": "Off", "OfflineEnabledWeb": true,
+        "DirectFileAccessOnPrivateComputersEnabled": true,
+    });
+    let settings = Settings::read(all.to_string().as_bytes()).unwrap();
+    assert_eq!(settings.limits, Limits::CantTell);
+}
+
+/// What the file of a trial gets names nobody.
 #[test]
 fn a_trial_notes_the_fields_about_limits_and_no_one() {
     let answer = json!({
