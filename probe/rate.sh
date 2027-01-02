@@ -31,6 +31,14 @@ for check in "never|a moving finger, round 1" "stays|at rest again, round 1" "no
   else say "FAIL for another reason: $way, $(grep -m1 AssertionError "out-$way.txt")"; bad=1; fi
   remove "$way"
 done
+for n in 1 2 3 4 5 6; do
+  adb logcat -c
+  if instrument plain "${only[@]}"; then say "PASS again $n, $(grep -m1 '^Time' out-plain.txt)"; else
+    say "FAIL again $n: $(grep -m1 AssertionError out-plain.txt)"; bad=1
+    adb logcat -d > "log-again-$n.txt"; cp out-plain.txt "out-again-$n.txt"
+  fi
+  remove plain
+done
 if [ "$api" = 36 ]; then
   if instrument plain; then say "PASS every instrumented test, $(grep '^OK' out-plain.txt)"; else say "FAIL an instrumented test"; bad=1; fi
 fi
