@@ -787,11 +787,11 @@ export component MailListPane inherits FocusScope {
     }
 
     // A click on a button of a row acts on that row, and the keys go on from
-    // there. The cursor may be on a row that is out of view, which Delete
-    // would take.
+    // there. The cursor may be on a row that is out of view, with its ring or
+    // without, which Delete would take.
     function press-in-row(email: EmailRow, action: string) {
-        let goes = action == "archive" || action == "trash";
-        if root.open-message-id() < 0 && !list-keyboard.focus-visible && (goes || root.keyboard-email-id != email.id) {
+        let goes = action == "archive" || action == "trash" || action == "delete_permanently";
+        if root.open-message-id() < 0 && (!list-keyboard.focus-visible || !root.cursor-in-view) && (goes || root.keyboard-email-id != email.id) {
             let below = goes ? MailListNavigation.target(root.list_entries, email.id, "after:next", 1).id : email.id;
             let above = goes ? MailListNavigation.target(root.list_entries, email.id, "after:previous", 1).id : email.id;
             root.keyboard-email-id = -1;

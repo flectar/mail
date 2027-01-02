@@ -2876,9 +2876,9 @@ fn a_click_on_a_date_leaves_the_keys() {
     assert_eq!(selected.get(), 0, "the date keeps them");
 }
 
-/// The cursor can be on a row out of view, without its ring. Once a button of
-/// another row was clicked, Delete doesn't take that one, and the arrow keys go
-/// on from the row that was clicked.
+/// The cursor can be on a row out of view, without its ring or scrolled away
+/// with it. Once a button of another row was clicked, Delete doesn't take that
+/// one, and the arrow keys go on from the row that was clicked.
 #[test]
 fn a_rows_button_leaves_no_row_to_delete_unseen() {
     let mail = Mail::new();
@@ -2892,7 +2892,15 @@ fn a_rows_button_leaves_no_row_to_delete_unseen() {
         ("Mark as unread", "mark_unread 4", "archive 4"),
         ("Archive", "archive 4", "archive 5"),
         ("Move to trash", "trash 4", "archive 5"),
+        ("Delete permanently…", "delete_permanently 4", "archive 5"),
     ] {
+        let rows = (1..=20).map(|id| {
+            let mut row = message(id);
+            row.email.limits.deletes_for_good = button == "Delete permanently…";
+            row
+        });
+        ui.set_entries(ModelRc::new(VecModel::from_iter(rows)));
+        mail.settle();
         // The message was opened, and the list shows again.
         ui.invoke_focus_list();
         key(ui.window(), slint::platform::Key::Home);
@@ -2910,7 +2918,7 @@ fn a_rows_button_leaves_no_row_to_delete_unseen() {
         key(ui.window(), "a");
         mail.settle();
         assert_eq!(mail.done(), [""; 0], "{button}");
-        if button == "Archive" || button == "Move to trash" {
+        if next == "archive 5" {
             let rows = (1..=20).filter(|id| *id != 4).map(message);
             ui.set_entries(ModelRc::new(VecModel::from_iter(rows)));
             mail.settle();
@@ -2920,9 +2928,41 @@ fn a_rows_button_leaves_no_row_to_delete_unseen() {
         assert!(ui.get_list_ring(), "{button}");
         key(ui.window(), "a");
         assert_eq!(mail.done(), [next], "{button}");
-        ui.set_entries(ModelRc::new(VecModel::from_iter((1..=20).map(message))));
-        mail.settle();
     }
+
+    ui.set_entries(ModelRc::new(VecModel::from_iter((1..=200).map(message))));
+    mail.settle();
+    ui.invoke_focus_list();
+    key(ui.window(), slint::platform::Key::Home);
+    key(ui.window(), slint::platform::Key::DownArrow);
+    mail.settle();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(600., 500.),
+        delta_x: 0.,
+        delta_y: -3000.,
+    });
+    mail.settle();
+    assert!(ui.get_list_ring(), "the ring went with its row");
+    let (id, row) = (3..=200)
+        .map(|id| (id, format!("Sender {id}, Message {id}, Keyboard test")))
+        .find(|(_, row)| {
+            mail.named(row).is_some_and(|item| {
+                let middle = item.map_to_window(item.geometry().center());
+                (300.0..700.0).contains(&middle.y)
+            })
+        })
+        .expect("rows further down show");
+    mail.point_at(&row);
+    mail.click("Star message");
+    assert_eq!(mail.done(), [format!("star {id}")]);
+    key(ui.window(), slint::platform::Key::Delete);
+    key(ui.window(), "a");
+    mail.settle();
+    assert_eq!(mail.done(), [""; 0], "scrolled away");
+    key(ui.window(), slint::platform::Key::DownArrow);
+    mail.settle();
+    key(ui.window(), "a");
+    assert_eq!(mail.done(), [format!("archive {id}")], "scrolled away");
 }
 
 /// With "Go back to the list", the list has the keys as soon as the message is
