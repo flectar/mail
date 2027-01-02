@@ -386,7 +386,8 @@ pub(crate) struct ServerCopy<'a> {
 
 /// Whether the guests of the meeting `row` hear that it is deleted at `now`
 /// without a mail from here, for the question before it. `copy` is the
-/// meeting on its server, and `own` are the account's addresses.
+/// meeting on its server, and `own` are the addresses of whoever the events in
+/// `calendar` are of (see [`own_in`]).
 ///
 /// With `date`, one date of a series, the question offers that date and the
 /// whole series. Where the two differ, the guests may hear of it. They may,
@@ -479,8 +480,9 @@ pub(crate) fn cancellation_notice(
     }
 }
 
-/// The guests of the meeting `copy` that aren't the user: not one of `own`
-/// nor of the addresses the server knows as theirs, as `scheduling` says.
+/// The guests of the meeting `copy` but the one it is of: not one of `own` (see
+/// [`own_in`]) nor of the addresses the server knows as theirs, as `scheduling`
+/// says.
 fn guests_but(copy: &str, scheduling: Option<&Scheduling>, own: &OwnAddresses) -> Vec<Invitee> {
     let server_has = |address: &str| scheduling.is_some_and(|server| server.knows(address));
     invitees(copy)

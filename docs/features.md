@@ -1279,14 +1279,14 @@ JMAP and Google calendars you may write to, and the meetings you organize in
 your own CalDAV and JMAP calendars. You can also **Delete** these events,
 even when you created them on another device, if the calendar allows it.
 The deletion reaches your other devices when they sync. Invitations from
-others, events in a calendar you can only read, meetings in a calendar someone
-shares with you, and cancelled events open without **Edit** or **Delete**.
+others, events in a calendar you can only read, cancelled events, and meetings
+in a CalDAV calendar someone shares with you open without **Edit** or **Delete**.
 So do events in Outlook and Exchange calendars that you made in another app.
 In other people's JMAP calendars, such as those of a
-[shared mailbox](#jmap-shared-mailboxes), that let you change every event, you
-can also edit or delete the meetings they organize. When you change a meeting,
-your calendar server tells its guests if it sends invitations for you, and
-Flectar Mail mails an updated invitation to the guests it doesn't tell. In a
+[shared mailbox](#jmap-shared-mailboxes), you can edit or delete meetings the
+owner organizes if you have permission to change every event. When you change a
+meeting, your calendar server tells its guests if it sends invitations for you,
+and Flectar Mail mails an updated invitation to the guests it doesn't tell. In a
 calendar shared with you without its owner's mail, only their server tells the
 guests, and a change it can't tell them of isn't saved. When you delete a
 meeting that isn't over, its guests hear of it from a calendar server that sends
