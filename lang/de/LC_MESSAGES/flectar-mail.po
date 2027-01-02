@@ -5658,6 +5658,17 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"Die Kalender auf dem Server dieses Kontos und jene, die andere für dieses "
+"Konto freigegeben haben. Neue Ereignisse werden im Standardkalender "
+"gespeichert, und Ereignisse, die nur in nicht synchronisierten Kalendern "
+"liegen, bleiben auf dem Server."
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5920,7 +5931,8 @@ msgstr "Outlook-Kalender verbinden"
 msgid "Add CalDAV calendar"
 msgstr "CalDAV-Kalender hinzufügen"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Einladungen für hier erstellte Ereignisse werden von {} gesendet."
 
@@ -7383,6 +7395,10 @@ msgid ""
 msgstr ""
 "Noch keine Kalender. Verbinden Sie Google Calendar, Outlook oder einen "
 "beliebigen CalDAV-Server in den Einstellungen."
+
+#: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "Freigegeben von {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15880,10 +15896,6 @@ msgstr "CardDAV-Einstellungen"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "E-Mail-Konto bearbeiten"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "E-Mail-Konto verbinden"
@@ -20020,6 +20032,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Wiederherstellen"
+
+#~ msgid "Edit mail account"
+#~ msgstr "E-Mail-Konto bearbeiten"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth-App-Zugangsdaten"

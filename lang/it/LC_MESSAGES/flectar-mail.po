@@ -5618,6 +5618,17 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"I calendari sul server di questo account e quelli che altre persone "
+"condividono con l'account. I nuovi eventi vanno in quello predefinito e gli "
+"eventi presenti solo nei calendari che non si sincronizzano restano sul "
+"server."
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5878,7 +5889,8 @@ msgstr "Collega il calendario Outlook"
 msgid "Add CalDAV calendar"
 msgstr "Aggiungi calendario CalDAV"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "Gli inviti per gli eventi che crei qui vengono inviati da {}."
 
@@ -7335,6 +7347,10 @@ msgid ""
 msgstr ""
 "Nessun calendario. Collega Google Calendar, Outlook o qualsiasi server "
 "CalDAV nelle Impostazioni."
+
+#: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "Condiviso da {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15739,10 +15755,6 @@ msgstr "Impostazioni CardDAV"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "Modifica account di posta"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "Collega un account di posta"
@@ -19846,6 +19858,9 @@ msgstr "Invia foto, file e link da altre app in un nuovo messaggio."
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "Ripristina"
+
+#~ msgid "Edit mail account"
+#~ msgstr "Modifica account di posta"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "Credenziali dell'app OAuth"

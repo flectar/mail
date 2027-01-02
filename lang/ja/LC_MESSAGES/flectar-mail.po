@@ -5505,6 +5505,16 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"このアカウントのサーバーにあるカレンダーと、他の人がこのアカウントと共有して"
+"いるカレンダーです。新しい予定はデフォルトのカレンダーに保存され、同期しない"
+"カレンダーにのみある予定はサーバーに残ります。"
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5761,7 +5771,8 @@ msgstr "Outlook カレンダーを接続"
 msgid "Add CalDAV calendar"
 msgstr "CalDAV カレンダーを追加"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "ここで作成した予定の招待は {} から送信されます。"
 
@@ -7193,6 +7204,10 @@ msgid ""
 msgstr ""
 "カレンダーはまだありません。設定で Google カレンダー、Outlook、または任意の "
 "CalDAV サーバーを接続してください。"
+
+#: ui/components/calendar.slint
+msgid "Shared by {}"
+msgstr "共有元：{}"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15497,10 +15512,6 @@ msgstr "CardDAV 設定"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "メールアカウントを編集"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "メールアカウントを追加"
@@ -19522,6 +19533,9 @@ msgstr "他のアプリの写真、ファイル、リンクを新しいメール
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "元に戻す"
+
+#~ msgid "Edit mail account"
+#~ msgstr "メールアカウントを編集"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "OAuth アプリの認証情報"

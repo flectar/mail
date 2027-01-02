@@ -1,9 +1,8 @@
 # Calendar timezone data
 
-`windows-zones.tsv` is derived from **Unicode CLDR 48** (the complete
-`mapZone` table, all territories), pinned to:
-
-https://raw.githubusercontent.com/unicode-org/cldr/release-48/common/supplemental/windowsZones.xml
+`windows-zones.tsv` is derived from `common/supplemental/windowsZones.xml` of
+**Unicode CLDR** (the complete `mapZone` table, all territories), in the
+release that `VERSION` in `generate_windows_zones.py` names.
 
 Each row contains a Windows identifier, a tab, and its space-separated IANA
 identifiers. The territory `001` representative comes first; remaining names
