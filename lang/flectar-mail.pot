@@ -1543,6 +1543,11 @@ msgid "Could not save the external editor preference: {}"
 msgstr ""
 
 #: ui/app.slint
+#: ui/dialogs/shortcut-editor.slint
+msgid "{0} is already a shortcut for {1}."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not save the shortcut preference: {}"
 msgstr ""
 
@@ -15860,10 +15865,6 @@ msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint
 msgid "Press Esc to cancel."
-msgstr ""
-
-#: ui/dialogs/shortcut-editor.slint
-msgid "{0} is already a shortcut for {1}."
 msgstr ""
 
 #: ui/dialogs/shortcut-editor.slint

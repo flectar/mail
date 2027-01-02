@@ -119,6 +119,27 @@ pub(crate) fn offer_external_editor(offers: bool) {
     OFFERS_EDITOR.set(offers);
 }
 
+/// The action that has the external editor's own key, and that key, where the
+/// editor has none left.
+#[cfg(desktop)]
+pub(crate) fn has_the_editors_key() -> Option<(&'static str, Keys)> {
+    STATE.with_borrow(|state| {
+        let state = state.as_ref()?;
+        let editor = index_of(EXTERNAL_EDITOR)?;
+        if !state.keys[editor].is_empty() {
+            return None;
+        }
+        state.defaults[editor].iter().find_map(|own| {
+            let chord = Chord::of(own);
+            let (action, _) = ACTIONS.iter().zip(&state.keys).find(|(action, keys)| {
+                conflicts_with(EXTERNAL_EDITOR, action)
+                    && keys.iter().any(|key| Chord::of(key).overlaps(&chord))
+            })?;
+            Some((*action, own.clone()))
+        })
+    })
+}
+
 fn composer_action(action: &str) -> bool {
     matches!(action, SEND_AND_ARCHIVE | EXTERNAL_EDITOR)
 }

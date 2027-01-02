@@ -136,6 +136,8 @@ pub(super) fn install(
         STARTED.set(Some(SystemTime::now()));
 
         let pending = Rc::new(RefCell::new(None::<String>));
+        // A command is there that wasn't before.
+        let is_new = Rc::new(Cell::new(false));
         let debounce = Rc::new(Timer::default());
 
         let persist = {
@@ -143,6 +145,7 @@ pub(super) fn install(
             let state = Rc::clone(state);
             let runtime = runtime.clone();
             let pending = Rc::clone(&pending);
+            let is_new = Rc::clone(&is_new);
             Rc::new(move || {
                 let Some(raw) = pending.borrow_mut().take() else {
                     return;
@@ -162,6 +165,8 @@ pub(super) fn install(
                             error,
                         ),
                     );
+                } else if is_new.take() {
+                    tell_whose_key_it_is(&app);
                 }
             })
         };
@@ -173,7 +178,9 @@ pub(super) fn install(
         ui.on_set_command(move |command| {
             let raw: String = command.into();
             if let Some(app) = weak_for_edit.upgrade() {
+                let was_ready = is_ready(&app);
                 apply(&app, &raw);
+                is_new.set(is_ready(&app) && (is_new.get() || !was_ready));
             }
             *pending_for_edit.borrow_mut() = Some(raw);
             let persist = Rc::clone(&persist_for_edit);
@@ -233,6 +240,22 @@ fn offer(app: &AppWindow) {
             }
         }
     });
+}
+
+/// The editor's key is free while there is no command, so another action may
+/// have it by now.
+#[cfg(desktop)]
+fn tell_whose_key_it_is(app: &AppWindow) {
+    if let Some((action, keys)) = shortcuts::has_the_editors_key() {
+        crate::undo::warn(
+            app,
+            UiMessage::arguments(
+                "{} is already a shortcut for {}.",
+                app.global::<KeyboardKeys>().invoke_text(keys),
+                app.global::<Shortcuts>().invoke_title(action.into()),
+            ),
+        );
+    }
 }
 
 /// Applies the saved external editor command to the main window's Settings.
@@ -1740,6 +1763,54 @@ mod tests {
         assert_eq!(ext.get_command().as_str(), "");
         apply(&setup.app, &saved);
         assert_eq!(ext.get_command().as_str(), "ghostty -e vim %f");
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn a_new_command_tells_who_has_the_editors_key() {
+        let (setup, _core) = super::super::kept_drafts_tests::setup_with_core();
+        let app = &setup.app;
+        notices(&setup);
+        app.global::<KeyboardKeys>()
+            .on_chord(crate::keyboard_keys::chord);
+        let ext = app.global::<ExternalEditor>();
+        let told = |command: &str| {
+            let notice = app.global::<crate::Notice>();
+            notice.set_message(Default::default());
+            ext.invoke_set_command(command.into());
+            ext.invoke_flush();
+            notice.get_message()
+        };
+        let give = |keys: &[(&str, &[&[&str]])]| {
+            let saved = keys.iter().map(|(action, keys)| {
+                let keys = keys
+                    .iter()
+                    .map(|key| key.iter().map(|part| (*part).to_owned()).collect());
+                ((*action).to_owned(), keys.collect())
+            });
+            let saved = [(shortcuts::system().to_owned(), saved.collect())];
+            crate::shortcuts::apply(app, &saved.into());
+        };
+        give(&[]);
+        assert_eq!(told("vim %f").key, "");
+        assert_eq!(told("").key, "");
+
+        // Whoever gave the key away in Settings has both saved.
+        give(&[
+            ("external-editor", &[]),
+            ("send-and-archive", &[&["Control", "E"]]),
+        ]);
+        let message = told("vim %f");
+        assert_eq!(message.key, "{} is already a shortcut for {}.");
+        assert!(message.argument.ends_with('E'), "{message:?}");
+        assert_eq!(message.second_argument, "Send and archive");
+        // Only once.
+        assert_eq!(told("vim -n %f").key, "");
+
+        // Nobody else has it.
+        assert_eq!(told("").key, "");
+        give(&[("external-editor", &[])]);
+        assert_eq!(told("vim %f").key, "");
     }
 
     /// A message open in an editor that runs until the edit is over.
