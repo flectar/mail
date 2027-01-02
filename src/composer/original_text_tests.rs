@@ -36,7 +36,7 @@ fn a_message_without_its_text() -> (Setup, CoreMailSource) {
     (setup, core)
 }
 
-fn a_message_from_ana(setup: &Setup, core: &CoreMailSource) {
+pub(super) fn a_message_from_ana(setup: &Setup, core: &CoreMailSource) {
     a_sent_message(setup, core);
     write(
         setup,
@@ -49,7 +49,7 @@ fn a_message_from_ana(setup: &Setup, core: &CoreMailSource) {
 }
 
 /// Its text is on this device now.
-fn store_the_text(setup: &Setup, core: &CoreMailSource) {
+pub(super) fn store_the_text(setup: &Setup, core: &CoreMailSource) {
     write(
         setup,
         core,

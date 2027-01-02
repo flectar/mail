@@ -228,6 +228,8 @@ impl ComposeSession {
         let Some(app) = composers.app.upgrade() else {
             return;
         };
+        // What an agent's draft gets is how it opens, not an edit that makes it the user's.
+        let agents_as_opened = self.host().filter(|host| self.is_agents_as_opened(host));
         let late = self.late_text.take();
         let action = if self.intent.borrow().mode == "forward" {
             "forward"
@@ -259,6 +261,9 @@ impl ComposeSession {
             } else {
                 self.address_whole(late.before, whole);
             }
+        }
+        if let Some(host) = agents_as_opened {
+            self.opened_whole(&host);
         }
         self.refresh_links();
     }
@@ -479,7 +484,6 @@ impl ComposeSession {
         });
         self.quote_unplaced.set(true);
         self.follow_late_original();
-        core.file_core().ask_for_credentials_again();
         self.fetch_original(core, missing, false);
         self.take_original_until(Instant::now() + HERE_BY_NOW);
         self.refresh_links();

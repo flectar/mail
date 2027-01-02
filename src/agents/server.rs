@@ -667,8 +667,15 @@ impl<'a> Arguments<'a> {
                 if text.chars().any(char::is_control) {
                     return Err(Failure::Failed(format!("{text} isn't an address.")));
                 }
-                crate::recipient_field::parse_address(text.trim())
-                    .map_err(|_| Failure::Failed(format!("{text} isn't an address.")))
+                let address = crate::recipient_field::parse_address(text.trim())
+                    .map_err(|_| Failure::Failed(format!("{text} isn't an address.")))?;
+                // The composer would read them as several.
+                if crate::recipient_field::recipient_entries(&address.email).count() > 1 {
+                    return Err(Failure::Failed(format!(
+                        "{text} has more than one address. Give each address as an entry of its own."
+                    )));
+                }
+                Ok(address)
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Some)
@@ -2383,6 +2390,26 @@ mod tests {
                 .addresses("to")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn each_recipient_is_an_entry_of_its_own() {
+        let arguments = json!({
+            "to": ["Doe, Jane <jane@example.test>", "\"Doe, Jane\" <jane@example.test>"],
+            "cc": ["alex@example.test, jane@example.test"],
+            "bcc": ["Alex <alex@example.test; jane@example.test>"],
+        });
+        let arguments = Arguments(arguments.as_object().unwrap());
+        for jane in arguments.addresses("to").ok().flatten().unwrap() {
+            assert_eq!(jane.name.as_deref(), Some("Doe, Jane"));
+            assert_eq!(jane.email, "jane@example.test");
+        }
+        for field in ["cc", "bcc"] {
+            let Err(Failure::Failed(said)) = arguments.addresses(field) else {
+                panic!("{field} was accepted");
+            };
+            assert!(said.contains("an entry of its own"), "{said}");
+        }
     }
 
     #[cfg(desktop)]

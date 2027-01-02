@@ -16,6 +16,9 @@ use slint::SharedString;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::rc::Weak;
 
+mod agent_draft;
+#[cfg(all(test, desktop))]
+mod agent_draft_tests;
 mod answered;
 #[cfg(all(test, desktop))]
 mod answered_tests;
@@ -262,6 +265,10 @@ pub(super) struct ComposeSession {
     signature_separator: Cell<bool>,
     /// Whether the signature a draft came with was looked for.
     signature_search: Cell<SignatureSearch>,
+    /// An AI agent wrote the draft, and nobody saved it since.
+    by_agent: Cell<bool>,
+    /// Such a draft hasn't got the account's signature yet.
+    agent_draft: Cell<bool>,
     /// Where the cursor of a saved reply went as it opened, until its signature is looked for.
     reopened_at: Cell<Option<usize>>,
     /// The signature this composer writes, in place of a message.
@@ -1522,6 +1529,8 @@ impl Composers {
             signatures: RefCell::default(),
             signature_separator: Cell::new(true),
             signature_search: Cell::default(),
+            by_agent: Cell::default(),
+            agent_draft: Cell::default(),
             reopened_at: Cell::default(),
             signature_target: RefCell::default(),
             layout_pictures: RefCell::default(),
@@ -2610,6 +2619,18 @@ impl Composers {
         *session.foreign_draft.borrow_mut() = opened.foreign.map(std::sync::Arc::new);
         session.set_quote(&ui, opened.quote);
         session.start_format(opened.plain);
+        let by_agent = draft
+            .draft_id
+            .zip(self.core())
+            .is_some_and(|(draft_id, core)| {
+                self.runtime
+                    .block_on(core.file_core().agent_draft_unchanged(draft_id))
+                    .inspect_err(|error| tracing::warn!(%error, "whether an agent wrote a draft"))
+                    .unwrap_or_default()
+            });
+        if by_agent {
+            session.start_agent_draft();
+        }
         if mode == "draft" {
             let answers = matches!(draft.mode.as_str(), "reply" | "reply_all")
                 && session.foreign_draft.borrow().is_none();
@@ -2654,10 +2675,14 @@ impl Composers {
         session.show_window();
         // A forward saved before all of its original's files were here gets them now.
         if let Some(core) = self.core() {
+            if by_agent {
+                session.quote_for_agent(&core);
+            }
             let (texts, files): (Vec<_>, Vec<_>) =
                 missing_files.into_iter().partition(|file| file.is_text());
             session.attach_originals(&core, files);
             if let Some(text) = texts.into_iter().next() {
+                core.file_core().ask_for_credentials_again();
                 session.go_on_without_text(&core, text);
             }
         }
@@ -3545,9 +3570,9 @@ impl ComposeSession {
     }
 
     fn should_save_on_quit(&self, ui: &ComposerUi<'_>, body: &str) -> bool {
-        // A saved draft is one already, and a message edited as new leaves nothing behind
-        // until something in it changes, its formatting too.
-        if ui.get_mode() == "edit_as_new"
+        // A saved draft is one already. A message edited as new leaves nothing behind until
+        // something in it changes, its formatting too, and an agent's draft stays the agent's.
+        if (ui.get_mode() == "edit_as_new" || self.by_agent.get())
             && self.document.borrow().text() == body
             && let Some(as_opened) = self.host().and_then(|host| self.is_as_opened(&host))
         {
@@ -4220,7 +4245,15 @@ impl ComposeSession {
         };
         self.set_quote(&host.ui(), Some(quote));
         self.open_reply_quote(&host.ui());
+        if self.by_agent.get() {
+            host.ui().set_quote_expanded(true);
+        }
         self.render_quote(&host);
+        if self.by_agent.get() {
+            // It was left out as the draft opened, and takes its place only now.
+            self.quote_unplaced.set(true);
+            self.place_late_quote();
+        }
         self.refresh_links();
     }
 
@@ -6688,6 +6721,8 @@ impl ComposeSession {
         else {
             return;
         };
+        // What an agent's draft gets is how it opens, not an edit that makes it the user's.
+        let agents_as_opened = self.is_agents_as_opened(&host);
         // How the message starts, before its signature goes in to match.
         self.choose_starting_format(&config.settings);
         // A draft, and a message edited as new, keep their own request.
@@ -6748,6 +6783,9 @@ impl ComposeSession {
         // that is known gives way to that of another account.
         let written = matches!(ui.get_mode().as_str(), "draft" | "edit_as_new");
         if written && self.keeps_opened_signature() {
+            if agents_as_opened {
+                self.opened_whole(&host);
+            }
             return;
         }
         // A cleared composer starts a fresh insertion lifecycle.
@@ -6784,6 +6822,9 @@ impl ComposeSession {
         if below_quote {
             // The original and the signature are how the reply starts, not edits to undo.
             self.document.borrow_mut().forget_history();
+        }
+        if agents_as_opened {
+            self.opened_whole(&host);
         }
     }
 
