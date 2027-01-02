@@ -7,7 +7,11 @@ use blitz_dom::{BaseDocument, Node, NodeId};
 /// How far down a line of text or a box, such as a picture, a place is.
 #[derive(Clone, Copy)]
 pub(crate) struct Place {
-    node: NodeId,
+    /// The element it's in.
+    element: NodeId,
+    /// Which of the element's [`boxes`] it's in. Those that hold text beside a block are made
+    /// anew at another zoom, with new numbers.
+    nth: usize,
     /// The first letter of the line, in bytes of the node's text.
     letter: Option<usize>,
     share: f32,
@@ -56,8 +60,25 @@ fn spans(node: &Node) -> Vec<Span> {
     }]
 }
 
+/// An element and the anonymous boxes in it, in document order.
+fn boxes(document: &BaseDocument, element: NodeId) -> Vec<NodeId> {
+    let mut boxes = Vec::new();
+    let mut pending = vec![element];
+    while let Some(id) = pending.pop() {
+        boxes.push(id);
+        let Some(node) = document.get_node(id) else {
+            continue;
+        };
+        if let Some(children) = node.layout_children.borrow().as_deref() {
+            let anonymous = |id: &NodeId| document.get_node(*id).is_some_and(Node::is_anonymous);
+            pending.extend(children.iter().rev().copied().filter(anonymous));
+        }
+    }
+    boxes
+}
+
 fn place_at(document: &BaseDocument, y: f32) -> Option<Place> {
-    let mut nearest: Option<Place> = None;
+    let mut nearest: Option<(NodeId, Option<usize>, f32, f32)> = None;
     for id in layout_nodes(document) {
         let Some(node) = document.get_node(id) else {
             continue;
@@ -65,21 +86,30 @@ fn place_at(document: &BaseDocument, y: f32) -> Option<Place> {
         for span in spans(node) {
             let inside = y.clamp(span.top, span.bottom.max(span.top));
             let gap = y - inside;
-            if nearest.is_none_or(|nearest| gap.abs() < nearest.gap.abs()) {
-                nearest = Some(Place {
-                    node: id,
-                    letter: span.letter,
-                    share: (inside - span.top) / (span.bottom - span.top).max(1.0),
-                    gap,
-                });
+            if nearest.is_none_or(|(.., nearest)| gap.abs() < nearest.abs()) {
+                let share = (inside - span.top) / (span.bottom - span.top).max(1.0);
+                nearest = Some((id, span.letter, share, gap));
             }
         }
     }
-    nearest
+    let (id, letter, share, gap) = nearest?;
+    let mut node = document.get_node(id)?;
+    while node.is_anonymous() {
+        node = document.get_node(node.parent?)?;
+    }
+    let nth = boxes(document, node.id).iter().position(|&of| of == id)?;
+    Some(Place {
+        element: node.id,
+        nth,
+        letter,
+        share,
+        gap,
+    })
 }
 
 fn top_of(document: &BaseDocument, place: Place) -> Option<f32> {
-    let span = spans(document.get_node(place.node)?)
+    let id = *boxes(document, place.element).get(place.nth)?;
+    let span = spans(document.get_node(id)?)
         .into_iter()
         .take_while(|span| span.letter <= place.letter)
         .last()?;

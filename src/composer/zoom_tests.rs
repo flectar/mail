@@ -429,11 +429,6 @@ fn another_message_keeps_its_view_as_this_one_zooms() {
 
 #[test]
 fn the_view_stays_in_the_original_below() {
-    let writing = writing("Yes.");
-    let window = writing.host.window();
-    window.set_size(slint::PhysicalSize::new(700, 700));
-    writing.settle();
-    let ui = writing.host.ui();
     let html: String = paragraphs()
         .lines()
         .enumerate()
@@ -442,7 +437,27 @@ fn the_view_stays_in_the_original_below() {
             _ => format!("<p>{text}</p>"),
         })
         .collect();
-    let quote = ComposeQuote::reply("Ben wrote:", "Hello", Some(&html));
+    the_view_stays_in(&html, zoom_in);
+}
+
+/// Text right beside a block, as an answer above its quote often is, has boxes
+/// that are made anew at each zoom.
+#[test]
+fn the_view_stays_in_text_beside_a_block_of_the_original() {
+    let text: String = paragraphs()
+        .lines()
+        .map(|text| format!("{text}<p style=\"margin:0\"></p>"))
+        .collect();
+    the_view_stays_in(&format!("<div>{text}</div>"), |writing| writing.control('+'));
+}
+
+fn the_view_stays_in(html: &str, zoom: fn(&Writing)) {
+    let writing = writing("Yes.");
+    let window = writing.host.window();
+    window.set_size(slint::PhysicalSize::new(700, 700));
+    writing.settle();
+    let ui = writing.host.ui();
+    let quote = ComposeQuote::reply("Ben wrote:", "Hello", Some(html));
     writing.session.set_quote(&ui, Some(quote));
     ui.set_quote_expanded(true);
     writing.settle();
@@ -461,7 +476,7 @@ fn the_view_stays_in_the_original_below() {
         let original = session.quote_renderer.borrow();
         original.as_ref().unwrap().place_at(top, width).unwrap()
     };
-    zoom_in(&writing);
+    zoom(&writing);
     let (top, width) = place();
     let now = session.quote_renderer.borrow();
     let now = now.as_ref().unwrap().top_of(read, width).unwrap();
