@@ -1317,25 +1317,38 @@ export component EmailComposer inherits Rectangle {
                     colorize: root.accent-color;
                     accessible-role: none;
                 }
-                external-editor-text := Text {
+                VerticalLayout {
                     horizontal-stretch: 1;
-                    min-width: 0px;
-                    text: root.external-editor-unreadable
-                        ? @tr("Flectar Mail can't read the saved file. Save it as UTF-8 in your editor, then click Done.")
-                        : @tr("This message is open in your external editor. Saving there replaces the text here with plain text. Click Done after your last save.");
-                    color: root.title-color;
-                    font-size: TypeScale.secondary;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    accessible-role: none;
-                }
-                if root.external-editor-unreadable : Button {
-                    y: (parent.height - self.height) / 2;
-                    horizontal-stretch: 0;
-                    min-width: max(64px, self.content-width);
-                    height: LayoutMetrics.small-control-height;
-                    text: @tr("Discard changes");
-                    clicked => { root.leave-external-editor(); }
+                    spacing: 8px;
+                    external-editor-text := Text {
+                        min-width: 0px;
+                        text: root.external-editor-unreadable
+                            ? @tr("Flectar Mail can't read the saved file. Save it as UTF-8 in your editor, then click Done.")
+                            : @tr("This message is open in your external editor. Saving there replaces the text here with plain text. Click Done after your last save.");
+                        color: root.title-color;
+                        font-size: TypeScale.secondary;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        accessible-role: none;
+                    }
+                    // Buttons that don't fit side by side wrap onto the next line.
+                    if root.external-editor-unreadable : FlexboxLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        // The editor may be closed, and nobody knows where the file is.
+                        Button {
+                            height: LayoutMetrics.small-control-height;
+                            min-width: max(64px, self.content-width);
+                            text: @tr("Edit in external editor");
+                            clicked => { root.open-external-editor(); }
+                        }
+                        Button {
+                            height: LayoutMetrics.small-control-height;
+                            min-width: max(64px, self.content-width);
+                            text: @tr("Discard changes");
+                            clicked => { root.leave-external-editor(); }
+                        }
+                    }
                 }
                 Button {
                     y: (parent.height - self.height) / 2;

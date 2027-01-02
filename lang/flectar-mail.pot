@@ -7942,6 +7942,7 @@ msgid "Find and replace…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/components/email-composer.slint
 #: ui/shortcuts.slint
 msgid "Edit in external editor"
 msgstr ""

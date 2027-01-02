@@ -634,6 +634,43 @@ async fn watch(
     }
 }
 
+/// Runs `command` on `file`, or says in the message why it can't.
+#[cfg(desktop)]
+fn start_editor(
+    composers: &Composers,
+    host: &HostRef,
+    command: &str,
+    file: &Path,
+) -> Option<(tokio::process::Child, FileStamp)> {
+    let Ok((program, args)) = parse_command(command, &path_for_editor(file)) else {
+        host.ui().set_notice(
+            UiMessage::plain("The external editor command has an unclosed quote."),
+            true,
+        );
+        return None;
+    };
+    // From before the editor starts, which may save at once.
+    let stamp = file_stamp(file);
+    let _runtime_guard = composers.runtime.enter();
+    let editor = match editor_command(&program)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(editor) => editor,
+        Err(error) => {
+            host.ui().set_notice(
+                UiMessage::detail("Could not start the external editor: {}", error),
+                true,
+            );
+            return None;
+        }
+    };
+    Some((editor, stamp))
+}
+
 #[cfg(desktop)]
 fn session_for_edit(edit_id: u64) -> Option<Rc<ComposeSession>> {
     with_composers(|composers| {
@@ -663,7 +700,6 @@ impl ComposeSession {
         if self.disposed.get()
             || self.send_action.get().is_some()
             || self.signature_target.borrow().is_some()
-            || self.external_editor.borrow().is_some()
         {
             return;
         }
@@ -684,6 +720,11 @@ impl ComposeSession {
             .map(|app| app.global::<ExternalEditor>().get_command().into())
             .unwrap_or_default();
         if !is_available() || command.trim().is_empty() {
+            return;
+        }
+
+        if self.external_editor.borrow().is_some() {
+            self.open_external_editor_again(&composers, &host, &command);
             return;
         }
 
@@ -722,31 +763,8 @@ impl ComposeSession {
             }
         };
 
-        let Ok((program, args)) = parse_command(&command, &path_for_editor(&file)) else {
-            host.ui().set_notice(
-                UiMessage::plain("The external editor command has an unclosed quote."),
-                true,
-            );
+        let Some((editor, stamp)) = start_editor(&composers, &host, &command, &file) else {
             return;
-        };
-        // From before the editor starts, which may save at once.
-        let stamp = file_stamp(&file);
-        let _runtime_guard = composers.runtime.enter();
-        let editor = match editor_command(&program)
-            .args(&args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(editor) => editor,
-            Err(error) => {
-                host.ui().set_notice(
-                    UiMessage::detail("Could not start the external editor: {}", error),
-                    true,
-                );
-                return;
-            }
         };
 
         let id = NEXT_EDIT_ID.fetch_add(1, Ordering::Relaxed);
@@ -769,6 +787,34 @@ impl ComposeSession {
         };
         active.note();
         *self.external_editor.borrow_mut() = Some(active);
+    }
+
+    /// Opens the same file again, which can't be read as it was saved. The
+    /// editor may be closed.
+    #[cfg(desktop)]
+    fn open_external_editor_again(&self, composers: &Composers, host: &HostRef, command: &str) {
+        let mut active = self.external_editor.borrow_mut();
+        let Some(active) = active
+            .as_mut()
+            .filter(|_| host.ui().get_external_editor_unreadable())
+        else {
+            return;
+        };
+        let Some((editor, stamp)) = start_editor(composers, host, command, &active.file) else {
+            return;
+        };
+        active.abort.abort();
+        active.id = NEXT_EDIT_ID.fetch_add(1, Ordering::Relaxed);
+        active.abort = composers
+            .runtime
+            .spawn(watch(
+                editor,
+                active.file.clone(),
+                active.id,
+                stamp,
+                active.last_text.clone(),
+            ))
+            .abort_handle();
     }
 
     #[cfg(mobile)]
@@ -1668,5 +1714,36 @@ mod tests {
             assert_eq!(ui.get_message().key, KEPT);
             assert_eq!(ui.get_body().as_str(), "Second");
         }
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn a_file_that_cannot_be_read_opens_in_the_editor_again() {
+        let (setup, events) = super::super::tests::setup_that_waits();
+        let app = &setup.app;
+        app.set_compose_in_window(true);
+        app.invoke_open_compose("".into());
+        let session = setup.composers.sessions.borrow()[0].clone();
+        let host = session.host().unwrap();
+        let (ui, window) = (host.ui(), host.window());
+        apply(app, r#"sh -c 'printf "Gr\\374\\337e\\n" > "$0"' %f"#);
+        ui.invoke_open_external_editor();
+        pump_until(&setup._runtime, &events, || {
+            ui.get_external_editor_unreadable()
+        });
+        let file = file_of(&session);
+
+        // The editor has closed. This one gets the same file, and saves it as it should be.
+        apply(
+            app,
+            r#"sh -c 'test "$(wc -c < "$0")" = 6 && echo Again > "$0"' %f"#,
+        );
+        window.set_size(slint::PhysicalSize::new(1400, 900));
+        super::super::tests::settle(window);
+        super::super::tests::click_button(window, "Edit in external editor");
+        assert_eq!(file_of(&session), file);
+        pump_until(&setup._runtime, &events, || !ui.get_external_editor_open());
+        assert_eq!(ui.get_body().as_str(), "Again");
+        assert!(!file.exists());
     }
 }
