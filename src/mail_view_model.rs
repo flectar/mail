@@ -337,7 +337,6 @@ pub(super) fn apply_background_mail_page(
             ..
         } = &mut *state;
         opened_threads.refresh(opened, messages);
-        state.keep_marked();
         // Check against `rendered_id` (what the reading pane actually shows),
         // not `selected_id`: callers are free to clear or redirect the latter
         // before refreshing, and doing so must not be able to make this look
@@ -1483,18 +1482,21 @@ pub(super) fn ensure_body(
             .iter()
             .any(|message| message.id == id);
     let selected_message_id = if let Some(row) = selected_row.filter(|row| row.id == id) {
-        if state.conversation_owner_id == Some(row.id) {
-            state
-                .conversation_messages
-                .get(state.conversation_selected_index)
-                .map(|message| i64::from(message.id))
-        } else {
-            // A restored tab reopens the message it had open.
-            state
-                .restore_thread_message
-                .filter(|(conversation, _)| *conversation == row.id)
-                .map(|(_, message)| i64::from(message))
-        }
+        let again = state.conversation_owner_id == Some(row.id);
+        let shown = state
+            .conversation_messages
+            .get(state.conversation_selected_index)
+            .filter(|_| again)
+            .map(|message| message.id);
+        // A restored tab reopens the message it had open, and the reader goes
+        // on to one that was marked in the list before it had that.
+        state
+            .restore_thread_message
+            .filter(|(conversation, _)| *conversation == row.id)
+            .filter(|restored| !again || state.opened_threads.marked == Some(*restored))
+            .map(|(_, message)| message)
+            .or(shown)
+            .map(i64::from)
     } else {
         Some(i64::from(id))
     };
@@ -1545,8 +1547,13 @@ pub(super) fn conversation_loaded(
     let again = state.conversation_owner_id == Some(id);
     let restored = state
         .restore_thread_message
-        .take_if(|(conversation, _)| *conversation == id)
-        .filter(|_| !again)
+        .take_if(|restored| {
+            // A message marked in the list can be newer than what the reader
+            // has, and than what was being read as it was marked.
+            let waits = again && state.opened_threads.marked == Some(*restored);
+            restored.0 == id && (!waits || messages.iter().any(|message| message.id == restored.1))
+        })
+        .filter(|restored| !again || state.opened_threads.marked == Some(*restored))
         .map(|(_, message)| message);
     let shown = state
         .conversation_messages
@@ -1580,7 +1587,6 @@ pub(super) fn conversation_loaded(
     if let Some(row) = state.messages.iter_mut().find(|row| row.id == id) {
         row.body_pending = any_body_pending;
     }
-    state.keep_marked();
 }
 
 /// Whether row `id` is listed for the draft of its conversation.

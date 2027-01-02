@@ -17,6 +17,8 @@ pub(super) struct OpenedThreads {
     threads: HashMap<i32, Option<Vec<MailMessage>>>,
     /// The opened message that is marked: its conversation's row and its id.
     pub marked: Option<(i32, i32)>,
+    /// The one message that the last conversation to lose the others has left.
+    left: Option<(i32, i32)>,
 }
 
 /// What was read of a conversation the user opened.
@@ -69,7 +71,10 @@ impl OpenedThreads {
     /// with a single message left is a row like any other.
     fn take(&mut self, row: i32, messages: Vec<MailMessage>) {
         if messages.len() < 2 {
-            self.threads.remove(&row);
+            if self.threads.remove(&row).is_some() {
+                let message = messages.first();
+                self.left = message.map(|message| (row, row_id(message.id)));
+            }
         } else if let Some(opened) = self.threads.get_mut(&row) {
             *opened = Some(messages);
         }
@@ -81,6 +86,7 @@ impl OpenedThreads {
         if self.threads.is_empty() {
             return;
         }
+        self.left = None;
         for (row, messages) in read {
             self.take(row, messages);
         }
@@ -129,29 +135,14 @@ impl InboxState {
             .flatten()
     }
 
-    /// Marks the message that the reader shows when the marked one is gone,
-    /// or the conversation when the list doesn't show that either. The list is
-    /// often read again before the reader, whose message decides then.
+    /// Marks the conversation when the list no longer shows the marked message
+    /// of it.
     pub(super) fn keep_marked(&mut self) {
-        let Some((row, message)) = self.opened_threads.marked else {
-            return;
-        };
-        if self.listed_row(row_id(message)).is_some() {
-            return;
+        if let Some((_, message)) = self.opened_threads.marked
+            && self.listed_row(row_id(message)).is_none()
+        {
+            self.opened_threads.marked = None;
         }
-        let shown = (self.conversation_owner_id == Some(row))
-            .then(|| {
-                self.conversation_messages
-                    .get(self.conversation_selected_index)
-            })
-            .flatten()
-            .map(|message| message.id);
-        if shown == Some(message) && self.opened_threads.messages(row).is_some() {
-            return;
-        }
-        self.opened_threads.marked = shown
-            .filter(|message| self.listed_row(row_id(*message)).is_some())
-            .map(|message| (row, message));
     }
 }
 
@@ -238,7 +229,8 @@ fn toggle(
 }
 
 /// Opens the conversation of row `row` in the reader, at its message
-/// `message`, which the list marks.
+/// `message`, which the list marks where it shows it. The reader is asked to
+/// read the conversation again when it doesn't have that message yet.
 pub(super) fn select(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
@@ -248,23 +240,15 @@ pub(super) fn select(
     let shown = {
         let mut state = state.borrow_mut();
         state.opened_threads.marked = Some((row, message));
-        let at = (state.conversation_owner_id == Some(row))
-            .then(|| {
-                let mut messages = state.conversation_messages.iter();
-                messages.position(|shown| shown.id == message)
-            })
-            .flatten();
-        match at {
-            Some(at) if state.selected_id == Some(row) && !state.preview_closed => Some(at),
-            Some(at) => {
-                state.conversation_selected_index = at;
-                None
-            }
-            None => {
-                state.restore_thread_message = Some((row, message));
-                None
-            }
-        }
+        let shows = state.rendered_id == Some(row)
+            && state.selected_id == Some(row)
+            && state.conversation_owner_id == Some(row)
+            && !state.preview_closed;
+        let mut messages = state.conversation_messages.iter();
+        let at = messages.position(|shown| shown.id == message);
+        let at = at.filter(|_| shows);
+        state.restore_thread_message = at.is_none().then_some((row, message));
+        at
     };
     match shown {
         Some(at) if state.borrow().conversation_selected_index == at => {
@@ -274,40 +258,84 @@ pub(super) fn select(
         Some(at) => {
             select_thread_message(app, state, runtime, i32::try_from(at).unwrap_or(i32::MAX))
         }
-        None => select_message(app, state, runtime, row),
+        None => {
+            select_message(app, state, runtime, row)?;
+            let waits = {
+                let state = state.borrow();
+                state.conversation_owner_id == Some(row)
+                    && state.restore_thread_message == Some((row, message))
+            };
+            if waits {
+                app.global::<EmailReader>().invoke_ensure_body(row);
+            }
+            Ok(())
+        }
     }
 }
 
-/// The opened messages that an action took from the list.
+/// What a refresh of the list goes on from when opened messages are gone.
 pub(super) struct Taken {
-    /// The rows of their conversations.
+    /// The rows of the conversations that an action took opened messages from.
     conversations: Vec<i32>,
-    /// The marked one, and the rows that the list showed below and above it,
-    /// the nearest first.
-    marked: Option<(i32, Vec<i32>, Vec<i32>)>,
+    marked: Option<Marked>,
 }
 
-/// The opened messages among the rows `ids`, which an action took, before the
-/// list is without them.
+/// The opened message that was marked before a refresh of the list.
+struct Marked {
+    id: i32,
+    /// Its conversation.
+    row: i32,
+    /// An action took it.
+    acted_on: bool,
+    /// The rows below and above it, the nearest first.
+    below: Vec<i32>,
+    above: Vec<i32>,
+    /// Those that are messages of its conversation.
+    beside: Vec<i32>,
+}
+
+/// What the list goes on from, before a refresh takes the rows `ids`, which an
+/// action took, and others that are gone.
 pub(super) fn taken(state: &InboxState, ids: &[i32]) -> Taken {
     let places = ids.iter().filter_map(|id| state.opened_threads.place(*id));
     let conversations = places.map(|(row, _)| row).collect::<Vec<_>>();
-    let marked = state
-        .marked_message()
-        .map(|message| message.id)
-        .filter(|id| ids.contains(id));
-    let marked = marked.and_then(|marked| {
+    let marked = state.marked_message().map(|message| message.id);
+    let marked = marked.and_then(|id| {
+        let row = state.selected_id?;
         let rows = state.mail_list_entries.iter().filter(|row| !row.is_header);
         let mut above = rows.map(|row| row.email.id).collect::<Vec<_>>();
-        let at = above.iter().position(|id| *id == marked)?;
+        let at = above.iter().position(|row| *row == id)?;
         let below = above.split_off(at + 1);
         above.pop();
         above.reverse();
-        Some((state.selected_id?, below, above))
+        let beside = state.opened_threads.messages(row)?.iter();
+        Some(Marked {
+            id,
+            row,
+            acted_on: ids.contains(&id),
+            below,
+            above,
+            beside: beside.map(|message| message.id).collect(),
+        })
     });
     Taken {
         conversations,
         marked,
+    }
+}
+
+impl Marked {
+    /// The nearest of `rows` that the list still shows. The last message of a
+    /// conversation is the conversation's own row.
+    fn nearest(&self, state: &InboxState, rows: &[i32]) -> Option<i32> {
+        let single = state.opened_threads.messages(self.row).is_none();
+        rows.iter().find_map(|id| {
+            let listed = match single && self.beside.contains(id) {
+                true => self.row,
+                false => *id,
+            };
+            state.listed_row(listed).map(|_| listed)
+        })
     }
 }
 
@@ -317,25 +345,28 @@ impl Taken {
         self.conversations.contains(&row)
     }
 
-    /// Opens the row after the marked message, which is gone while its
-    /// conversation stays opened in the list. The user's choice to go back to
-    /// the list opens none.
+    /// Opens the row that took the place of the marked message, which an action
+    /// took or which is gone, while its conversation stays in the list. The
+    /// user's choice to go back to the list opens none.
     pub(super) fn go_on(
         self,
         app: &AppWindow,
         state: &Rc<RefCell<InboxState>>,
         runtime: &tokio::runtime::Handle,
     ) {
-        let Some((row, below, above)) = self.marked else {
+        let Some(marked) = self.marked else {
             return;
         };
         let (next, below, above) = {
             let state = state.borrow();
-            if state.opened_threads.messages(row).is_none() {
+            // Something else was opened or the conversation was closed since.
+            let stays = state.selected_id == Some(marked.row)
+                && state.opened_threads.marked == Some((marked.row, row_id(marked.id)));
+            if !stays || (!marked.acted_on && state.listed_row(marked.id).is_some()) {
                 return;
             }
-            let listed = |ids: Vec<i32>| ids.into_iter().find(|id| state.listed_row(*id).is_some());
-            let (below, above) = (listed(below), listed(above));
+            let below = marked.nearest(&state, &marked.below);
+            let above = marked.nearest(&state, &marked.above);
             (below.or(above), below, above)
         };
         if app.global::<AfterRemoval>().get_choice() == "list" {
@@ -352,9 +383,15 @@ impl Taken {
             return;
         }
         let Some(next) = next else {
+            state.borrow_mut().keep_marked();
             return;
         };
-        let place = state.borrow().opened_threads.place(next);
+        let place = {
+            let state = state.borrow();
+            let left = state.opened_threads.left;
+            let left = left.filter(|(row, _)| *row == next && *row == marked.row);
+            state.opened_threads.place(next).or(left)
+        };
         let opened = match place {
             Some(place) => select(app, state, runtime, place),
             None => {
@@ -362,8 +399,11 @@ impl Taken {
                 select_message(app, state, runtime, next)
             }
         };
+        state.borrow_mut().keep_marked();
         match opened {
-            Ok(()) if mail_shows(app) => app.invoke_mark_opened(next),
+            // What opens because another device took the one before it stays
+            // unread, as after a conversation.
+            Ok(()) if marked.acted_on && mail_shows(app) => app.invoke_mark_opened(next),
             Ok(()) => {}
             Err(error) => tracing::warn!(%error, "the next message could not be opened"),
         }
