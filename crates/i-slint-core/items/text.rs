@@ -1506,6 +1506,7 @@ impl Item for TextInput {
                     return KeyEventResult::EventIgnored;
                 }
 
+                self.align_to_text(&self.text(), self_rc);
                 // save real anchor/cursor for undo/redo
                 let (real_cursor, real_anchor) = {
                     let text = self.text();
@@ -1873,6 +1874,12 @@ pub(crate) fn mask_password(text: &str) -> SharedString {
     core::iter::repeat_n(PASSWORD_CHARACTER, text.chars().count()).collect()
 }
 
+/// The place in the masked `text` for one in `text` itself. A place within a letter or behind
+/// the end is no reason to fail, and goes on to the end of the letter or of the text.
+fn masked_byte_offset(text: &str, byte_offset: usize) -> usize {
+    text[..text.ceil_char_boundary(byte_offset)].chars().count() * PASSWORD_CHARACTER.len_utf8()
+}
+
 impl TextInputVisualRepresentation {
     /// If the given `TextInput` renders a password, then all characters in this `TextInputVisualRepresentation` are replaced
     /// with [`PASSWORD_CHARACTER`] and the selection/preedit-ranges/cursor position are adjusted.
@@ -1884,14 +1891,14 @@ impl TextInputVisualRepresentation {
         let text = &mut self.text;
         let fixup_range = |r: &mut core::ops::Range<usize>| {
             if !core::ops::Range::is_empty(r) {
-                r.start = text[..r.start].chars().count() * PASSWORD_CHARACTER.len_utf8();
-                r.end = text[..r.end].chars().count() * PASSWORD_CHARACTER.len_utf8();
+                r.start = masked_byte_offset(text, r.start);
+                r.end = masked_byte_offset(text, r.end);
             }
         };
         fixup_range(&mut self.preedit_range);
         fixup_range(&mut self.selection_range);
         if let Some(cursor_pos) = self.cursor_position.as_mut() {
-            *cursor_pos = text[..*cursor_pos].chars().count() * PASSWORD_CHARACTER.len_utf8();
+            *cursor_pos = masked_byte_offset(text, *cursor_pos);
         }
         self.text_without_password = Some(core::mem::replace(text, mask_password(text)));
     }
@@ -1913,7 +1920,7 @@ impl TextInputVisualRepresentation {
     /// This is the opposite of `map_byte_offset_from_byte_offset_in_visual_text`.
     pub fn map_byte_offset_from_actual_to_visual_text(&self, byte_offset: usize) -> usize {
         if let Some(text_without_password) = self.text_without_password.as_ref() {
-            text_without_password[..byte_offset].chars().count() * PASSWORD_CHARACTER.len_utf8()
+            masked_byte_offset(text_without_password, byte_offset)
         } else {
             byte_offset
         }
@@ -2232,6 +2239,8 @@ impl TextInput {
         self_rc: &ItemRc,
         trigger_callbacks: TextChangeNotify,
     ) {
+        // The change handler may not have run yet, as for undo
+        self.align_to_text(&self.text(), self_rc);
         let text: String = self.text().into();
         if text.is_empty() {
             return;
@@ -2356,6 +2365,7 @@ impl TextInput {
             return;
         }
 
+        self.align_to_text(&self.text(), self_rc);
         let (real_cursor, real_anchor) = {
             let text = self.text();
             (self.cursor_position(&text), self.anchor_position(&text))
@@ -2749,7 +2759,12 @@ impl TextInput {
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) -> (usize, TextCursorAffinity) {
-        window_adapter.renderer().text_input_byte_offset_for_position(self, self_rc, pos)
+        let (byte_offset, affinity) =
+            window_adapter.renderer().text_input_byte_offset_for_position(self, self_rc, pos);
+        // What is being composed shows, but isn't in the text yet
+        let composition = self.text_with_preedit().1;
+        let composed = byte_offset.saturating_sub(composition.start).min(composition.len());
+        (byte_offset - composed, affinity)
     }
 
     /// Whether what a user types goes into the text.
