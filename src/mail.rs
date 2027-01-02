@@ -5,7 +5,7 @@ use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
 use flectar_mail_core::repeated_text::RepeatedEnd;
 use flectar_mail_core::{
-    ArchiveAnswered, Core, DraftHold, NotArchived, ReminderChoice,
+    ArchiveAnswered, Core, DraftHold, NotArchived, Opened, ReminderChoice,
     calendar_subscriptions::{CalendarSubscription, Login},
     config::Paths,
     error::CoreError,
@@ -3322,9 +3322,37 @@ impl CoreMailSource {
     }
 
     /// Check a folder this device doesn't sync, as it's opened (#253).
-    pub async fn check_folder(&self, folder_id: i64) -> Result<(), String> {
+    pub async fn check_folder(&self, folder_id: i64) -> Result<Vec<i64>, String> {
         self.core
             .check_folder(folder_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Check the folders this device doesn't sync of what `scope` shows, in
+    /// the profile's accounts. One that needs a new sign-in is left alone
+    /// unless the user `asked` for its mail. Returns the folders to check.
+    pub async fn check_opened(&self, scope: Scope, asked: bool) -> Result<Vec<i64>, String> {
+        let mut accounts = self.profile_accounts().map(|accounts| accounts.to_vec());
+        let opened = match scope {
+            Scope::Folder(folder_id) => Opened::Folder(folder_id),
+            Scope::Unified(mailbox) => Opened::Mailbox(standard_mailbox_view(mailbox)),
+            Scope::Account {
+                account_id,
+                mailbox,
+            } => {
+                let hidden = accounts.is_some_and(|shown| !shown.contains(&account_id));
+                accounts = Some(if hidden { Vec::new() } else { vec![account_id] });
+                Opened::Mailbox(standard_mailbox_view(mailbox))
+            }
+            Scope::Important
+            | Scope::Other
+            | Scope::Snoozed
+            | Scope::Scheduled
+            | Scope::Label { .. } => return Ok(Vec::new()),
+        };
+        self.core
+            .check_opened(opened, accounts, asked)
             .await
             .map_err(|error| error.to_string())
     }
@@ -9364,6 +9392,66 @@ mod search_pagination_adapter_tests {
             .await
             .unwrap();
         assert!(source.core.oldest_first_lists().await.unwrap().is_empty());
+    }
+
+    /// Opening Archive, Trash or Spam checks what this device leaves out of
+    /// its sync, from an account's own row and from that of all accounts, as
+    /// opening a folder does. A profile's row leaves other accounts alone.
+    #[tokio::test]
+    async fn opening_a_mailbox_checks_its_folders_that_do_not_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_with_27_threads(dir.path()).await;
+        source
+            .core
+            .db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                       incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+                     SELECT 2, 'two@example.test', provider, auth_kind, 'two', incoming_host,
+                       incoming_port, smtp_host, smtp_port, created_at, 'imap', settings_json
+                     FROM accounts WHERE id = 1;
+                     UPDATE accounts SET mail_protocol = 'imap', settings_json = json_set(
+                       settings_json, '$.unsyncedFolders',
+                       json('[\"Archive\", \"Junk\", \"Trash\", \"Lists\"]'));
+                     INSERT INTO folders (id, account_id, path, role) VALUES
+                       (101, 1, 'Archive', 'archive'), (102, 1, 'Junk', 'spam'),
+                       (103, 1, 'Trash', 'trash'), (104, 1, 'Lists', NULL),
+                       (105, 1, 'Projects', NULL), (201, 2, 'Archive', 'archive');",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let of = |account_id, mailbox| Scope::Account {
+            account_id,
+            mailbox,
+        };
+        for (scope, expected) in [
+            (of(1, StandardMailbox::Archive), vec![101]),
+            (of(1, StandardMailbox::Spam), vec![102]),
+            (of(1, StandardMailbox::Trash), vec![103]),
+            (of(2, StandardMailbox::Archive), vec![201]),
+            (Scope::Unified(StandardMailbox::Archive), vec![101, 201]),
+            (Scope::Unified(StandardMailbox::Trash), vec![103]),
+            (Scope::Folder(104), vec![104]),
+            // These sync, or are no folder.
+            (Scope::Folder(105), vec![]),
+            (Scope::UNIFIED_INBOX, vec![]),
+            (Scope::Unified(StandardMailbox::Starred), vec![]),
+        ] {
+            assert_eq!(
+                source.check_opened(scope, true).await.unwrap(),
+                expected,
+                "{scope}"
+            );
+        }
+        source.set_profile_accounts(Some(vec![2]));
+        let archive = Scope::Unified(StandardMailbox::Archive);
+        assert_eq!(source.check_opened(archive, true).await.unwrap(), [201]);
+        for hidden in [of(1, StandardMailbox::Archive), Scope::Folder(104)] {
+            assert_eq!(source.check_opened(hidden, true).await.unwrap(), [0; 0]);
+        }
     }
 
     #[tokio::test]
