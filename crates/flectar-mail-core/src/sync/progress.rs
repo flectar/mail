@@ -50,11 +50,12 @@ pub(crate) fn moved() {
 }
 
 /// Runs `work`, which sets limits of its own and may take long, such as a
-/// large download.
+/// large download. Within such work it changes nothing.
 pub(crate) async fn own_limits<F: Future>(work: F) -> F::Output {
-    change(|place| place.since = None);
+    let mut before = None;
+    change(|place| before = place.since.take());
     let done = work.await;
-    change(|place| place.since = Some(Instant::now()));
+    change(|place| place.since = before.map(|_| Instant::now()));
     done
 }
 
@@ -122,6 +123,22 @@ mod tests {
             Ok(7)
         });
         assert_eq!(check.await.unwrap(), 7);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn work_with_limits_of_its_own_keeps_them_to_its_end() {
+        let check = watched(1, async {
+            own_limits(async {
+                own_limits(tokio::time::sleep(LIMIT)).await;
+                tokio::time::sleep(3 * LIMIT).await;
+            })
+            .await;
+            std::future::pending::<Result<()>>().await
+        });
+        let started = Instant::now();
+        assert!(check.await.is_err());
+        // It is watched again after all of it.
+        assert_eq!(started.elapsed(), 5 * LIMIT);
     }
 
     #[tokio::test(start_paused = true)]
