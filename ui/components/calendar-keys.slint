@@ -9,6 +9,8 @@ export global CalendarKeys {
     pure callback target(CalendarGrid, CalendarStop, CalendarMove) -> CalendarStop;
     pure callback month-place([CalendarDay], string) -> int;
     pure callback list-place([CalendarEventRow], CalendarEventRow, int) -> int;
+    // The event that the editor just saved, or 0.
+    in-out property <int> saved;
 }
 
 // The days of the month, or the days and events of the day and week views, as
@@ -50,6 +52,9 @@ export component CalendarGridKeys inherits FocusVisibleScope {
     private property <bool> to-reveal: false;
     // The day of an event that the mouse chose is still to be selected.
     private property <bool> waits: false;
+    // Another day was selected while the keyboard was elsewhere, and Tab comes
+    // to its first event.
+    private property <bool> fresh: false;
 
     // The events are listed anew, or another week shows.
     private property <bool> ready: root.cursor.iso-date != "";
@@ -102,7 +107,7 @@ export component CalendarGridKeys inherits FocusVisibleScope {
 
     // On the day that is selected, where the keyboard isn't there already.
     function enter() {
-        if root.cursor.iso-date == root.selected-date && root.item >= 0 {
+        if !root.fresh && root.cursor.iso-date == root.selected-date && root.item >= 0 {
             // The hours may have scrolled away from it.
             root.reveal();
             return;
@@ -117,6 +122,7 @@ export component CalendarGridKeys inherits FocusVisibleScope {
             // Back from the menu.
             root.select();
             if self.reached-by-tab || root.item < 0 { root.enter(); }
+            root.fresh = false;
         } else {
             root.send();
         }
@@ -131,9 +137,27 @@ export component CalendarGridKeys inherits FocusVisibleScope {
         root.waits = kind != CalendarStopKind.day && date != root.selected-date;
         root.to-reveal = false;
         root.by-key = false;
+        root.fresh = false;
         root.settle(CalendarMove.stay);
         self.focus();
         self.pointer-activated();
+    }
+
+    // Another part of the app selected a day. The keyboard goes to the event
+    // that was saved there, or else to the day.
+    public function follow(saved: int) {
+        if root.unsent { return; }
+        root.cursor = {
+            iso-date: root.selected-date,
+            kind: saved != 0 ? CalendarStopKind.event : CalendarStopKind.day,
+            event: { id: saved },
+            minutes: -1,
+            item: -1,
+        };
+        root.waits = false;
+        root.fresh = saved == 0 && !self.has-focus;
+        root.to-reveal = root.by-key;
+        root.settle(saved != 0 ? CalendarMove.saved : CalendarMove.stay);
     }
 
     public function select() {

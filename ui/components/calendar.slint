@@ -5,7 +5,7 @@ import { Button } from "button.slint";
 import { MenuButton } from "menu-button.slint";
 import { Tabs } from "tabs.slint";
 import { NewEventDrag } from "new-event-drag.slint";
-import { CalendarGridKeys, EventListKeys } from "calendar-keys.slint";
+import { CalendarGridKeys, CalendarKeys, EventListKeys } from "calendar-keys.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { CalendarFiles } from "../calendar-files.slint";
 import { CalendarSubscriptions } from "../calendar-subscriptions.slint";
@@ -622,6 +622,14 @@ export component FunctionalCalendarView inherits Rectangle {
     }
     // Where the keyboard is among the days and events.
     private property <CalendarStop> cursor: { minutes: -1, item: -1 };
+    // A save, Today and the small month select a day too, and the keyboard goes
+    // along.
+    private property <string> followed: root.selected-date + "/" + CalendarKeys.saved;
+    changed followed => {
+        let saved = CalendarKeys.saved;
+        CalendarKeys.saved = 0;
+        if root.cursor.iso-date != "" && (saved != 0 || root.cursor.iso-date != root.selected-date) { grid-keys.follow(saved); }
+    }
     // On a phone it was last in the events below the month.
     private property <bool> in-day-events: false;
     private property <int> month-asked;

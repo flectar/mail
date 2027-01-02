@@ -307,6 +307,10 @@ pub(crate) fn install(
             &inbox_for_calendar_save.borrow().connected_accounts,
         );
         apply_calendar(&app, &calendar, today);
+        // The keyboard goes to it.
+        if let Ok(id) = i32::try_from(saved.id) {
+            app.global::<crate::CalendarKeys>().set_saved(id);
+        }
         editing_event_for_save.set(None);
         editing_occurrence_for_save.set(None);
         editing_opened_for_save.replace(None);

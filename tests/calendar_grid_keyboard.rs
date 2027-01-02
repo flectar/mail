@@ -507,6 +507,15 @@ impl Page {
         });
     }
 
+    /// The app selects a day on its own, with what it just saved.
+    fn selects(&self, day: u32, saved: i32) {
+        let keys = self.ui.global::<CalendarKeys>();
+        load(&self.ui, &self.events.borrow(), december(day));
+        keys.set_saved(saved);
+        self.wait(20);
+        self.draw(None);
+    }
+
     fn take_asked(&self) -> Vec<String> {
         self.asked.take()
     }
@@ -974,4 +983,43 @@ fn a_click_on_an_event_selects_its_day() {
     assert_eq!(page.take_asked(), ["select 2026-12-14"]);
     page.key(Key::DownArrow);
     assert_eq!(page.at(), "Stand-up");
+}
+
+/// A save, Today and the small month select a day, and the keyboard goes along.
+#[test]
+fn the_keyboard_follows_the_selected_day() {
+    let page = Page::by_tab("week", false);
+    page.key(Key::DownArrow);
+    page.key(Key::DownArrow);
+    assert_eq!(page.at(), "Wrap-up");
+    // It is moved to Wednesday.
+    page.events.borrow_mut()[2].from = december(16);
+    page.selects(16, 2);
+    assert_eq!(page.at(), "Wrap-up");
+    page.key(Key::UpArrow);
+    assert_eq!(page.at(), "Review");
+    // A new one, and one in a calendar that doesn't show.
+    let lunch = event(31, "Lunch", 17, 1, Some(12 * 60));
+    page.events.borrow_mut().push(lunch);
+    page.selects(17, 31);
+    assert_eq!(page.at(), "Lunch");
+    page.selects(18, 99);
+    assert_eq!(page.at(), "December 18");
+    page.selects(14, 0);
+    assert_eq!(page.at(), "December 14");
+    // Tab comes to the first event of the day that was selected meanwhile.
+    page.key(Key::Tab);
+    page.selects(16, 0);
+    page.tab_in();
+    assert_eq!(page.at(), "Review");
+    assert!(page.take_asked().is_empty());
+}
+
+#[test]
+fn the_keyboard_follows_the_selected_day_in_the_month() {
+    let page = Page::by_tab("month", false);
+    page.selects(21, 5);
+    assert_eq!(page.at(), "December 21");
+    page.key(Key::RightArrow);
+    assert_eq!(page.take_asked(), ["select 2026-12-22"]);
 }

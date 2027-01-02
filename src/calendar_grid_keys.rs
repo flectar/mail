@@ -86,6 +86,10 @@ pub(crate) fn target(grid: CalendarGrid, at: CalendarStop, to: CalendarMove) -> 
     let place = match to {
         CalendarMove::Stay => here,
         CalendarMove::Enter => last.min(1),
+        CalendarMove::Saved => stops
+            .iter()
+            .position(|stop| stop.kind == Kind::Event && stop.event.id == at.event.id)
+            .unwrap_or(0),
         CalendarMove::Up => here.saturating_sub(1),
         CalendarMove::Down => (here + 1).min(last),
     };
