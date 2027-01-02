@@ -9,8 +9,10 @@ export global CalendarKeys {
     pure callback target(CalendarGrid, CalendarStop, CalendarMove) -> CalendarStop;
     pure callback month-place([CalendarDay], string) -> int;
     pure callback list-place([CalendarEventRow], CalendarEventRow, int) -> int;
-    // The event that the editor just saved, or 0.
+    // The event that the editor just saved, or 0, and for one date of a series
+    // its RECURRENCE-ID.
     in-out property <int> saved;
+    in-out property <string> saved-date;
 }
 
 // The days of the month, or the days and events of the day and week views, as
@@ -147,12 +149,12 @@ export component CalendarGridKeys inherits FocusVisibleScope {
 
     // Another part of the app selected a day. The keyboard goes to the event
     // that was saved there, or else to the day.
-    public function follow(saved: int) {
+    public function follow(saved: int, saved-date: string) {
         if root.unsent { return; }
         root.cursor = {
             iso-date: root.selected-date,
             kind: saved != 0 ? CalendarStopKind.event : CalendarStopKind.day,
-            event: { id: saved },
+            event: { id: saved, recurrence-id: saved-date },
             minutes: -1,
             item: -1,
         };

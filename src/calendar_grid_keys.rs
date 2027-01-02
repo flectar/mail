@@ -86,9 +86,13 @@ pub(crate) fn target(grid: CalendarGrid, at: CalendarStop, to: CalendarMove) -> 
     let place = match to {
         CalendarMove::Stay => here,
         CalendarMove::Enter => last.min(1),
-        CalendarMove::Saved => stops
-            .iter()
-            .position(|stop| stop.kind == Kind::Event && stop.event.id == at.event.id)
+        // An edit of a whole series can name its dates anew.
+        CalendarMove::Saved => found
+            .or_else(|| {
+                let of_series =
+                    |stop: &CalendarStop| stop.kind == Kind::Event && stop.event.id == at.event.id;
+                stops.iter().position(of_series)
+            })
             .unwrap_or(0),
         CalendarMove::Up => here.saturating_sub(1),
         CalendarMove::Down => (here + 1).min(last),

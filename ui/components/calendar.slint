@@ -629,7 +629,7 @@ export component FunctionalCalendarView inherits Rectangle {
     changed followed => {
         let saved = CalendarKeys.saved;
         CalendarKeys.saved = 0;
-        if root.cursor.iso-date != "" && (saved != 0 || root.cursor.iso-date != root.selected-date) { grid-keys.follow(saved); }
+        if root.cursor.iso-date != "" && (saved != 0 || root.cursor.iso-date != root.selected-date) { grid-keys.follow(saved, CalendarKeys.saved-date); }
     }
     // On a phone it was last in the events below the month.
     private property <bool> in-day-events: false;

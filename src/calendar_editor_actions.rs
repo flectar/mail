@@ -309,7 +309,10 @@ pub(crate) fn install(
         apply_calendar(&app, &calendar, today);
         // The keyboard goes to it.
         if let Ok(id) = i32::try_from(saved.id) {
-            app.global::<crate::CalendarKeys>().set_saved(id);
+            let keys = app.global::<crate::CalendarKeys>();
+            let date = occurrence.map(|occurrence| occurrence.to_string());
+            keys.set_saved_date(date.unwrap_or_default().into());
+            keys.set_saved(id);
         }
         editing_event_for_save.set(None);
         editing_occurrence_for_save.set(None);

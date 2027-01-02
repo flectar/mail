@@ -557,9 +557,10 @@ impl Page {
     }
 
     /// The app selects a day on its own, with what it just saved.
-    fn selects(&self, day: u32, saved: i32) {
+    fn selects(&self, day: u32, saved: i32, date: &str) {
         let keys = self.ui.global::<CalendarKeys>();
         load(&self.ui, &self.events.borrow(), december(day));
+        keys.set_saved_date(date.into());
         keys.set_saved(saved);
         self.wait(20);
         self.draw(None);
@@ -1063,22 +1064,22 @@ fn the_keyboard_follows_the_selected_day() {
     assert_eq!(page.at(), "Wrap-up");
     // It is moved to Wednesday.
     page.events.borrow_mut()[2].from = december(16);
-    page.selects(16, 2);
+    page.selects(16, 2, "2000");
     assert_eq!(page.at(), "Wrap-up");
     page.key(Key::UpArrow);
     assert_eq!(page.at(), "Review");
     // A new one, and one in a calendar that doesn't show.
     let lunch = event(31, "Lunch", 17, 1, Some(12 * 60));
     page.events.borrow_mut().push(lunch);
-    page.selects(17, 31);
+    page.selects(17, 31, "");
     assert_eq!(page.at(), "Lunch");
-    page.selects(18, 99);
+    page.selects(18, 99, "");
     assert_eq!(page.at(), "December 18");
-    page.selects(14, 0);
+    page.selects(14, 0, "");
     assert_eq!(page.at(), "December 14");
     // Tab comes to the first event of the day that was selected meanwhile.
     page.key(Key::Tab);
-    page.selects(16, 0);
+    page.selects(16, 0, "");
     page.tab_in();
     assert_eq!(page.at(), "Review");
     assert!(page.take_asked().is_empty());
@@ -1087,7 +1088,7 @@ fn the_keyboard_follows_the_selected_day() {
 #[test]
 fn the_keyboard_follows_the_selected_day_in_the_month() {
     let page = Page::by_tab("month", false);
-    page.selects(21, 5);
+    page.selects(21, 5, "");
     assert_eq!(page.at(), "December 21");
     page.key(Key::RightArrow);
     assert_eq!(page.take_asked(), ["select 2026-12-22"]);
@@ -1198,4 +1199,28 @@ fn a_click_on_a_long_event_selects_the_day_under_it() {
     page.wait(20);
     assert!(page.details_of());
     assert_eq!(page.take_asked(), ["select 2026-11-30"]);
+}
+
+/// One date of a daily series moves to a day that has its own, which comes
+/// first there. Once the whole series moves, its dates have other names.
+#[test]
+fn the_keyboard_follows_one_date_of_a_series() {
+    let page = Page::new("week", false);
+    let daily = |day: u32| {
+        let mut date = event(61, "Daily", day, 1, Some(9 * 60));
+        date.row.recurrence_id = format!("{day}").into();
+        date
+    };
+    let mut dates: Vec<_> = (14..18).map(daily).collect();
+    dates[0].from = december(16);
+    dates[0].start = Some(14 * 60);
+    dates[0].row.title = "Daily, moved".into();
+    *page.events.borrow_mut() = vec![event(1, "Fair", 14, 2, None)];
+    page.sync();
+    page.tab_in();
+    *page.events.borrow_mut() = dates;
+    page.selects(16, 61, "14");
+    assert_eq!(page.at(), "Daily, moved");
+    page.selects(17, 61, "99");
+    assert_eq!(page.at(), "Daily");
 }
