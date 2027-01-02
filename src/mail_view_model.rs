@@ -882,7 +882,7 @@ pub(super) fn render_current(
             let windows = crate::reader_window::open_threads();
             #[cfg(not(desktop))]
             let windows = Vec::new();
-            let colors = crate::message_appearance::EmailAppearance::from_app(app);
+            let colors = crate::message_appearance::EmailAppearance::of_setting(app);
             core.repeated_ends
                 .show(thread_id, row.message_id, &windows, colors);
         }

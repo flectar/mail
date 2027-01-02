@@ -302,7 +302,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
     }
 
     let backend = state.email_renderer.borrow().backend();
-    let appearance = EmailAppearance::from_app(app);
+    let appearance = EmailAppearance::of_setting(app);
     let (width, height) = email_viewport_size(&ReaderRef::main(app));
     let scale = app.window().scale_factor();
     for message in &state.conversation_messages {
@@ -395,8 +395,46 @@ pub(super) fn rows(state: &InboxState, viewport_width: f32) -> Vec<KeptRow> {
         .collect()
 }
 
+/// Paint the messages kept open as the window shows other parts of them, and
+/// as the colors that messages show in change.
+pub(super) fn install(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
+    let messages = app.global::<OpenMessages>();
+    let (app_weak, regions) = (app.as_weak(), Rc::clone(state));
+    messages.on_region(move |index, start, height| {
+        let (Some(app), Ok(index)) = (app_weak.upgrade(), usize::try_from(index)) else {
+            return;
+        };
+        let Ok(mut state) = regions.try_borrow_mut() else {
+            return;
+        };
+        set_region(&mut state, index, start, height);
+        if paint(&app, &mut state) {
+            refresh_thread_rows(&app, &state);
+        }
+    });
+    let (app_weak, colored) = (app.as_weak(), Rc::clone(state));
+    messages.on_recolor(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Ok(mut state) = colored.try_borrow_mut() else {
+            return;
+        };
+        let appearance = EmailAppearance::of_setting(&app);
+        if let Some(core) = &state.core {
+            core.repeated_ends.set_appearance(appearance);
+        }
+        for message in &mut state.kept.kept {
+            message.renderer.set_appearance(appearance);
+        }
+        if paint(&app, &mut state) {
+            refresh_thread_rows(&app, &state);
+        }
+    });
+}
+
 /// The part of a kept message's body in view changed.
-pub(super) fn set_region(state: &mut InboxState, index: usize, start: f32, height: f32) {
+fn set_region(state: &mut InboxState, index: usize, start: f32, height: f32) {
     let Some(id) = state
         .conversation_messages
         .get(index)

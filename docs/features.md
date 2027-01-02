@@ -1087,6 +1087,8 @@ inbox more room when you need it.
 
 Message appearance can follow the app theme or stay light or dark independently.
 It uses your selected color palette for HTML, plain text, and Reader mode.
+**Original** shows every message in its sender's colors, on white where the
+sender chose no background, also while the app is dark.
 
 Formatted mail follows the sender's reading direction and alignment. When
 the sender asks for automatic direction, a paragraph or table cell can
@@ -1146,7 +1148,9 @@ when the original message isn't on the device.
 
 To temporarily show the sender's original colors, use the contrast icon between
 Find and Reader mode in the desktop message toolbar, or choose **Show original
-colors** from the message's three-dot menu on any screen size.
+colors** from the message's three-dot menu on any screen size. If Message
+appearance is set to **Original**, both show the message in the app's colors
+instead. The next message opens as the setting says.
 
 A message's subject can be selected and copied like its text, and right-clicking
 it offers **Copy** for the whole subject. Right-click the sender for **Copy email

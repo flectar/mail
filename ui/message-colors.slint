@@ -1,22 +1,44 @@
 import { AppTheme } from "design-system.slint";
 
+// The colors a message shows in.
+export struct MessageLook {
+    // Its sender's.
+    original: bool,
+    dark: bool,
+    background: color,
+    foreground: color,
+    link: color,
+}
+
 // Inspecting a sender's design never changes the next message's appearance.
 export global MessageColors {
+    // "system", "light", "dark" or "original", as Settings has it.
     in-out property <string> preference: "system";
-    in-out property <bool> original: false;
-    out property <bool> dark: !original && (preference == "dark"
-        || (preference == "system" && AppTheme.dark));
-    out property <color> background: original ? white
-        : dark ? AppTheme.dark-surface : AppTheme.light-surface;
-    out property <color> foreground: original ? #202120
-        : dark ? AppTheme.dark-text : AppTheme.light-text;
-    out property <color> link: dark ? AppTheme.dark-link : AppTheme.light-link;
+    // The open message shows the other way round: in its sender's colors, or
+    // in the app's where the preference is "original".
+    in-out property <bool> switched: false;
+
+    pure function look(original: bool) -> MessageLook {
+        if original {
+            return { original: true, dark: false, background: white, foreground: #202120, link: AppTheme.light-link };
+        }
+        if preference == "dark" || (preference != "light" && AppTheme.dark) {
+            return { original: false, dark: true, background: AppTheme.dark-surface, foreground: AppTheme.dark-text, link: AppTheme.dark-link };
+        }
+        return { original: false, dark: false, background: AppTheme.light-surface, foreground: AppTheme.light-text, link: AppTheme.light-link };
+    }
+
+    // As the setting says, which every message but the open one shows in.
+    out property <MessageLook> setting: root.look(preference == "original");
+    // The open message's.
+    out property <MessageLook> shown: root.look((preference == "original") != switched);
+    out property <bool> original: shown.original;
+    out property <bool> dark: shown.dark;
+    out property <color> background: shown.background;
+    out property <color> foreground: shown.foreground;
     callback refresh();
     callback choose(string);
-    changed preference => { self.original = false; self.refresh(); }
-    changed original => { self.refresh(); }
-    changed dark => { self.refresh(); }
-    changed background => { self.refresh(); }
-    changed foreground => { self.refresh(); }
-    changed link => { self.refresh(); }
+    changed preference => { self.switched = false; self.refresh(); }
+    changed shown => { self.refresh(); }
+    changed setting => { self.refresh(); }
 }

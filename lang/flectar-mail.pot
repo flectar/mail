@@ -13936,10 +13936,13 @@ msgid "Apple shows the app in the style of macOS and iOS."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Choose the background and text colors used to read messages."
+msgid ""
+"Choose the background and text colors used to read messages. Original keeps "
+"the sender's colors."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Follow app theme"
 msgstr ""
 
@@ -18859,11 +18862,11 @@ msgid "Repair text encoding"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Use message appearance"
+msgid "Show original colors"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Show original colors"
+msgid "Use message appearance"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

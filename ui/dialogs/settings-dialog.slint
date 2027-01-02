@@ -2298,14 +2298,15 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Message appearance");
-                                            description: @tr("Choose the background and text colors used to read messages.");
-                                            choices: [@tr("Follow app theme"), @tr("Light"), @tr("Dark")];
+                                            description: @tr("Choose the background and text colors used to read messages. Original keeps the sender's colors.");
+                                            choices: [@tr("Follow app theme"), @tr("Light"), @tr("Dark"), @tr("message view" => "Original")];
                                             selected-index: MessageColors.preference == "light" ? 1
-                                                : MessageColors.preference == "dark" ? 2 : 0;
+                                                : MessageColors.preference == "dark" ? 2
+                                                : MessageColors.preference == "original" ? 3 : 0;
                                             title-color: root.body-text;
                                             description-color: root.secondary-text;
                                             selected(index, value) => {
-                                                MessageColors.choose(index == 1 ? "light" : index == 2 ? "dark" : "system");
+                                                MessageColors.choose(index == 1 ? "light" : index == 2 ? "dark" : index == 3 ? "original" : "system");
                                             }
                                         }
                                     }

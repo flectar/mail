@@ -668,7 +668,7 @@ pub(super) fn register_settings_preference_callbacks(
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        if flectar_mail_core::models::MessageAppearance::parse(&preference).is_none() {
+        if !flectar_mail_core::models::Settings::default().set_message_colors(&preference) {
             return;
         }
         let colors = app.global::<MessageColors>();
