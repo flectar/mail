@@ -1336,7 +1336,8 @@ To make an event at a time you choose, press the mouse on a free hour of the day
 or week view and drag to its end, in steps of a quarter of an hour. The hours
 scroll on at the edge. The event editor opens with these times once you let go,
 and Escape gives the drag up. A double click on a free hour, or a finger held on
-it on a tablet, opens the editor there for an hour.
+it on a tablet, opens the editor there for an hour. A click on a free hour of
+the week view selects its day, where **New event** then starts.
 
 Right-click an event in any of these views, or hold a finger on it, to edit,
 duplicate or delete it. In the agenda the menu key and Shift+F10 open the same
