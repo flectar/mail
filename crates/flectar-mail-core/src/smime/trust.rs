@@ -12,8 +12,10 @@ mod windows;
 
 #[cfg(target_os = "macos")]
 pub(super) use macos::local;
+#[cfg(all(test, windows))]
+pub(super) use windows::tests::{policy as trial_policy, signing_chain as trial_chain};
 #[cfg(windows)]
-pub(super) use windows::local;
+pub(super) use windows::{local, signing_chain};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(super) fn local(_: &[u8], _: &[Vec<u8>]) -> CertificateStatus {

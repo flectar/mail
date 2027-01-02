@@ -25,7 +25,19 @@ pub(in crate::smime) fn local(leaf: &[u8], issuers: &[Vec<u8>]) -> CertificateSt
         return CertificateStatus::Unavailable;
     };
     // SAFETY: null selects HCCE_CURRENT_USER. The message cannot set anchors.
-    unsafe { evaluate(leaf, &store, null_mut()) }
+    unsafe { evaluate(leaf, &store, null_mut(), None) }
+}
+
+/// Capture only public intermediate certificates from the accepted path.
+/// The personal store supplies the leaf. The system supplies its issuers.
+pub(in crate::smime) fn signing_chain(leaf: &[u8]) -> Result<Vec<Vec<u8>>, CertificateStatus> {
+    let store = Store::new(&[]).ok_or(CertificateStatus::Unavailable)?;
+    let mut path = Vec::new();
+    // SAFETY: null selects the default current-user chain engine.
+    match unsafe { evaluate(leaf, &store, null_mut(), Some(&mut path)) } {
+        CertificateStatus::Accepted => Ok(path),
+        status => Err(status),
+    }
 }
 
 struct Store(HCERTSTORE);
@@ -74,7 +86,12 @@ impl Drop for Store {
 
 /// # Safety
 /// `engine` must be a live chain engine or the default engine (null).
-unsafe fn evaluate(leaf: &[u8], store: &Store, engine: HCERTCHAINENGINE) -> CertificateStatus {
+unsafe fn evaluate(
+    leaf: &[u8],
+    store: &Store,
+    engine: HCERTCHAINENGINE,
+    outgoing: Option<&mut Vec<Vec<u8>>>,
+) -> CertificateStatus {
     let mut usage = szOID_PKIX_KP_EMAIL_PROTECTION.cast_mut();
     let mut strong = CERT_STRONG_SIGN_PARA {
         cbSize: size_of::<CERT_STRONG_SIGN_PARA>() as u32,
@@ -134,25 +151,64 @@ unsafe fn evaluate(leaf: &[u8], store: &Store, engine: HCERTCHAINENGINE) -> Cert
             CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE, chain, &policy, &mut status);
         // EXCLUDE_ROOT doesn't check the signer if it is itself a root.
         // The first element of the first simple chain is the end certificate.
-        let issued = ((*chain).cChain > 0)
+        let issued = ((*chain).cChain > 0 && !(*chain).rgpChain.is_null())
             .then(|| (*(*chain).rgpChain).as_ref())
             .flatten()
-            .filter(|first| first.cElement > 1);
+            .filter(|first| first.cElement > 1 && !first.rgpElement.is_null());
         let signer_checked = issued
             .and_then(|first| (*first.rgpElement).as_ref())
             .and_then(|signer| signer.pRevocationInfo.as_ref())
             .is_some_and(|info| info.dwRevocationResult == 0);
-        let has_issuer = issued.is_some();
-        CertFreeCertificateChain(chain);
-        if checked == 0 {
-            return CertificateStatus::Unavailable;
-        }
         // A successful call only says that Windows evaluated the policy.
-        match classify(errors, status.dwError as i32, signer_checked) {
-            CertificateStatus::RevocationUnknown if !has_issuer => CertificateStatus::Unavailable,
-            status => status,
-        }
+        let result = if checked == 0 {
+            CertificateStatus::Unavailable
+        } else {
+            classify(errors, status.dwError as i32, signer_checked)
+        };
+        let result = match (result, outgoing) {
+            (CertificateStatus::RevocationUnknown, _) if issued.is_none() => {
+                CertificateStatus::Unavailable
+            }
+            (CertificateStatus::Accepted, Some(output)) => {
+                let path = issued
+                    .filter(|_| (*chain).cChain == 1)
+                    .and_then(|first| intermediate_bytes(first));
+                if let Some(path) = path {
+                    *output = path;
+                    result
+                } else {
+                    CertificateStatus::Unavailable
+                }
+            }
+            _ => result,
+        };
+        CertFreeCertificateChain(chain);
+        result
     }
+}
+
+/// # Safety
+/// `first` and all its elements must belong to a live Windows chain context.
+unsafe fn intermediate_bytes(first: &CERT_SIMPLE_CHAIN) -> Option<Vec<Vec<u8>>> {
+    // Leaf first, root last. Match the signer's six-intermediate limit.
+    if !(2..=8).contains(&first.cElement) || first.rgpElement.is_null() {
+        return None;
+    }
+    let mut path = Vec::new();
+    for index in 1..first.cElement - 1 {
+        // SAFETY: Windows provides cElement pointers. Each certificate's
+        // encoded bytes are borrowed only until we copy them here.
+        let der = unsafe {
+            let item = (*first.rgpElement.add(index as usize)).as_ref()?;
+            let cert = item.pCertContext.as_ref()?;
+            if cert.pbCertEncoded.is_null() || !(1..=64 * 1024).contains(&cert.cbCertEncoded) {
+                return None;
+            }
+            std::slice::from_raw_parts(cert.pbCertEncoded, cert.cbCertEncoded as usize)
+        };
+        path.push(der.to_vec());
+    }
+    Some(path)
 }
 
 fn classify(errors: u32, policy: i32, signer_checked: bool) -> CertificateStatus {
@@ -287,7 +343,21 @@ pub(super) mod tests {
         );
     }
 
-    pub(in crate::smime::trust) fn policy(
+    pub(in crate::smime) fn signing_chain(leaf: &[u8]) -> Result<Vec<Vec<u8>>, CertificateStatus> {
+        let roots = Store::new(&[sample("root.der")]).unwrap();
+        let engine = Engine::exclusive(&roots);
+        let store = Store::new(&[sample("issuer.der")]).unwrap();
+        add_list(&store, "root.crl");
+        add_list(&store, "issuer.crl");
+        let mut path = Vec::new();
+        // SAFETY: the isolated engine and its anchors live through this call.
+        match unsafe { evaluate(leaf, &store, engine.0, Some(&mut path)) } {
+            Accepted => Ok(path),
+            status => Err(status),
+        }
+    }
+
+    pub(in crate::smime) fn policy(
         case: &str,
         _: &str,
         leaf: &[u8],
@@ -308,6 +378,6 @@ pub(super) mod tests {
             );
         }
         // SAFETY: our engine and its anchors live through this call.
-        unsafe { evaluate(leaf, &store, engine.0) }
+        unsafe { evaluate(leaf, &store, engine.0, None) }
     }
 }

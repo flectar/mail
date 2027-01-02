@@ -10,14 +10,21 @@ use der::{
     oid::db::rfc5912::{ID_EC_PUBLIC_KEY, RSA_ENCRYPTION, SECP_256_R_1},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use x509_cert::{Certificate, ext::pkix::BasicConstraints};
+use x509_cert::{
+    Certificate,
+    ext::pkix::{BasicConstraints, KeyUsage},
+};
 
+#[cfg(any(test, windows))]
+mod cng;
 mod detached;
 #[cfg(test)]
 mod hosted;
 mod message;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub mod windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SigningAlgorithm {
@@ -34,6 +41,7 @@ pub enum SigningError {
     WrongUsage,
     Policy(CertificateStatus),
     Unsupported,
+    Busy,
     Unavailable,
     Cancelled,
     Failed,
@@ -94,22 +102,7 @@ fn sign_with(
     let leaf = identity.certificate_der();
     let issuers = identity.intermediates();
     let cert = certificate(leaf)?;
-    let tbs = cert.tbs_certificate();
-    let (addresses, _) = signer::addresses(&cert)?;
-    if !addresses.iter().any(|a| a.eq_ignore_ascii_case(&sender)) {
-        return Err(SigningError::WrongSender);
-    }
-    let validity = tbs.validity();
-    if now.as_secs() < validity.not_before.to_unix_duration().as_secs()
-        || now.as_secs() > validity.not_after.to_unix_duration().as_secs()
-    {
-        return Err(SigningError::Policy(CertificateStatus::OutsideDates));
-    }
-    let usage = signer::signing_usage(&cert)?;
-    if is_ca(&cert)? {
-        return Err(SigningError::WrongUsage);
-    }
-    let algorithm = algorithm(&cert)?;
+    let (algorithm, usage) = eligible(&cert, &sender, now)?;
     let chain = intermediates(&cert, issuers)?;
     let status = trust::evaluate(
         trust::Binding::Signer,
@@ -147,6 +140,30 @@ fn sign_with(
         return Err(SigningError::Failed);
     }
     Ok((id, wire))
+}
+
+fn eligible(
+    cert: &Certificate,
+    sender: &str,
+    now: Duration,
+) -> Result<(SigningAlgorithm, Option<KeyUsage>)> {
+    let tbs = cert.tbs_certificate();
+    let (addresses, _) = signer::addresses(cert)?;
+    if !addresses.iter().any(|a| a.eq_ignore_ascii_case(sender)) {
+        return Err(SigningError::WrongSender);
+    }
+    let validity = tbs.validity();
+    if now.as_secs() < validity.not_before.to_unix_duration().as_secs()
+        || now.as_secs() > validity.not_after.to_unix_duration().as_secs()
+    {
+        return Err(SigningError::Policy(CertificateStatus::OutsideDates));
+    }
+    let usage = signer::signing_usage(cert)?;
+    if is_ca(cert)? {
+        return Err(SigningError::WrongUsage);
+    }
+    let algorithm = algorithm(cert)?;
+    Ok((algorithm, usage))
 }
 
 fn algorithm(cert: &Certificate) -> Result<SigningAlgorithm> {
