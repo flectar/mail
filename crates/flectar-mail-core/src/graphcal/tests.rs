@@ -2317,10 +2317,14 @@ async fn events_left_out_before_come_in_with_the_next_whole_round() {
         round(vec![date, single], "second"),
     ])
     .await;
-    sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+        .await
+        .unwrap();
     assert_eq!(held(db).await.0, ["series-1"]);
     change(db, "UPDATE calendars SET sync_token = NULL").await;
-    let synced = sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    let synced = sync_connection(db, &EventBus::new(), &mock.token, 1, 1, &[])
+        .await
+        .unwrap();
     assert_eq!(held(db).await.0, ["series-1", "single"]);
     assert!(synced.new_events.is_empty(), "nobody is told of old events");
     let requests = mock.finish().await;
