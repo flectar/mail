@@ -138,7 +138,8 @@ impl Controller {
         else {
             return;
         };
-        mail_view_model::go_to(&app, &self.state, Scope::UNIFIED_INBOX, &query, None);
+        let first = mail_view_model::OpensNext::First;
+        mail_view_model::go_to(&app, &self.state, Scope::UNIFIED_INBOX, &query, first);
     }
 
     /// Opens the dialog for keeping the list's search in the sidebar.

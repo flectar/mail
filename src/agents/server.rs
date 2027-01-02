@@ -23,6 +23,7 @@ use flectar_mail_core::{
     ai::clean_untrusted,
     db::repo::agent_activity::{LabelChange, NewAgentActivity},
     error::CoreError,
+    mid_url,
     models::{
         ActionKind, ActionParams, ActionTarget, Address, AgentAccess, AgentOutcome, Archivable,
         ArchiveFrom, AttachmentMeta, CalendarEvent, FolderInfo, MailProtocol, MessageCursor,
@@ -60,6 +61,9 @@ const MAX_DESCRIPTION_CHARS: usize = 2_000;
 /// Messages all agents together may change in a minute, as the strictest
 /// mail apps that let agents organize mail allow.
 const CHANGES_PER_MINUTE: usize = 100;
+/// Links longer than this are left out of what an agent reads. The message's id
+/// names it as well.
+const MAX_LISTED_LINK: usize = 1_000;
 /// The most messages one call changes.
 const MAX_CHANGED_MESSAGES: usize = 100;
 
@@ -81,6 +85,11 @@ const NOT_AGENTS_DRAFT: &str = "Agents can change only their own drafts, and onl
 user changes them or moves them to Trash or Spam. Write a new draft instead.";
 const NOT_SHARED: &str = "That isn't available to agents. The user chooses what agents can read in Flectar Mail's \
      Settings.";
+/// The answer to a link, the same for a message that isn't here and for one
+/// that agents can't read, so it tells nothing of the latter.
+const NOT_LINKED: &str = "No message that agents can read on this device has that link.";
+/// The most messages that an answer names for a link that fits several.
+const MAX_LINKED: usize = 20;
 
 /// Refuses what [`super::tools::for_sandboxed_apps`] leaves out, should an
 /// app call it anyway.
@@ -545,10 +554,86 @@ impl Scope {
     /// read, so a folder or label hidden from agents, as Spam and Trash are
     /// until the user shows them, wins over any other the message is in.
     fn shows_message(&self, message: &MessageDetail, folder_ids: &[i64]) -> bool {
-        self.account(message.account_id).is_some()
+        self.shows_mail_in(message.account_id, folder_ids)
+    }
+
+    /// Whether agents may read a message of the account that is in these
+    /// folders.
+    fn shows_mail_in(&self, account_id: i64, folder_ids: &[i64]) -> bool {
+        self.account(account_id).is_some()
             && !folder_ids.is_empty()
             && folder_ids.iter().all(|id| self.folder(*id).is_some())
     }
+}
+
+/// How a call names a message: by its id, or by its `mid:` link.
+#[derive(Clone, Copy)]
+enum Named<'a> {
+    Id(i64),
+    Link(&'a str),
+}
+
+impl<'a> Named<'a> {
+    fn read(value: &'a Value) -> Option<Self> {
+        match value {
+            Value::String(link) if mid_url::is_mid(link) => Some(Self::Link(link)),
+            value => value.as_i64().map(Self::Id),
+        }
+    }
+
+    /// The message to read. A link that fits several means the one it opens
+    /// in the app, of those that agents may read.
+    async fn to_read(self, core: &Core, scope: &Scope) -> Result<i64, Failure> {
+        match self {
+            Self::Id(id) => Ok(id),
+            Self::Link(link) => linked(core, scope, link, 1)
+                .await?
+                .first()
+                .copied()
+                .ok_or_else(|| Failure::Failed(NOT_LINKED.to_owned())),
+        }
+    }
+
+    /// The message to change or to answer, which a link has to name alone.
+    async fn to_act_on(self, core: &Core, scope: &Scope) -> Result<i64, Failure> {
+        let link = match self {
+            Self::Id(id) => return Ok(id),
+            Self::Link(link) => link,
+        };
+        let found = linked(core, scope, link, MAX_LINKED + 1).await?;
+        match found.as_slice() {
+            [] => Err(Failure::Failed(NOT_LINKED.to_owned())),
+            [id] => Ok(*id),
+            several => {
+                let named = several.iter().take(MAX_LINKED).map(i64::to_string);
+                let named = named.collect::<Vec<_>>().join(", ");
+                let more = if several.len() > MAX_LINKED {
+                    " and more"
+                } else {
+                    ""
+                };
+                Err(Failure::Failed(format!(
+                    "More than one message has that link: {named}{more}. Pass the id of the one \
+                     you mean."
+                )))
+            }
+        }
+    }
+}
+
+/// The first `most` messages that `link` can mean and agents may read.
+async fn linked(core: &Core, scope: &Scope, link: &str, most: usize) -> Result<Vec<i64>, Failure> {
+    let mut found = Vec::new();
+    for message in core.messages_for_link(link, 0).await? {
+        let folder_ids = core.agent_folder_ids(message.message_id).await?;
+        if scope.shows_mail_in(message.account_id, &folder_ids) {
+            found.push(message.message_id);
+            if found.len() == most {
+                break;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// A tool's arguments.
@@ -569,6 +654,34 @@ impl<'a> Arguments<'a> {
     fn required_integer(self, name: &str) -> Result<i64, Failure> {
         self.integer(name)?
             .ok_or_else(|| Failure::Failed(format!("{name} is missing.")))
+    }
+
+    fn message(self, name: &str) -> Result<Option<Named<'a>>, Failure> {
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => Named::read(value).map(Some).ok_or_else(|| {
+                Failure::Failed(format!("{name} must be a message's id or its mid: link."))
+            }),
+        }
+    }
+
+    fn required_message(self, name: &str) -> Result<Named<'a>, Failure> {
+        self.message(name)?
+            .ok_or_else(|| Failure::Failed(format!("{name} is missing.")))
+    }
+
+    /// A list of messages, empty when the argument is left out.
+    fn messages(self, name: &str) -> Result<Vec<Named<'a>>, Failure> {
+        let listed = match self.0.get(name) {
+            None | Some(Value::Null) => return Ok(Vec::new()),
+            Some(Value::Array(list)) => list.iter().map(Named::read).collect::<Option<Vec<_>>>(),
+            Some(_) => None,
+        };
+        listed.ok_or_else(|| {
+            Failure::Failed(format!(
+                "{name} must be a list of message ids or mid: links."
+            ))
+        })
     }
 
     fn string(self, name: &str) -> Result<Option<&'a str>, Failure> {
@@ -946,7 +1059,7 @@ fn message_list(
             flags.push("encrypted");
         }
         lines.push(format!(
-            "Message {} in conversation {}, {}\nFrom: {}\nSubject: {}{}{}",
+            "Message {} in conversation {}, {}\nFrom: {}\nSubject: {}{}{}{}",
             message.id,
             message.thread_id,
             date(message.date),
@@ -962,9 +1075,14 @@ fn message_list(
             } else {
                 format!("\nPreview: {preview}")
             },
+            match listed_link(&message.link) {
+                Some(link) => format!("\nLink: {link}"),
+                None => String::new(),
+            },
         ));
         listed.push(json!({
             "id": message.id,
+            "link": listed_link(&message.link),
             "conversation_id": message.thread_id,
             "account_id": message.account_id,
             "date": date(message.date),
@@ -1027,7 +1145,8 @@ async fn read_message(
     scope: &Scope,
     arguments: Arguments<'_>,
 ) -> Result<Answer, Failure> {
-    let message_id = arguments.required_integer("message_id")?;
+    let message_id = arguments.required_message("message_id")?;
+    let message_id = message_id.to_read(core, scope).await?;
     let (message, folder_ids) = readable_message(core, scope, message_id).await?;
     let folders = scope.visible_folder_names(&folder_ids);
     let rendered = render_message(&message, &folders, MAX_MESSAGE_CHARS);
@@ -1152,6 +1271,9 @@ fn render_message(
     }
     lines.push(format!("Date: {}", date(message.date)));
     lines.push(format!("Subject: {}", one_line(&message.subject)));
+    if let Some(link) = listed_link(&message.link) {
+        lines.push(format!("Link: {link}"));
+    }
     if !folders.is_empty() {
         lines.push(format!("Folders: {}", folders.join(", ")));
     }
@@ -1219,6 +1341,7 @@ fn render_message(
     }
     let structured = json!({
         "id": message.id,
+        "link": listed_link(&message.link),
         "conversation_id": message.thread_id,
         "account_id": message.account_id,
         "from": address_json(&message.from),
@@ -1292,8 +1415,9 @@ async fn create_draft(
     // A reply goes in its message's conversation, from its account. Mail on
     // this device, and mail of an account that can't send, is answered from
     // one that can, as in the composer.
-    let (account_id, reply_to) = match arguments.integer("reply_to_message_id")? {
-        Some(message_id) => {
+    let (account_id, reply_to) = match arguments.message("reply_to_message_id")? {
+        Some(answered) => {
+            let message_id = answered.to_act_on(core, scope).await?;
             let (message, _) = readable_message(core, scope, message_id).await?;
             let answers = scope
                 .account(message.account_id)
@@ -1562,11 +1686,18 @@ async fn messages_to_change(
     arguments: Arguments<'_>,
     moving: bool,
 ) -> Result<Vec<MessageDetail>, Failure> {
-    let ids = arguments.ids("message_ids")?.unwrap_or_default();
-    if ids.is_empty() || ids.len() > MAX_CHANGED_MESSAGES {
+    let named = arguments.messages("message_ids")?;
+    if named.is_empty() || named.len() > MAX_CHANGED_MESSAGES {
         return Err(Failure::Failed(format!(
             "message_ids takes 1 to {MAX_CHANGED_MESSAGES} message ids."
         )));
+    }
+    let mut ids = Vec::with_capacity(named.len());
+    for message in named {
+        let id = message.to_act_on(core, scope).await?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
     }
     let mut messages = Vec::with_capacity(ids.len());
     for id in ids {
@@ -2181,6 +2312,11 @@ fn between_markers(source: &str, text: &str) -> String {
     )
 }
 
+/// The link to a message that an agent reads: none that is very long.
+fn listed_link(link: &Option<String>) -> Option<&str> {
+    link.as_deref().filter(|link| link.len() <= MAX_LISTED_LINK)
+}
+
 /// Untrusted text for one line of what an agent reads, such as a subject, a
 /// name or a file name. It's cleaned like the rest, and line breaks and other
 /// control characters fold to spaces, so it can't start a line of its own that
@@ -2393,7 +2529,7 @@ mod tests {
             .collect::<Vec<_>>();
         let arguments = json!({
             "account_id": i64::MAX,
-            "reply_to_message_id": i64::MAX,
+            "reply_to_message_id": format!("mid:{}", longest(mid_url::MAX_BYTES - 4, 'a')),
             "to": recipients,
             "cc": recipients,
             "bcc": recipients,
@@ -2604,6 +2740,7 @@ mod tests {
     pub(super) fn message(text: &str) -> MessageDetail {
         MessageDetail {
             id: 5,
+            link: Some("mid:plans@example.com".into()),
             thread_id: 9,
             account_id: 1,
             from: Address {
@@ -2826,6 +2963,28 @@ mod tests {
             none,
             Err(Failure::Failed(text)) if text.ends_with("the folder does not allow starring its mail")
         ));
+    }
+
+    #[test]
+    fn a_very_long_link_is_left_out() {
+        let linked = |characters: usize| {
+            let link = format!("mid:{}", "a".repeat(characters - 4));
+            let rendered = render_message(
+                &MessageDetail {
+                    link: Some(link.clone()),
+                    ..message("Hello.")
+                },
+                &[],
+                100,
+            );
+            assert_eq!(
+                rendered.text.contains("Link: "),
+                rendered.text.contains(&link)
+            );
+            rendered.structured["link"] == json!(link)
+        };
+        assert!(linked(MAX_LISTED_LINK));
+        assert!(!linked(MAX_LISTED_LINK + 1));
     }
 
     #[test]

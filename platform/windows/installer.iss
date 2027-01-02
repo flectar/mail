@@ -68,6 +68,13 @@ Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities"; ValueType:
 Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Native, offline-first email client"
 Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\flectar-mail.exe"",0"
 Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities\URLAssociations"; ValueType: string; ValueName: "mailto"; ValueData: "FlectarMail.Url.mailto"
+; A link to a message takes the same command.
+Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities\URLAssociations"; ValueType: string; ValueName: "mid"; ValueData: "FlectarMail.Url.mailto"
+; Windows looks for an app only when the kind of link has a key with this empty
+; value. Windows brings the one for mailto. The key names no app and other apps
+; may use it, so one that exists stays as it is, and it outlives this app.
+Root: HKA; Subkey: "Software\Classes\mid"; ValueType: string; ValueName: ""; ValueData: "URL:mid"; Flags: createvalueifdoesntexist
+Root: HKA; Subkey: "Software\Classes\mid"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: createvalueifdoesntexist
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Flectar Mail"; ValueData: "Software\Clients\Mail\Flectar Mail\Capabilities"; Flags: uninsdeletevalue
 ; Windows that open links belong to the app's taskbar button.
 Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto"; ValueType: string; ValueName: "AppUserModelID"; ValueData: "Flectar.FlectarMail"

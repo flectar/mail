@@ -11,18 +11,25 @@
 
 use super::*;
 use flectar_mail_core::mailto::{self, Extras, Mailbox, Mailto};
+use flectar_mail_core::mid_url;
 use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
 #[cfg(target_os = "macos")]
 mod macos;
 
+/// Whether the app opens `uri`: a mailto link, or one to a message (RFC 2392),
+/// which [`crate::message_link`] opens.
+pub(crate) fn is_link(uri: &str) -> bool {
+    mailto::is_mailto(uri) || mid_url::is_mid(uri)
+}
+
 /// More mail links than this in one launch are ignored.
 #[cfg(desktop)]
 pub(crate) const MAX_LAUNCH_LINKS: usize = 16;
 
 /// The option the Windows registration puts before the link it passes:
-/// `flectar-mail.exe --mailto "%1"`.
+/// `flectar-mail.exe --mailto "%1"`, for `mid:` links as well.
 #[cfg(desktop)]
 pub(crate) const MAILTO_OPTION: &str = "--mailto";
 
@@ -34,7 +41,7 @@ pub(crate) const MAILTO_OPTION: &str = "--mailto";
 ///   could otherwise add options such as `--background`. Anything else after
 ///   `--mailto` opens nothing.
 /// - Desktop entries pass each link as its own argument (`%U`), so every
-///   `mailto:` argument is a link and other arguments are ignored.
+///   `mailto:` or `mid:` argument is a link and other arguments are ignored.
 #[cfg(desktop)]
 pub(crate) fn launch_links(
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
@@ -44,7 +51,7 @@ pub(crate) fn launch_links(
         return Some(match arguments.as_slice() {
             [option, link] if option == MAILTO_OPTION => link
                 .to_str()
-                .filter(|link| mailto::is_mailto(link))
+                .filter(|link| is_link(link))
                 .map(|link| vec![link.to_owned()])
                 .unwrap_or_default(),
             _ => Vec::new(),
@@ -53,7 +60,7 @@ pub(crate) fn launch_links(
     let links = arguments
         .iter()
         .filter_map(|argument| argument.to_str())
-        .filter(|argument| mailto::is_mailto(argument))
+        .filter(|argument| is_link(argument))
         .take(MAX_LAUNCH_LINKS)
         .map(str::to_owned)
         .collect::<Vec<_>>();
@@ -94,7 +101,7 @@ pub(crate) fn note<S: AsRef<str>>(uris: impl IntoIterator<Item = S>) {
 }
 
 /// The link opened, or never will.
-fn dealt_with(uri: &str) {
+pub(super) fn dealt_with(uri: &str) {
     let mut unopened = UNOPENED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(index) = unopened.iter().position(|unopened| unopened == uri) {
         unopened.remove(index);
@@ -116,7 +123,7 @@ pub(crate) fn unopened() -> Vec<String> {
 /// Whether an argument of this process is a link it was started with.
 #[cfg(desktop)]
 pub(crate) fn link_argument(argument: &std::ffi::OsStr) -> bool {
-    argument.to_str().is_some_and(mailto::is_mailto)
+    argument.to_str().is_some_and(is_link)
 }
 
 /// A message waiting to open.
@@ -244,7 +251,7 @@ pub(super) fn install(app: &AppWindow, composers: Rc<composer::Composers>) {
 pub(super) fn receive_from_macos(app: &AppWindow) {
     let app = app.as_weak();
     macos::on_open_url(move |url| {
-        if !mailto::is_mailto(&url) {
+        if !is_link(&url) {
             return;
         }
         let Some(app) = app.upgrade() else {
@@ -274,7 +281,16 @@ pub(super) fn open_noted<S: AsRef<str>>(
     source: &'static str,
     uris: impl IntoIterator<Item = S>,
 ) {
+    let (messages, uris) = uris
+        .into_iter()
+        .partition::<Vec<_>, _>(|uri| mid_url::is_mid(uri.as_ref()));
+    let to_messages = crate::message_link::wait(app, &messages);
     let counts = LINKS.with(|links| queue_links(&mut links.borrow_mut(), uris));
+    let counts = (
+        counts.0 + to_messages.0,
+        counts.1 + to_messages.1,
+        counts.2 + to_messages.2,
+    );
     opened(app, source, counts);
 }
 
@@ -327,7 +343,8 @@ pub(super) fn open_pending_soon(app: &AppWindow) {
 fn open_pending_after(app: &AppWindow, delay: Duration) {
     let idle = LINKS.with(|links| {
         let mut links = links.borrow_mut();
-        let idle = !links.pending.is_empty() && !links.scheduled;
+        let waits = !links.pending.is_empty() || crate::message_link::waits();
+        let idle = waits && !links.scheduled;
         links.scheduled |= idle;
         idle
     });
@@ -338,6 +355,7 @@ fn open_pending_after(app: &AppWindow, delay: Duration) {
     Timer::single_shot(delay, move || {
         LINKS.with(|links| links.borrow_mut().scheduled = false);
         if let Some(app) = app.upgrade() {
+            crate::message_link::open_waiting(&app);
             open_pending(&app);
         }
     });
@@ -623,12 +641,21 @@ mod tests {
             links(&["MAILTO:a@example.com", "--verbose", "mailto:"]),
             Some(vec!["MAILTO:a@example.com".into(), "mailto:".into()])
         );
+        assert_eq!(
+            links(&["--mailto", "mid:a@example.com"]),
+            Some(vec!["mid:a@example.com".into()])
+        );
+        assert_eq!(
+            links(&["MID:a@example.com", "cid:a@example.com", "mailto:"]),
+            Some(vec!["MID:a@example.com".into(), "mailto:".into()])
+        );
         // A link that escaped its quotes cannot add options or open anything.
         for arguments in [
             &["--mailto", "mailto:a@example.com", "--background", ""][..],
             &["--mailto", "mailto:a@example.com\\", "--background"],
             &["--background", "--mailto", "mailto:a@example.com"],
             &["--mailto", "https://example.com"],
+            &["--mailto", "mid:a@example.com", "--background"],
             &["--mailto"],
         ] {
             assert_eq!(links(arguments), Some(Vec::new()), "{arguments:?}");

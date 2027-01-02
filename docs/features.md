@@ -38,6 +38,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Read receipts](#read-receipts)
 - [Remote images](#remote-images)
 - [Hiding from screen sharing](#hiding-from-screen-sharing)
+- [Links to a message](#links-to-a-message)
 - [Calendar invitations](#calendar-invitations)
 - [Translation](#translation)
 - [AI](#ai)
@@ -311,7 +312,8 @@ Operators narrow a search, as in Gmail:
 - `larger:5M` and `smaller:100K` keep mail of at least, or under, that many
   bytes, with `K`, `M` and `G` for thousands, millions and billions.
 - `rfc822msgid:` finds the message with that Message-ID, written with or
-  without its angle brackets.
+  without its angle brackets. So does a [link to a message](#links-to-a-message),
+  pasted as it is.
 
 `OR` in capitals finds either part, as in `from:ana OR from:ben`, and binds
 tighter than the space between parts, so `invoice OR receipt 2026` finds either
@@ -2394,6 +2396,27 @@ cast to.
 Remote control and remote desktop don't show the window either, so if you turn
 this on from afar, you can turn it off only at the device itself.
 
+## Links to a message
+
+**Copy link** in a message's **More** menu copies a link to the message, for
+your notes, a task list or an event. The list's right-click menu has it too, and
+for a conversation it takes the newest message, and for a message opened in the
+list that one. The link is a `mid:` address
+([RFC 2392](https://www.rfc-editor.org/rfc/rfc2392)) made from the message's
+Message-ID, so it holds nothing else of the message, and it works on each of
+your devices that has the message. Drafts have no link, and neither has a
+message that came without a Message-ID.
+
+On Linux, Windows and macOS, opening such a link in another app shows the
+message in Flectar Mail, whatever folder it's in, once Flectar Mail is the app
+for `mid:` links. So does `flectar-mail` followed by the link in a terminal. On
+any device, a phone too, paste the link into the search field, and the message
+opens. In a conversation, only the message the link names and those you go on to
+are marked read. When several messages have the same Message-ID, the list shows
+them all and one that isn't in Trash or Spam opens. When the message isn't on
+this device, Flectar Mail says so, and **Search on server** at the end of the
+list looks for it there. `mid:` links inside a message don't open.
+
 ## Calendar invitations
 
 A message with an invitation shows a card above it with the event's day and
@@ -2647,6 +2670,12 @@ can change messages only in folders they can read, move them only between an
 account's own folders, never into or out of one other people may share, and
 never delete anything for good. A shared mailbox's folders keep from agents
 what they keep from you. Together agents can change 100 messages a minute.
+
+An agent gets the [link](#links-to-a-message) of each message it reads or lists,
+to put in a note or a task for you, and it can name a message by its link
+instead of its number. A link to a message it can't read gets the same answer
+as one to a message that isn't here. To change or answer a message whose link
+several messages have, it has to give the number.
 
 With Ask to send on, an agent can ask to send a draft. It opens in a window of
 its own, with a note naming the agent, and it's sent only if you send it. One

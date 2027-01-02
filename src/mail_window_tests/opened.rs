@@ -572,3 +572,34 @@ fn a_conversation_s_drafts_open_nothing() {
     }
     mail.app.hide().unwrap();
 }
+
+/// An opened message's row copies the link to that message, and a click on it
+/// marks that one read. The conversation's row copies the newest one's.
+#[test]
+fn an_opened_message_has_its_own_link_and_is_read_alone() {
+    let mail = Opened::new();
+    mail.write("UPDATE messages SET message_id = id || '@mail.example' WHERE thread_id = 20");
+    mail.write("UPDATE messages SET is_read = 0 WHERE thread_id = 20");
+    mail.write("UPDATE threads SET unread_count = 3 WHERE id = 20");
+    mail.refresh();
+    mail.expand();
+    let middle = row_id(MIDDLE);
+    assert_eq!(mail.row(20).link, "mid:20@mail.example");
+    assert_eq!(mail.row(row_id(NEWEST)).link, "mid:20@mail.example");
+    assert_eq!(mail.row(middle).link, "mid:119@mail.example");
+
+    let marked = Rc::new(RefCell::new(None));
+    let (log, held) = (Rc::clone(&marked), Rc::clone(&mail.state));
+    mail.app.on_mark_opened(move |id| {
+        *log.borrow_mut() = crate::read_marking::opened(&held.borrow(), id);
+    });
+    mail.click(middle);
+    let one = MailTarget::Message {
+        id: 119,
+        thread_id: 20,
+    };
+    assert_eq!(marked.take(), Some(one));
+    mail.click(20);
+    assert_eq!(marked.take(), Some(MailTarget::Thread(20)));
+    mail.app.hide().unwrap();
+}

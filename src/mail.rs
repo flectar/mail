@@ -184,6 +184,8 @@ pub struct MailMessage {
     /// The mailing list's address that Reply to list writes to, when that
     /// is offered.
     pub reply_list: Option<String>,
+    /// The `mid:` link to the message, or to a conversation's newest one.
+    pub link: Option<String>,
     /// For a message of the open conversation, that it is in its account's
     /// Drafts, and for a list row, that Drafts lists it. A draft's row in any
     /// other list is known by its rights ([`RowRights::unsent`]).
@@ -291,6 +293,7 @@ impl MailMessage {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            link: None,
             reply_list: None,
             in_drafts: email.folder == "Drafts",
             in_scheduled: false,
@@ -7036,6 +7039,7 @@ fn summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        link: thread.link,
         reply_list: None,
         in_drafts: false,
         in_scheduled: false,
@@ -7183,6 +7187,7 @@ fn message_summary_to_message(
         remote_image_sender: None,
         can_unsubscribe: false,
         can_block: false,
+        link: message.link,
         reply_list: None,
         in_drafts: false,
         in_scheduled: false,
@@ -7411,6 +7416,7 @@ fn detail_to_message(
                 flectar_mail_core::unsubscribe::plan(header, false, true).is_some()
             }),
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
+        link: message.link.clone(),
         reply_list: None,
         in_drafts: message.in_drafts,
         in_scheduled: false,
@@ -7782,6 +7788,7 @@ mod tests {
         let sender = |change: Change| {
             let mut message = MessageDetail {
                 id: 5,
+                link: None,
                 thread_id: 9,
                 account_id: 1,
                 from: Address {
@@ -8215,6 +8222,7 @@ mod tests {
     fn message_summary(from: &str, sent_to: &[&str], outgoing: bool) -> MessageSummary {
         MessageSummary {
             id: 41,
+            link: None,
             thread_id: 22,
             account_id: 1,
             account_email: Some("person@example.com".into()),
@@ -8356,6 +8364,7 @@ mod tests {
     fn thread_summary_projects_participants_and_message_count() {
         let thread = ThreadSummary {
             id: 22,
+            link: None,
             account_id: 1,
             account_email: Some("person@example.com".into()),
             account_addresses: vec!["PERSON@EXAMPLE.COM".into()],
