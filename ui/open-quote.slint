@@ -1,0 +1,7 @@
+// Show the quoted message in replies (src/composer/open_quote.rs): the
+// original below a new reply starts open, as that of a forward does.
+export global OpenQuote {
+    // Settings turn it on.
+    in-out property <bool> in-replies;
+    callback set-in-replies(enabled: bool);
+}

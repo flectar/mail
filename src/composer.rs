@@ -36,6 +36,9 @@ mod kept_drafts_tests;
 mod link_block;
 mod links;
 mod message_spelling;
+mod open_quote;
+#[cfg(all(test, desktop))]
+mod open_quote_tests;
 mod original_text;
 #[cfg(all(test, desktop))]
 mod original_text_tests;
@@ -66,6 +69,7 @@ pub(crate) use kept::{OwnSave, tell_what_came_back};
 pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
 pub(crate) use message_spelling::spelling_changed;
 use message_spelling::{MessageSpelling, apply_spelling_state};
+pub(crate) use open_quote::show_in_replies as show_quote_in_replies;
 use photos::MessagePhotos;
 use plain_text::PlainEdit;
 pub(crate) use reader_reply::*;
@@ -269,6 +273,8 @@ pub(super) struct ComposeSession {
     preferences_generation: Cell<u64>,
     /// The account's settings are being read.
     preferences_loading: Cell<bool>,
+    /// The original opens once those are here (open_quote.rs).
+    quote_opens_soon: Cell<bool>,
     /// The copies mail from each of the sending account's identities starts
     /// with, by the identity's address in lowercase (#252).
     copies: RefCell<HashMap<String, AutomaticCopies>>,
@@ -512,6 +518,7 @@ pub(super) fn install(
     });
     COMPOSERS.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&composers)));
     answered::install(app, state, runtime);
+    open_quote::install(app, state, runtime);
     #[cfg(desktop)]
     crate::agents::on_send_review(|draft_id, agent| {
         let posted = slint::invoke_from_event_loop(move || {
@@ -1520,6 +1527,7 @@ impl Composers {
             layout_pictures: RefCell::default(),
             preferences_generation: Cell::new(0),
             preferences_loading: Cell::new(false),
+            quote_opens_soon: Cell::new(false),
             copies: RefCell::default(),
             added_copies: RefCell::default(),
             sender_chosen: Cell::new(false),
@@ -2054,6 +2062,9 @@ impl Composers {
         }
         #[cfg(desktop)]
         session.show_window();
+        if quotes {
+            session.open_quote_soon();
+        }
         let images = session.photos.image_bytes(&session.document.borrow());
         if action == "edit_as_new" && images > MAX_COMPOSE_ATTACHMENT_BYTES {
             ui.set_notice(
@@ -4095,8 +4106,9 @@ impl ComposeSession {
                 .as_ref()
                 .map_or_else(SharedString::new, |quote| quote.plain.as_str().into()),
         );
-        // A reply's original stays out of the way; a forward is what the
-        // message is about, so it starts open.
+        // A reply's original stays out of the way, unless Settings open it
+        // (open_quote.rs); a forward is what the message is about, so it
+        // starts open.
         ui.set_quote_expanded(quote.as_ref().is_some_and(|quote| quote.forward));
         ui.set_quote_tiles(ModelRc::default());
         ui.set_quote_height(0.0);
@@ -4207,6 +4219,7 @@ impl ComposeSession {
             return;
         };
         self.set_quote(&host.ui(), Some(quote));
+        self.open_reply_quote(&host.ui());
         self.render_quote(&host);
         self.refresh_links();
     }
@@ -5310,6 +5323,9 @@ impl ComposeSession {
         let view = host.view();
         if !view.ui.get_open() || view.suspended {
             return;
+        }
+        if view.ui.get_quote_expanded() {
+            self.quote_opened();
         }
         // The word may be done. Its text still goes into the message as this is called, so the
         // changes that waited for it come right after.
@@ -6620,17 +6636,26 @@ impl ComposeSession {
             if session.preferences_generation.get() != expected {
                 return;
             }
-            session.preferences_loading.set(false);
-            session.apply_preferences(account_id, result);
-            session.take_reply_step();
-            if session.is_under_message() {
-                crate::quick_reply::replies_changed();
-            }
+            session.preferences_loaded(account_id, result);
         })
         .is_err()
         {
             self.preferences_loading.set(false);
             abort.abort();
+        }
+    }
+
+    fn preferences_loaded(
+        self: &Rc<Self>,
+        account_id: i32,
+        result: Result<(Settings, Vec<AccountConfig>, Vec<SenderIdentity>), String>,
+    ) {
+        self.preferences_loading.set(false);
+        self.apply_preferences(account_id, result);
+        self.open_waiting_quote();
+        self.take_reply_step();
+        if self.is_under_message() {
+            crate::quick_reply::replies_changed();
         }
     }
 

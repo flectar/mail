@@ -5258,6 +5258,10 @@ pub struct Settings {
     /// Replies and forwards have a button that also archives the conversation (#1862).
     #[serde(default)]
     pub send_and_archive: bool,
+    /// The original a new reply quotes starts open below it, as a forward's
+    /// does (#2128).
+    #[serde(default)]
+    pub show_quote_in_replies: bool,
     /// The account new messages start from on this device (#571), or none
     /// for the account the mail view shows. Replies and forwards answer
     /// from the address the message reached either way. Account ids differ
@@ -5833,6 +5837,7 @@ impl Default for Settings {
             compose_markdown: false,
             reply_under_message: false,
             send_and_archive: false,
+            show_quote_in_replies: false,
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
@@ -6681,6 +6686,7 @@ mod tests {
         assert!(!s.compose_markdown);
         assert!(!s.reply_under_message);
         assert!(!s.send_and_archive);
+        assert!(!s.show_quote_in_replies);
         // New mail starts from the account the mail view shows.
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.

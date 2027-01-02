@@ -555,6 +555,7 @@ impl ComposeSession {
             app.global::<ComposerUi>()
                 .set_can_pop_out(composers.pop_out);
         }
+        self.open_quote_soon();
         crate::quick_reply::replies_changed();
     }
 

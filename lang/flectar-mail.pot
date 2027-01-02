@@ -13605,6 +13605,10 @@ msgid "Reply under the open message"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Show the quoted message in replies"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Format Markdown as you type"
 msgstr ""
 
@@ -14177,6 +14181,10 @@ msgstr ""
 msgid ""
 "New messages, replies, forwards and drafts open in a window of their own, so "
 "your mail stays in view."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Replies start with the quoted message open, as forwards do."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
