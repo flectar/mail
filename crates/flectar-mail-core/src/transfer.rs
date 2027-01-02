@@ -636,29 +636,24 @@ impl crate::Core {
         uploader.raw_message(&provider_id, size).await
     }
 
-    /// Puts the transfer's file in the target folder. Returns whether the
-    /// target's account had the message already.
-    async fn upload_copy(&self, run: &mut Run, transfer: &Transfer) -> Result<bool> {
-        let path = transfer
-            .staged_path
-            .clone()
-            .ok_or_else(|| CoreError::NotFound("the fetched message".into()))?;
-        let raw = crate::file_io::read(
-            &path,
-            crate::MAX_CACHED_MESSAGE_BYTES,
-            "message being transferred",
-        )
-        .await?;
-        let folder_id = transfer.target_folder_id;
-        let protocol = self
-            .db
+    async fn transfer_target(&self, folder_id: i64) -> Result<(i64, MailProtocol)> {
+        self.db
             .read(move |conn| {
                 let folder = repo::folders::get(conn, folder_id)?
                     .ok_or_else(|| CoreError::NotFound("the folder".into()))?;
-                repo::accounts::protocol(conn, folder.account_id)?
-                    .ok_or_else(|| CoreError::NotFound("the folder's account".into()))
+                let protocol = repo::accounts::protocol(conn, folder.account_id)?
+                    .ok_or_else(|| CoreError::NotFound("the folder's account".into()))?;
+                Ok((folder.account_id, protocol))
             })
-            .await?;
+            .await
+    }
+
+    /// Puts the transfer's file in the target folder. Returns whether the
+    /// target's account had the message already.
+    async fn upload_copy(&self, run: &mut Run, transfer: &Transfer) -> Result<bool> {
+        let raw = staged_bytes(transfer).await?;
+        let folder_id = transfer.target_folder_id;
+        let (_, protocol) = self.transfer_target(folder_id).await?;
         self.end_empty_trash_at(folder_id).await?;
         let present = match protocol {
             MailProtocol::Pop3 | MailProtocol::Local => {
@@ -721,6 +716,17 @@ impl crate::Core {
         else {
             return Ok(());
         };
+        let folder_id = transfer.target_folder_id;
+        let (target, protocol) = self.transfer_target(folder_id).await?;
+        let copy = if matches!(protocol, MailProtocol::Pop3 | MailProtocol::Local) {
+            let raw = staged_bytes(transfer).await?;
+            Some(
+                self.verified_local_copy(target, folder_id, &raw, transfer.received_at)
+                    .await?,
+            )
+        } else {
+            None
+        };
         match source.protocol {
             MailProtocol::Imap
             | MailProtocol::Jmap
@@ -731,6 +737,9 @@ impl crate::Core {
                     .db
                     .write(move |conn| {
                         let tx = conn.transaction()?;
+                        if let Some(copy) = copy {
+                            copy.check(&tx)?;
+                        }
                         let (folder_id, uid, thread_id) = tx.query_row(
                             "SELECT folder_id, uid, thread_id FROM messages WHERE id = ?1",
                             params![message_id],
@@ -777,6 +786,9 @@ impl crate::Core {
                 let in_trash = self
                     .db
                     .read(move |conn| {
+                        if let Some(copy) = copy {
+                            copy.check(conn)?;
+                        }
                         Ok(conn
                             .query_row(
                                 "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
@@ -803,7 +815,14 @@ impl crate::Core {
                 .map(|_| ())
             }
             MailProtocol::Pop3 | MailProtocol::Local => {
-                sync::finish_permanent_delete(&self.sync_ctx(), Some(message_id)).await
+                // Check the row and path in the transaction removing the source.
+                sync::remove_but(&self.sync_ctx(), vec![message_id], move |tx, _| {
+                    if let Some(copy) = &copy {
+                        copy.check(tx)?;
+                    }
+                    Ok(false)
+                })
+                .await
             }
         }
     }
@@ -834,6 +853,19 @@ impl crate::Core {
             }
         }
     }
+}
+
+async fn staged_bytes(transfer: &Transfer) -> Result<Vec<u8>> {
+    let path = transfer
+        .staged_path
+        .as_ref()
+        .ok_or_else(|| CoreError::NotFound("the fetched message".into()))?;
+    crate::file_io::read(
+        path,
+        crate::MAX_CACHED_MESSAGE_BYTES,
+        "message being transferred",
+    )
+    .await
 }
 
 /// What a transfer needs to know about its source.
