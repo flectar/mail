@@ -1081,3 +1081,19 @@ fn escape_shows_where_the_keyboard_went_on_a_phone() {
     assert_eq!(page.at(), "December 14");
     assert!(page.draw(None) != tapped, "the ring shows");
 }
+
+/// The hours end at midnight.
+#[test]
+fn the_hours_scroll_no_further_than_midnight() {
+    let page = Page::new("week", false);
+    let late = event(41, "Night train", 14, 1, Some(23 * 60));
+    page.events.borrow_mut().push(late);
+    page.sync();
+    page.tab_in();
+    for _ in 0..3 {
+        page.key(Key::DownArrow);
+    }
+    assert_eq!(page.at(), "Night train");
+    let (_, bottom) = page.sides("View details for Night train");
+    assert!((bottom - 720.0).abs() < 1.0, "{bottom}");
+}

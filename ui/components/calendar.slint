@@ -1195,7 +1195,8 @@ export component FunctionalCalendarView inherits Rectangle {
             if !self.on-block { return; }
             let top = self.block.start-minutes / 60 * root.hour-height;
             let end = min(root.block-end(self.block) / 60 * root.hour-height, top + root.hours-room - 24px);
-            root.hours-y = min(0px, max(12px - top, min(root.hours-y, root.hours-room - end - 12px)));
+            let last = root.hours-room - 24 * root.hour-height - WindowChrome.end-inset;
+            root.hours-y = min(0px, max(last, max(12px - top, min(root.hours-y, root.hours-room - end - 12px))));
         }
         open(event) => { root.show-event(event); }
         open-day => {
