@@ -9,6 +9,7 @@
 //! stays stale. Rendered email documents are never kept per tab.
 
 use super::*;
+use crate::kept_messages::LoadedImages;
 use crate::mail_scope::{LabelKind, category_named};
 use chrono::NaiveDate;
 use flectar_mail_core::autolabel::Category;
@@ -145,6 +146,8 @@ struct Place {
     settings: Option<String>,
     /// Message open in a multi-message conversation; `None` opens the newest.
     thread_message: Option<i32>,
+    /// The open message's images were loaded once. Not saved.
+    images: Option<LoadedImages>,
     /// Account of the open conversation, so the tab forgets it with the
     /// account.
     account: Option<i64>,
@@ -285,6 +288,7 @@ impl SavedTab {
                 location: self.location,
                 settings,
                 thread_message: self.thread_message,
+                images: None,
                 account: self.account,
                 scroll: self.scroll.sanitized(),
                 unseen: self.unseen,
@@ -441,7 +445,10 @@ impl TabStrip {
         }
         self.closed.push(ClosedTab {
             index,
-            place: tab.place.clone(),
+            place: Place {
+                images: None,
+                ..tab.place.clone()
+            },
             title: tab.title.clone(),
         });
     }
@@ -1211,6 +1218,13 @@ impl Tabs {
                     .map(|(_, message)| message)
             }
         });
+        place.images = conversation.and_then(|id| {
+            if state.conversation_owner_id == Some(id) && state.rendered_id == Some(id) {
+                state.kept.loaded_images()
+            } else {
+                state.kept.restore_images
+            }
+        });
         let reader_restore = self
             .reader_restore
             .get()
@@ -1266,6 +1280,7 @@ impl Tabs {
             location,
             settings,
             thread_message,
+            images,
             scroll,
             unseen,
             ..
@@ -1300,6 +1315,7 @@ impl Tabs {
                     filter,
                     conversation,
                     thread_message,
+                    images,
                     scroll,
                 },
                 unseen,
@@ -1372,6 +1388,7 @@ impl Tabs {
             filter,
             conversation,
             thread_message,
+            images,
             scroll,
         } = place;
         let context = &self.context;
@@ -1439,6 +1456,7 @@ impl Tabs {
             // when another tab showed it last.
             state.rendered_id = None;
             state.restore_thread_message = conversation.zip(thread_message);
+            state.kept.restore_images = images.filter(|_| conversation.is_some());
             let shown = rows.is_some();
             match rows {
                 Some(rows) => {
@@ -1759,6 +1777,7 @@ impl Tabs {
                             *conversation = None;
                         }
                         place.thread_message = None;
+                        place.images = None;
                         place.account = None;
                         place.scroll.reader = 0.0;
                         place.unseen = false;
@@ -1793,6 +1812,7 @@ impl Tabs {
                 *title = MailTitle::default();
             }
             place.thread_message = None;
+            place.images = None;
             place.account = None;
             place.scroll = Scroll::default();
             place.unseen = false;
@@ -1921,6 +1941,7 @@ struct MailPlace {
     filter: String,
     conversation: Option<i32>,
     thread_message: Option<i32>,
+    images: Option<LoadedImages>,
     scroll: Scroll,
 }
 
@@ -2228,6 +2249,7 @@ mod tests {
                 // A background tab is still marked read when first shown
                 // after a restart.
                 unseen: true,
+                images: None,
             },
             MailTitle::Text("Invoice".into()),
             None,
@@ -3025,6 +3047,90 @@ mod tests {
         state.borrow_mut().selected_id = Some(8);
         assert!(!step());
         assert_eq!(app.global::<ReaderUi>().get_email_scroll_y(), -100.0);
+    }
+
+    /// Loading a message's remote images once lasts while its tab shows
+    /// another one, but not once the tab closes, another message opens, the
+    /// setting for every message changes or the tabs are saved.
+    #[test]
+    fn a_tab_keeps_the_images_loaded_in_its_message() {
+        let (app, context, _dir, _) = headless();
+        let state = Rc::clone(&context.state);
+        let runtime = context.runtime.clone();
+        let tabs = Tabs::new(&app, context);
+        app.set_active_view("mail".into());
+        let message = |id: i32| MailMessage {
+            id,
+            folder: "Inbox".into(),
+            ..MailMessage::default()
+        };
+        // The conversation's messages arrive after its row is selected.
+        let load = |shown: usize| {
+            {
+                let mut state = state.borrow_mut();
+                state.messages = vec![message(7), message(8)];
+                state.selected_id = Some(7);
+                state.preview_closed = false;
+                state.pending_selection = None;
+            }
+            render_current(&app, &state, &runtime).unwrap();
+            {
+                let mut state = state.borrow_mut();
+                state.conversation_owner_id = Some(7);
+                state.conversation_messages = vec![message(69), message(70)];
+                state.conversation_selected_index = shown;
+            }
+            render_current(&app, &state, &runtime).unwrap();
+        };
+        let loaded = |id| state.borrow().kept.open.images_loaded(id);
+        // Shows a second tab, then the first one again.
+        let switch = || {
+            tabs.strip.borrow_mut().tabs[0].place = tabs.live_mail(&app, false).0;
+            tabs.restore(1);
+            let mut state = state.borrow_mut();
+            state.kept.clear();
+        };
+        tabs.strip
+            .borrow_mut()
+            .insert(1, Place::default(), MailTitle::default(), None);
+        load(0);
+        state.borrow_mut().kept.open.load_images(69);
+
+        switch();
+        assert_eq!(tabs.live_mail(&app, false).0.images, None, "another tab");
+        tabs.restore(0);
+        // Left again before its conversation loaded, the tab still knows.
+        switch();
+        tabs.restore(0);
+        load(0);
+        assert!(loaded(69) && !loaded(70));
+
+        // Neither a saved nor a closed tab keeps the choice.
+        let place = tabs.live_mail(&app, false).0;
+        assert!(place.images.is_some());
+        let saved = SavedTab::new(&place, &MailTitle::default());
+        assert_eq!(saved.into_place().0.images, None);
+        {
+            let mut strip = tabs.strip.borrow_mut();
+            strip.tabs[0].place = place;
+            let tab = strip.tabs.remove(0);
+            strip.remember(0, &tab);
+            assert_eq!(strip.closed.pop().unwrap().place.images, None);
+            strip.tabs.insert(0, tab);
+        }
+
+        // Another message opens in the conversation instead.
+        switch();
+        tabs.restore(0);
+        load(1);
+        assert!(!loaded(69) && !loaded(70));
+
+        state.borrow_mut().kept.open.load_images(70);
+        switch();
+        state.borrow_mut().kept.allow_remote_images(false);
+        tabs.restore(0);
+        load(1);
+        assert!(!loaded(70), "the setting changed meanwhile");
     }
 
     /// A tab on a draft that Drafts opened by itself doesn't name it, as it can
