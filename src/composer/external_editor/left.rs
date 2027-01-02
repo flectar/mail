@@ -402,6 +402,7 @@ mod tests {
         std::os::unix::fs::symlink(elsewhere.path(), &linked).unwrap();
         let text = vec![b'a'; MAX_DRAFT_ATTACHMENT_BYTES + 1];
         let large = folder(temp, "large", &text);
+        assert!(matches!(look(&large, None), Left::Other));
 
         let later = SystemTime::now() + Duration::from_secs(60);
         let taken = take(&core, temp.to_path_buf(), later);
