@@ -235,7 +235,7 @@ fn shape_fallback(
             //TODO: color should not be related to shaping
             color_opt: attrs.color_opt,
             metadata: attrs.metadata,
-            cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs),
+            cache_key_flags: override_cache_key_flags(attrs.cache_key_flags, font, &attrs),
             metrics_opt: attrs.metrics_opt.map(Into::into),
         });
     }
@@ -548,7 +548,7 @@ fn shape_skip(
                         + span_attrs
                             .letter_spacing_opt
                             .map_or(0.0, |spacing| spacing.0);
-                    glyph.cache_key_flags = override_fake_italic(
+                    glyph.cache_key_flags = override_cache_key_flags(
                         span_attrs.cache_key_flags,
                         fb_font.as_ref(),
                         &span_attrs,
@@ -606,23 +606,25 @@ fn shape_skip_glyphs(
                     glyph_id,
                     color_opt: attrs.color_opt,
                     metadata: attrs.metadata,
-                    cache_key_flags: override_fake_italic(attrs.cache_key_flags, font, &attrs),
+                    cache_key_flags: override_cache_key_flags(attrs.cache_key_flags, font, &attrs),
                     metrics_opt: attrs.metrics_opt.map(Into::into),
                 }
             }),
     );
 }
 
-fn override_fake_italic(
-    cache_key_flags: CacheKeyFlags,
+fn override_cache_key_flags(
+    mut cache_key_flags: CacheKeyFlags,
     font: &Font,
     attrs: &Attrs,
 ) -> CacheKeyFlags {
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
-        cache_key_flags | CacheKeyFlags::FAKE_ITALIC
-    } else {
-        cache_key_flags
+        cache_key_flags |= CacheKeyFlags::FAKE_ITALIC;
     }
+    if attrs.weight.0 > font.max_weight.saturating_add(200) {
+        cache_key_flags |= CacheKeyFlags::FAKE_BOLD;
+    }
+    cache_key_flags
 }
 
 /// A shaped glyph

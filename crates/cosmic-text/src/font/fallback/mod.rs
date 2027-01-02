@@ -284,6 +284,11 @@ impl<'a> FontFallbackIter<'a> {
             .iter()
             .filter(|m_key| m_key.font_weight_diff == 0 || m_key.variable_weight_match)
             .find(|m_key| self.face_contains_family(m_key.id, default_family_name))
+            .or_else(|| {
+                self.font_match_keys
+                    .iter()
+                    .find(|m_key| self.face_contains_family(m_key.id, default_family_name))
+            })
     }
 
     fn next_item(&mut self, fallbacks: &Fallbacks) -> Option<<Self as Iterator>::Item> {
@@ -492,5 +497,162 @@ impl Iterator for FontFallbackIter<'_> {
         let item = self.next_item(&fallbacks);
         mem::swap(&mut fallbacks, &mut self.font_system.fallbacks);
         item
+    }
+}
+
+#[cfg(all(test, feature = "std", feature = "swash"))]
+mod tests {
+    use super::*;
+    use crate::{Attrs, Buffer, Metrics, Shaping};
+    use fontdb::{Database, FaceInfo, Style, Weight};
+
+    struct TestFallback;
+
+    impl Fallback for TestFallback {
+        fn common_fallback(&self) -> &[&'static str] {
+            &["FallbackBold"]
+        }
+
+        fn forbidden_fallback(&self) -> &[&'static str] {
+            &[]
+        }
+
+        fn script_fallback(&self, _script: Script, _locale: &str) -> &[&'static str] {
+            &[]
+        }
+    }
+
+    fn build_test_font_system() -> FontSystem {
+        let mut source_db = Database::new();
+        source_db
+            .load_font_file(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../resources/test-fonts/ComposerFallback.ttc"
+            ))
+            .expect("load ComposerFallback.ttc");
+        let template = source_db
+            .faces()
+            .find(|face| face.families[0].0 == "Flectar Outline Test")
+            .expect("find Flectar Outline Test face")
+            .clone();
+
+        let mut db = Database::new();
+        db.push_face_info(FaceInfo {
+            families: alloc::vec![("RegularOnly".to_owned(), template.families[0].1)],
+            weight: Weight::NORMAL,
+            style: Style::Normal,
+            ..template.clone()
+        });
+        for weight in [Weight::NORMAL, Weight::BOLD] {
+            db.push_face_info(FaceInfo {
+                families: alloc::vec![("FallbackBold".to_owned(), template.families[0].1)],
+                weight,
+                style: Style::Normal,
+                ..template.clone()
+            });
+        }
+        for style in [Style::Normal, Style::Italic] {
+            db.push_face_info(FaceInfo {
+                families: alloc::vec![("RegularAndItalic".to_owned(), template.families[0].1)],
+                weight: Weight::NORMAL,
+                style,
+                ..template.clone()
+            });
+        }
+
+        FontSystem::new_with_locale_and_db_and_fallback("en-US".to_owned(), db, TestFallback)
+    }
+
+    fn shape_single_glyph(
+        fonts: &mut FontSystem,
+        text: &str,
+        attrs: &Attrs<'_>,
+    ) -> (String, Weight, Style, crate::CacheKey) {
+        let mut buffer = Buffer::new(fonts, Metrics::new(24.0, 30.0));
+        buffer.set_text(text, attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(fonts, false);
+        let run = buffer.layout_runs().next().expect("layout run");
+        assert_eq!(run.glyphs.len(), 1);
+        let glyph = &run.glyphs[0];
+        let face = fonts.db().face(glyph.font_id).expect("face");
+        let family = face.families[0].0.clone();
+        let weight = face.weight;
+        let style = face.style;
+        let cache_key = glyph.physical((0.0, 0.0), 1.0).cache_key;
+        (family, weight, style, cache_key)
+    }
+
+    #[test]
+    fn bold_keeps_chosen_regular_only_family_and_thickens_glyph() {
+        let mut fonts = build_test_font_system();
+        let regular_attrs = Attrs::new()
+            .family(Family::Name("RegularOnly"))
+            .weight(Weight::NORMAL);
+        let bold_attrs = Attrs::new()
+            .family(Family::Name("RegularOnly"))
+            .weight(Weight::BOLD);
+
+        let (reg_family, reg_weight, _, reg_key) =
+            shape_single_glyph(&mut fonts, "漢", &regular_attrs);
+        let (bold_family, bold_weight, _, bold_key) =
+            shape_single_glyph(&mut fonts, "漢", &bold_attrs);
+
+        assert_eq!(reg_family, "RegularOnly");
+        assert_eq!(reg_weight, Weight::NORMAL);
+        assert_eq!(bold_family, "RegularOnly");
+        assert_eq!(bold_weight, Weight::NORMAL);
+        assert!(!reg_key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
+        assert!(bold_key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
+
+        let mut swash = crate::SwashCache::new();
+        let reg_img = swash
+            .get_image_uncached(&mut fonts, reg_key)
+            .expect("regular glyph image");
+        let bold_img = swash
+            .get_image_uncached(&mut fonts, bold_key)
+            .expect("bold glyph image");
+        let reg_ink: u64 = reg_img.data.iter().map(|&b| u64::from(b)).sum();
+        let bold_ink: u64 = bold_img.data.iter().map(|&b| u64::from(b)).sum();
+        assert!(
+            bold_ink > reg_ink,
+            "synthetic bold should thicken the glyph (bold ink {bold_ink} <= regular ink {reg_ink})"
+        );
+
+        let reg_outline = swash
+            .get_outline_commands_uncached(&mut fonts, reg_key)
+            .expect("regular outline");
+        let bold_outline = swash
+            .get_outline_commands_uncached(&mut fonts, bold_key)
+            .expect("bold outline");
+        assert_ne!(reg_outline, bold_outline);
+    }
+
+    #[test]
+    fn bold_still_prefers_real_bold_face_when_available() {
+        let mut fonts = build_test_font_system();
+        let attrs = Attrs::new()
+            .family(Family::Name("FallbackBold"))
+            .weight(Weight::BOLD);
+
+        let (family, weight, _, key) = shape_single_glyph(&mut fonts, "漢", &attrs);
+        assert_eq!(family, "FallbackBold");
+        assert_eq!(weight, Weight::BOLD);
+        assert!(!key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
+    }
+
+    #[test]
+    fn bold_italic_keeps_italic_face_and_synthesizes_only_bold() {
+        let mut fonts = build_test_font_system();
+        let attrs = Attrs::new()
+            .family(Family::Name("RegularAndItalic"))
+            .weight(Weight::BOLD)
+            .style(Style::Italic);
+
+        let (family, weight, style, key) = shape_single_glyph(&mut fonts, "漢", &attrs);
+        assert_eq!(family, "RegularAndItalic");
+        assert_eq!(weight, Weight::NORMAL);
+        assert_eq!(style, Style::Italic);
+        assert!(key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
+        assert!(!key.flags.contains(crate::CacheKeyFlags::FAKE_ITALIC));
     }
 }

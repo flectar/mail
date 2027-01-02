@@ -15,6 +15,15 @@ use crate::{CacheKey, CacheKeyFlags, Color, FontSystem, HashMap};
 pub use swash::scale::image::{Content as SwashContent, Image as SwashImage};
 pub use swash::zeno::{Angle, Command, Placement, Transform};
 
+/// How much a face is emboldened, per side, where it has no bold of its own:
+/// Skia's fake bold strokes the outline `font_size / 24` wide at 9px,
+/// narrowing to `font_size / 32` at 36px (`kStdFakeBoldInterpKeys`).
+fn synthetic_bold_strength(font_size: f32) -> f32 {
+    let t = ((font_size - 9.0) / (36.0 - 9.0)).clamp(0.0, 1.0);
+    let ratio = 1.0 / 24.0 + t * (1.0 / 32.0 - 1.0 / 24.0);
+    font_size * ratio / 2.0
+}
+
 fn swash_image(
     font_system: &mut FontSystem,
     context: &mut ScaleContext,
@@ -54,6 +63,13 @@ fn swash_image(
         Vector::new(cache_key.x_bin.as_float(), cache_key.y_bin.as_float())
     };
 
+    let font_size = f32::from_bits(cache_key.font_size_bits);
+    let embolden = if cache_key.flags.contains(CacheKeyFlags::FAKE_BOLD) {
+        synthetic_bold_strength(font_size)
+    } else {
+        0.0
+    };
+
     // Select our source order
     Render::new(&[
         // Color outline with the first palette
@@ -67,6 +83,7 @@ fn swash_image(
     .format(Format::Alpha)
     // Apply the fractional offset
     .offset(offset)
+    .embolden(embolden)
     .transform(if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
         Some(Transform::skew(
             Angle::from_degrees(14.0),
@@ -113,6 +130,11 @@ fn swash_outline_commands(
     let mut outline = scaler
         .scale_outline(cache_key.glyph_id)
         .or_else(|| scaler.scale_color_outline(cache_key.glyph_id))?;
+
+    if cache_key.flags.contains(CacheKeyFlags::FAKE_BOLD) {
+        let embolden = synthetic_bold_strength(f32::from_bits(cache_key.font_size_bits));
+        outline.embolden(embolden, embolden);
+    }
 
     if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
         outline.transform(&Transform::skew(
