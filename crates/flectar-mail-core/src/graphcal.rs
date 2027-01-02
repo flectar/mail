@@ -791,6 +791,9 @@ impl Round<'_> {
         let mut pages = 0usize;
         let mut masters = Arc::new(HashMap::new());
         let mut deferred = PendingOccurrences::default();
+        // How many events have a start that can't be read, and how the first
+        // of them is written.
+        let mut unread: Option<(usize, String)> = None;
 
         loop {
             if pages == MAX_GRAPH_DELTA_PAGES {
@@ -814,6 +817,7 @@ impl Round<'_> {
                 incremental = false;
                 Arc::make_mut(&mut masters).clear();
                 deferred = PendingOccurrences::default();
+                unread = None;
                 url = fresh_url()?;
                 until = Some(now + WINDOW_FUTURE_MS);
                 named.clear();
@@ -836,7 +840,9 @@ impl Round<'_> {
                 for ev in upserts {
                     if ev.event_type.as_deref() == Some("seriesMaster") {
                         Arc::make_mut(&mut masters).insert(ev.id.clone(), ev);
-                    } else if ev.start_ms != 0 {
+                    } else if let Some(form) = &ev.unread_start {
+                        unread.get_or_insert_with(|| (0, form.clone())).0 += 1;
+                    } else {
                         page_events.push(ev);
                     }
                 }
@@ -900,6 +906,18 @@ impl Round<'_> {
                     break;
                 }
             }
+        }
+
+        // One event that can't be read holds up no other. What is here of it
+        // stays, and it gets another try when the window moves on.
+        if let Some((events, start)) = unread {
+            tracing::warn!(
+                account_id,
+                calendar_id,
+                events,
+                start,
+                "left out events of an Outlook calendar whose start can't be read"
+            );
         }
 
         let deferred = deferred.into_events();
@@ -1861,6 +1879,7 @@ mod tests {
             join_url: None,
             start_ms: 1_000,
             end_ms: Some(2_000),
+            unread_start: None,
             all_day: false,
             cancelled: false,
             reminder_minutes: None,

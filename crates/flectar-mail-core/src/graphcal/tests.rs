@@ -2155,6 +2155,222 @@ async fn the_window_moves_on_when_too_little_is_left_ahead() {
     }
 }
 
+/// An event as Microsoft 365 gives it, with UTC written in two ways at once
+/// (#2235).
+fn event_z(id: &str, kind: &str, start: i64, end: i64) -> serde_json::Value {
+    let at = |ms: i64| {
+        let at = chrono::DateTime::from_timestamp_millis(ms).unwrap();
+        json!({
+            "dateTime": at.format("%Y-%m-%dT%H:%M:%S.0000000Z").to_string(),
+            "timeZone": "tzone://Microsoft/Utc",
+        })
+    };
+    let mut event = event(id, "");
+    event["type"] = kind.into();
+    event["start"] = at(start);
+    event["end"] = at(end);
+    event
+}
+
+/// The events of the calendar by their id there, with their times and
+/// whether they are all day.
+async fn times_held(db: &Db) -> Vec<(String, i64, Option<i64>, bool)> {
+    db.read(|conn| {
+        Ok(conn
+            .prepare(
+                "SELECT caldav_href, starts_at, ends_at, all_day FROM calendar_events
+                 WHERE calendar_id = 1 AND deleted = 0 ORDER BY caldav_href",
+            )?
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn events_come_in_with_outlooks_other_way_to_write_utc() {
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let day = (now_ms() / DAY_MS + 7) * DAY_MS;
+    let (start, end) = (day + 34_200_000, day + 37_800_000);
+    let single = event_z("single", "singleInstance", start, end);
+    let mut whole_day = event_z("whole-day", "singleInstance", day, day + 2 * DAY_MS);
+    whole_day["isAllDay"] = true.into();
+    // A time that no one here can place is no reason to lose the others.
+    let mut unknown = event_z("unknown", "singleInstance", start, end);
+    unknown["start"] = json!({
+        "dateTime": "2030-05-14T09:30:00.0000000", "timeZone": "tzone://Microsoft/Custom",
+    });
+    let master = event_z(
+        "series",
+        "seriesMaster",
+        start - 70 * DAY_MS,
+        end - 70 * DAY_MS,
+    );
+    let mut date = event_z("series-1", "occurrence", start, end);
+    date["seriesMasterId"] = "series".into();
+    let mut changed = event_z(
+        "series-2",
+        "exception",
+        start + 8 * DAY_MS,
+        end + 8 * DAY_MS,
+    );
+    changed["seriesMasterId"] = "series".into();
+    changed["originalStart"] = chrono::DateTime::from_timestamp_millis(start + 7 * DAY_MS)
+        .unwrap()
+        .to_rfc3339()
+        .into();
+    let mut mock = MockGraph::start(vec![
+        Response::json(json!({
+            "value": [single, unknown, date],
+            "@odata.nextLink": "https://graph.microsoft.com/v1.0/delta/next",
+        })),
+        round(vec![whole_day, changed, master], "first"),
+        // A later change that can't be read leaves the event as it was.
+        round(
+            vec![{
+                let mut moved = event_z("single", "singleInstance", start, end);
+                moved["start"]["dateTime"] = "soon".into();
+                moved
+            }],
+            "second",
+        ),
+        round(vec![], "third"),
+    ])
+    .await;
+    let all = vec![
+        ("series-1".to_owned(), start, Some(end), false),
+        (
+            "series-2".to_owned(),
+            start + 8 * DAY_MS,
+            Some(end + 8 * DAY_MS),
+            false,
+        ),
+        ("single".to_owned(), start, Some(end), false),
+        ("whole-day".to_owned(), day, Some(day + 2 * DAY_MS), true),
+    ];
+    for _ in 0..3 {
+        sync_calendar(db, &mock.token, 1, 1, "calendar-1", &[])
+            .await
+            .unwrap();
+        assert_eq!(times_held(db).await, all);
+    }
+    let requests = mock.finish().await;
+    for request in &requests {
+        let asked = "outlook.timezone=\"UTC\"";
+        assert!(request.headers.contains(asked), "{}", request.headers);
+    }
+    assert!(requests[2].path.ends_with("/delta/first"));
+    assert!(requests[3].path.ends_with("/delta/second"));
+}
+
+/// The state an earlier version left: the dates of a series are here, and an
+/// event of its own was left out. The update takes the delta link away.
+#[tokio::test]
+async fn events_left_out_before_come_in_with_the_next_whole_round() {
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let start = (now_ms() / DAY_MS + 7) * DAY_MS + 34_200_000;
+    let end = start + 3_600_000;
+    let mut date = event_in("series-1", 7);
+    date["type"] = "occurrence".into();
+    let single = event_z("single", "singleInstance", start, end);
+    let mut mock = MockGraph::start(vec![
+        round(vec![date.clone()], "first"),
+        round(vec![date, single], "second"),
+    ])
+    .await;
+    sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    assert_eq!(held(db).await.0, ["series-1"]);
+    change(db, "UPDATE calendars SET sync_token = NULL").await;
+    let synced = sync_connection(db, &mock.token, 1, 1, &[]).await.unwrap();
+    assert_eq!(held(db).await.0, ["series-1", "single"]);
+    assert!(synced.new_events.is_empty(), "nobody is told of old events");
+    let requests = mock.finish().await;
+    assert!(
+        requests[1]
+            .path
+            .contains("calendarView/delta?startDateTime=")
+    );
+}
+
+/// An event made here, which Outlook then moved by an hour, is moved here.
+#[tokio::test]
+async fn an_event_that_came_with_a_z_goes_back_at_its_time() {
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let (start, end) = (ms("2030-05-14T09:30:00Z"), ms("2030-05-14T10:30:00Z"));
+    core.create_event(crate::models::CreateEventArgs {
+        account_id: 1,
+        calendar_id: Some(1),
+        summary: "single".into(),
+        description: None,
+        location: None,
+        join_url: None,
+        starts_at: start - 3_600_000,
+        ends_at: end - 3_600_000,
+        all_day: false,
+        attendees: vec![],
+        url: None,
+    })
+    .await
+    .unwrap();
+    let mut mock = MockGraph::start(vec![
+        Response {
+            status: 201,
+            body: json!({ "id": "single" }),
+        },
+        round(
+            vec![event_z("single", "singleInstance", start, end)],
+            "first",
+        ),
+        Response::json(json!({ "id": "single" })),
+    ])
+    .await;
+    push(db, &mock.token).await;
+    sync_calendar(db, &mock.token, 1, 1, "calendar-1", &[])
+        .await
+        .unwrap();
+    let event = db
+        .read(|conn| Ok(repo::calendar::list_range(conn, 0, i64::MAX / 2)?.remove(0)))
+        .await
+        .unwrap();
+    assert_eq!((event.starts_at, event.ends_at), (start, Some(end)));
+    core.update_event(UpdateEventArgs {
+        event_id: event.id,
+        summary: event.summary.clone().unwrap(),
+        description: event.description.clone(),
+        location: event.location.clone(),
+        join_url: event.join_url.clone(),
+        starts_at: start + 3_600_000,
+        ends_at: Some(end + 3_600_000),
+        all_day: false,
+        attendees: vec![],
+        notify: false,
+        occurrence: None,
+        series: false,
+    })
+    .await
+    .unwrap();
+    push(db, &mock.token).await;
+    let requests = mock.finish().await;
+    assert_eq!(requests[2].method, "PATCH");
+    assert_eq!(requests[2].path, "/v1.0/me/events/single");
+    let sent = &requests[2].body;
+    assert_eq!(
+        sent["start"],
+        json!({ "dateTime": "2030-05-14T10:30:00", "timeZone": "UTC" })
+    );
+    assert_eq!(
+        sent["end"],
+        json!({ "dateTime": "2030-05-14T11:30:00", "timeZone": "UTC" })
+    );
+    assert!(sent.get("subject").is_none(), "only the times have changed");
+}
+
 /// Outlook names none of the events that were deleted while nobody asked.
 #[tokio::test]
 async fn events_that_a_whole_round_does_not_name_go() {
