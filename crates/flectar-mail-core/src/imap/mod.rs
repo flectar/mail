@@ -22,6 +22,7 @@ use tokio_rustls::TlsConnector;
 
 mod bulk;
 mod compress;
+pub(crate) mod gmail;
 pub use bulk::{
     CommandLimits, Moved, Named, store_flag_of_many, uid_copy_many, uid_expunge_many,
     uid_fetch_kept, uid_fetch_message_ids, uid_fetch_newest_message_ids, uid_fetch_sizes,

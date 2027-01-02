@@ -22,6 +22,9 @@ const FAST: Timing = Timing {
     refused_most: Duration::from_secs(60),
 };
 
+/// What the server sends for a command.
+type Answers = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
 /// What a client did on the local server.
 #[derive(Default)]
 struct Seen {
@@ -35,11 +38,14 @@ struct Seen {
     dead: bool,
     /// The server keeps its answer to EXAMINE back while this is true.
     hold_examine: bool,
+    /// What the server sends for a command before it says OK, for those
+    /// that the Inbox's tests don't need.
+    answer: Option<Answers>,
 }
 
 /// A local IMAP server with Gmail's Inbox. Lines sent on the returned
 /// sender go to the client that waits in IDLE; `DROP` ends its connection.
-struct Server {
+pub(in crate::sync::gmail) struct Server {
     port: u16,
     seen: Arc<Mutex<Seen>>,
     push: mpsc::UnboundedSender<String>,
@@ -47,7 +53,7 @@ struct Server {
 
 impl Server {
     /// `refuse` turns every sign-in down, as Gmail does when IMAP is off.
-    async fn start(refuse: bool) -> Self {
+    pub(in crate::sync::gmail) async fn start(refuse: bool) -> Self {
         Self::answering(refuse.then_some("[AUTHENTICATIONFAILED] Invalid credentials (Failure)"))
             .await
     }
@@ -94,7 +100,22 @@ impl Server {
         Self { port, seen, push }
     }
 
-    fn commands(&self) -> Vec<String> {
+    pub(in crate::sync::gmail) fn answer_with(
+        &self,
+        answer: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) {
+        self.seen.lock().unwrap().answer = Some(Arc::new(answer));
+    }
+
+    pub(in crate::sync::gmail) fn endpoint(&self) -> Endpoint {
+        Endpoint {
+            host: "127.0.0.1",
+            port: self.port,
+            trusted_certificate_pem: CERT,
+        }
+    }
+
+    pub(in crate::sync::gmail) fn commands(&self) -> Vec<String> {
         self.seen.lock().unwrap().commands.clone()
     }
 
@@ -202,10 +223,38 @@ async fn serve(
                 stream.write_all(bye.as_bytes()).await?;
                 return Ok(());
             }
-            _ => format!("{tag} BAD Unknown command\r\n"),
+            _ => {
+                let answer = seen.lock().unwrap().answer.clone();
+                match answer.and_then(|answer| answer(command)) {
+                    Some(lines) => {
+                        stream.write_all(&lines).await?;
+                        format!("{tag} OK Success\r\n")
+                    }
+                    None => format!("{tag} BAD Unknown command\r\n"),
+                }
+            }
         };
         stream.write_all(answer.as_bytes()).await?;
     }
+}
+
+/// An account that has a token.
+pub(in crate::sync::gmail) async fn with_token() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
+    let (dir, ctx, mut config) = gmail_account().await;
+    ctx.tokens
+        .store_initial(
+            config.id,
+            "access".into(),
+            Some(3600),
+            Some("refresh".into()),
+            "client".into(),
+            None,
+        )
+        .await
+        .unwrap();
+    config.email = "me@gmail.example".into();
+    config.username = "me@gmail.example".into();
+    (dir, ctx, config)
 }
 
 /// A started signal and what it tells the sync.
@@ -249,29 +298,12 @@ impl Signal {
         in_front: bool,
         timing: Timing,
     ) -> Self {
-        let (dir, ctx, mut config) = gmail_account().await;
-        ctx.tokens
-            .store_initial(
-                config.id,
-                "access".into(),
-                Some(3600),
-                Some("refresh".into()),
-                "client".into(),
-                None,
-            )
-            .await
-            .unwrap();
-        config.email = "me@gmail.example".into();
-        config.username = "me@gmail.example".into();
+        let (dir, ctx, mut config) = with_token().await;
         // The signal ignores the servers that the account stores.
         config.incoming_host = "127.0.0.1".into();
         config.incoming_port = 1;
         change(&mut config.settings);
-        let endpoint = Endpoint {
-            host: "127.0.0.1",
-            port: server.port,
-            trusted_certificate_pem: CERT,
-        };
+        let endpoint = server.endpoint();
         let (settings, settings_rx) = watch::channel(config.settings.clone());
         let (signed_in, signed_in_rx) = watch::channel(signed_in);
         let (in_front, in_front_rx) = watch::channel(in_front);

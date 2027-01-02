@@ -17,6 +17,11 @@ pub fn set_in_front(in_front: bool) {
     IN_FRONT.send_if_modified(|current| std::mem::replace(current, in_front) != in_front);
 }
 
+/// Whether the app is in front now.
+pub(crate) fn is_in_front() -> bool {
+    *IN_FRONT.borrow()
+}
+
 /// Follows whether the app is in front.
 pub(crate) fn watch() -> watch::Receiver<bool> {
     IN_FRONT.subscribe()

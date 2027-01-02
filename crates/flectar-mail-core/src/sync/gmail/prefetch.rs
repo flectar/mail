@@ -15,10 +15,12 @@
 //! user's other devices keep the rest. The bodies come in groups that are
 //! stored together, and the device rests between them.
 
+use super::all_mail::{self, AllMail};
 use super::{GMAIL_API, GmailApi, HydratedBody, SyncCtx, cost, hydrate_at, store_hydrated_bodies};
 use crate::db::repo::{self, messages::GmailQueued};
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
+use crate::foreground::is_in_front;
 use crate::models::{AccountConfig, AccountSettings, DownloadPolicy, now_ms};
 use crate::sync::engine::{
     note_limit, record_content_failure_details, reserve_background_body_bytes,
@@ -27,6 +29,9 @@ use crate::sync::pacing::{AccountPace, Backoff};
 use crate::sync::rest::more_to_download;
 use crate::waiting::large_step;
 use futures::stream::{FuturesUnordered, StreamExt};
+use rusqlite::OptionalExtension;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -89,6 +94,8 @@ async fn run_at(
     // Set while no body is left to download: when the next that failed gets
     // another try, if one does.
     let mut none_left: Option<Option<i64>> = None;
+    // Once more than a group is missing, all mail is asked first.
+    let mut all_mail = all_mail::Again::default();
     loop {
         let soonest = Instant::now() + delay;
         let look = async {
@@ -120,12 +127,12 @@ async fn run_at(
         let queue = ctx
             .db
             .read(move |conn| {
-                let queue = queue(conn, account_id, since)?;
+                let queue = queue(conn, account_id, since, GROUP)?;
                 let retry_at = repo::messages::next_content_retry(conn, account_id, now_ms())?;
-                Ok((queue, retry_at))
+                Ok((queue, retry_at, headers_in(conn, account_id)?))
             })
             .await;
-        let (queue, retry_at) = match queue {
+        let (queue, retry_at, headers_in) = match queue {
             Ok(queue) => queue,
             Err(error) => {
                 tracing::warn!(account_id, %error, "Gmail prefetch: lookup failed");
@@ -133,7 +140,22 @@ async fn run_at(
             }
         };
         if queue.is_empty() {
+            // Until then the texts are still to come, and need it.
+            if headers_in {
+                all_mail::forget(account_id);
+            }
             none_left = Some(retry_at);
+            continue;
+        }
+        let goes_on = || wanted(&ctx, &settings_rx) && is_in_front();
+        if queue.len() == GROUP && all_mail.is_due() && goes_on() {
+            match large_step(from_all_mail(&ctx, &config, &settings_rx, since)).await {
+                // Those that are still missing come from the API.
+                Ok(0) if goes_on() => all_mail.has_no_more(),
+                Ok(_) => all_mail.worked(),
+                Err(error) => all_mail.failed(&error),
+            }
+            delay = Duration::ZERO;
             continue;
         }
         // The account's own requests come first.
@@ -227,9 +249,128 @@ async fn run_at(
     }
 }
 
+/// Brings what is missing over IMAP, as far as it comes this way, and says
+/// how much that was.
+async fn from_all_mail(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    settings: &watch::Receiver<AccountSettings>,
+    since: Option<i64>,
+) -> Result<usize> {
+    let bring = Bring {
+        ctx,
+        config,
+        settings,
+        since,
+        taken: Default::default(),
+        over: Default::default(),
+    };
+    let all = AllMail::open(ctx, config).await?;
+    let other = async {
+        // A second connection is worth its sign-in for more than one group.
+        if bring.missing(all_mail::GROUP + 1).await? <= all_mail::GROUP {
+            return Ok(0);
+        }
+        match AllMail::open(ctx, config).await {
+            Ok(all) => bring.texts(all).await,
+            // The first one brings everything.
+            Err(error) => {
+                tracing::debug!(%error, "no second connection");
+                Ok(0)
+            }
+        }
+    };
+    let (one, other) = tokio::join!(bring.texts(all), other);
+    Ok(one? + other?)
+}
+
+/// What the connections that bring texts share.
+struct Bring<'a> {
+    ctx: &'a SyncCtx,
+    config: &'a AccountConfig,
+    settings: &'a watch::Receiver<AccountSettings>,
+    since: Option<i64>,
+    /// The messages that a connection is at, and those left to the API.
+    taken: tokio::sync::Mutex<HashSet<i64>>,
+    /// One of them failed, and the other stops after its group.
+    over: AtomicBool,
+}
+
+impl Bring<'_> {
+    async fn queue(&self, limit: usize) -> Result<Vec<GmailQueued>> {
+        let (account_id, since) = (self.config.id, self.since);
+        let read = self
+            .ctx
+            .db
+            .read(move |conn| queue(conn, account_id, since, limit));
+        read.await
+    }
+
+    /// How many texts are missing, up to `most`.
+    async fn missing(&self, most: usize) -> Result<usize> {
+        Ok(self.queue(most).await?.len())
+    }
+
+    /// The next messages that no connection is at.
+    async fn next(&self) -> Result<Vec<GmailQueued>> {
+        // Held until the queue is read, so that a text stored meanwhile
+        // counts as taken or is no longer in it.
+        let mut taken = self.taken.lock().await;
+        let mut next = self.queue(all_mail::GROUP + taken.len()).await?;
+        next.retain(|message| !taken.contains(&message.message_id));
+        next.truncate(all_mail::GROUP);
+        taken.extend(next.iter().map(|message| message.message_id));
+        Ok(next)
+    }
+
+    /// Brings texts over the connection `all` until none is left, and says
+    /// how many.
+    async fn texts(&self, mut all: AllMail) -> Result<usize> {
+        let mut stored = 0;
+        // The system can stop the app once it isn't in front.
+        while wanted(self.ctx, self.settings) && is_in_front() && !self.over.load(Ordering::Relaxed)
+        {
+            match self.group(&mut all).await {
+                Ok(None) => break,
+                Ok(Some(count)) => stored += count,
+                Err(error) => {
+                    self.over.store(true, Ordering::Relaxed);
+                    return Err(all.hang_up(error).await);
+                }
+            }
+        }
+        all.close().await;
+        Ok(stored)
+    }
+
+    /// Brings one group and says how many came, or None without one.
+    async fn group(&self, all: &mut AllMail) -> Result<Option<usize>> {
+        let next = self.next().await?;
+        if next.is_empty() {
+            return Ok(None);
+        }
+        let mut done: HashSet<i64> = next.iter().map(|message| message.message_id).collect();
+        let mut walk = Walk::default();
+        let texts = large_step(all.texts(self.ctx, self.config, next, &mut walk)).await;
+        if let Some(error) = walk.not_stored {
+            return Err(error);
+        }
+        // Those left to the API stay taken, so that no one asks again.
+        for message in texts? {
+            done.remove(&message.message_id);
+        }
+        // A text that neither came nor was left would come round forever.
+        if walk.stored > 0 {
+            let mut taken = self.taken.lock().await;
+            taken.retain(|id| !done.contains(id));
+        }
+        Ok(Some(walk.stored))
+    }
+}
+
 /// One group's walk: what it stored and why it stopped.
 #[derive(Default)]
-struct Walk {
+pub(super) struct Walk {
     stored: usize,
     failed: Vec<(i64, String)>,
     last_error: Option<CoreError>,
@@ -240,7 +381,7 @@ struct Walk {
 }
 
 impl Walk {
-    async fn store(
+    pub(super) async fn store(
         &mut self,
         ctx: &SyncCtx,
         config: &AccountConfig,
@@ -299,12 +440,25 @@ fn wanted(ctx: &SyncCtx, settings: &watch::Receiver<AccountSettings>) -> bool {
     settings.borrow().download != DownloadPolicy::Headers && !ctx.metered.downloads_wait()
 }
 
+/// Whether the first sync has all headers. The texts wait for that.
+fn headers_in(conn: &rusqlite::Connection, account_id: i64) -> Result<bool> {
+    let done = conn
+        .query_row(
+            "SELECT backfill_done FROM gmail_sync_state WHERE account_id = ?1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(done.unwrap_or(false))
+}
+
 /// The next bodies to download. None while the account needs signing in
 /// again: the sync asks for that, and wakes the walk once it reaches Gmail.
-fn queue(
+pub(super) fn queue(
     conn: &rusqlite::Connection,
     account_id: i64,
     since: Option<i64>,
+    limit: usize,
 ) -> Result<Vec<GmailQueued>> {
     let signed_out = repo::accounts::get(conn, account_id)?
         .is_none_or(|account| account.sync_state == "needs_reauth");
@@ -316,7 +470,7 @@ fn queue(
         account_id,
         since,
         MAX_MESSAGE_BYTES,
-        GROUP as i64,
+        limit as i64,
     )
 }
 
@@ -467,6 +621,25 @@ mod tests {
                 "body": {"size": 5, "data": "Qm9keSA"},
             },
         })
+    }
+
+    /// What is known of all mail is kept until then.
+    #[tokio::test]
+    async fn headers_are_in_once_the_first_sync_says_so() {
+        let (_dir, ctx, config) = queued_account().await;
+        let account_id = config.id;
+        let is_in = async |account_id| {
+            let read = ctx.db.read(move |conn| headers_in(conn, account_id));
+            read.await.unwrap()
+        };
+        assert!(is_in(account_id).await);
+        assert!(!is_in(account_id + 1).await, "no sync yet");
+        let begins = ctx.db.write(|conn| {
+            conn.execute("UPDATE gmail_sync_state SET backfill_done = 0", [])?;
+            Ok(())
+        });
+        begins.await.unwrap();
+        assert!(!is_in(account_id).await);
     }
 
     /// On a clock that runs, as the others here stand still between steps.
@@ -795,8 +968,24 @@ mod tests {
             }
         })
         .await;
-        walk.abort();
         assert!(stored.is_ok());
+        // It is noted right after the others are stored.
+        let noted = async {
+            let count = "SELECT COUNT(*) FROM sync_failures WHERE message_id = 3";
+            while ctx
+                .db
+                .read(move |conn| Ok(conn.query_row(count, [], |row| row.get::<_, i64>(0))?))
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), noted)
+            .await
+            .expect("the failure is noted");
+        walk.abort();
         let (retry_at, kept): (Option<i64>, i64) = ctx
             .db
             .read(|conn| {
