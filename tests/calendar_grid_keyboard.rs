@@ -153,6 +153,15 @@ fn events() -> Vec<Event> {
     events
 }
 
+/// One that its organizer cancelled, which goes without a question.
+fn cancelled(id: i32, title: &str, day: u32, start: i32) -> Event {
+    let mut event = event(id, title, day, 1, Some(start));
+    event.row.deletable = false;
+    event.row.removable = true;
+    event.row.status = "CANCELLED".into();
+    event
+}
+
 /// What the app would load for the selected day.
 fn load(ui: &GridHarness, events: &[Event], selected: NaiveDate) {
     let on = |date: NaiveDate| -> Vec<CalendarEventRow> {
@@ -471,6 +480,21 @@ impl Page {
             self.ui.window().dispatch_event(event);
         }
         self.wait(20);
+    }
+
+    /// An event is gone as soon as the calendar asks for it.
+    fn goes_at_once(&self) {
+        let (heard, all, weak) = (self.asked.clone(), self.events.clone(), self.ui.as_weak());
+        self.ui.on_asked(move |what| {
+            heard.borrow_mut().push(what.trim_end().to_owned());
+            if let Some(id) = what.trim_end().strip_prefix("delete ") {
+                all.borrow_mut()
+                    .retain(|event| event.row.id.to_string() != id);
+                let ui = weak.unwrap();
+                let selected = ui.get_selected().parse().unwrap();
+                load(&ui, &all.borrow(), selected);
+            }
+        });
     }
 
     fn take_asked(&self) -> Vec<String> {
@@ -803,4 +827,67 @@ fn a_phone_has_the_days_events_below_the_month() {
     assert_eq!(page.at(), "Stand-up");
     page.key(Key::Tab);
     assert!(page.place().is_none());
+}
+
+/// Delete takes out one cancelled event, however long it is held. The next
+/// one waits for a press of its own, and so does the question for the user's.
+fn hold_delete(mode: &str, compact: bool) {
+    let page = Page::new(mode, compact);
+    *page.events.borrow_mut() = vec![
+        cancelled(21, "Call", 14, 9 * 60),
+        cancelled(22, "Lunch", 14, 12 * 60),
+        event(23, "Review", 14, 1, Some(15 * 60)),
+    ];
+    page.goes_at_once();
+    page.sync();
+    page.tab_in();
+    if compact {
+        page.key(Key::Return);
+    }
+    let question = || page.find(AccessibleRole::Button, "Delete").is_some();
+    assert_eq!(page.at(), "Call");
+    page.held(Key::Delete, 8);
+    assert_eq!(page.take_asked(), ["delete 21"]);
+    assert_eq!(page.at(), "Lunch");
+    page.held(Key::Delete, 8);
+    assert_eq!(page.take_asked(), ["delete 22"]);
+    assert_eq!(page.at(), "Review");
+    assert!(!question());
+    page.key(Key::Delete);
+    assert!(question());
+}
+
+#[test]
+fn a_held_delete_takes_out_one_event() {
+    hold_delete("week", false);
+}
+
+#[test]
+fn a_held_delete_takes_out_one_event_on_a_phone() {
+    hold_delete("month", true);
+}
+
+#[test]
+fn a_held_return_opens_the_list_and_no_event() {
+    let page = Page::by_tab("month", false);
+    for key in [Key::Return, Key::Space] {
+        page.held(key, 8);
+        assert_eq!((page.popups(), page.at()), (1, "Fair".into()));
+        assert!(!page.details_of());
+        page.key(Key::Menu);
+        page.key(Key::Escape);
+        page.held(Key::Menu, 8);
+        assert_eq!(page.popups(), 2);
+        page.key(Key::Escape);
+        page.key(Key::Escape);
+        assert_eq!((page.popups(), page.at()), (0, "December 14".into()));
+    }
+}
+
+#[test]
+fn a_held_return_on_a_phone_goes_to_the_events_and_opens_none() {
+    let page = Page::by_tab("month", true);
+    page.held(Key::Return, 8);
+    assert_eq!(page.at(), "Fair");
+    assert!(!page.details_of());
 }

@@ -133,11 +133,14 @@ export component CalendarGridKeys inherits FocusVisibleScope {
         if !root.by-key { self.pointer-activated(); }
     }
 
-    // The same keys as in the mail list.
+    // The same keys as in the mail list. What takes the place of the event that
+    // went isn't meant by a key that is still held, nor are the events of a
+    // list by the Return that opened it.
     for shortcut in Shortcuts.trash : KeyBinding {
         keys: shortcut.keys;
         enabled: root.has-focus && Shortcuts.on(shortcut);
         activated => {
+            if root.key-repeats { return; }
             root.send();
             if !root.month && root.cursor.kind == CalendarStopKind.event && root.item >= 0 { root.end(root.cursor.event); }
         }
@@ -148,6 +151,7 @@ export component CalendarGridKeys inherits FocusVisibleScope {
         if root.item < 0 && !root.unsent { root.enter(); }
         root.by-key = true;
         if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+            if event.repeat { return accept; }
             root.send();
             if root.month || root.cursor.kind != CalendarStopKind.event || root.item < 0 { return reject; }
             root.open-menu(root.cursor.event);
@@ -180,6 +184,7 @@ export component CalendarGridKeys inherits FocusVisibleScope {
         if event.text == Key.Home && !root.one-day { root.go(DateStep.week-start, event.repeat); return accept; }
         if event.text == Key.End && !root.one-day { root.go(DateStep.week-end, event.repeat); return accept; }
         if event.text == Key.Return || event.text == Key.Space {
+            if event.repeat { return accept; }
             root.send();
             if root.item < 0 { return accept; }
             if root.month || root.cursor.kind == CalendarStopKind.more { root.open-day(); }
@@ -254,7 +259,7 @@ export component EventListKeys inherits FocusVisibleScope {
     for shortcut in Shortcuts.trash : KeyBinding {
         keys: shortcut.keys;
         enabled: root.has-focus && root.item >= 0 && Shortcuts.on(shortcut);
-        activated => { root.end(root.events[root.item]); }
+        activated => { if !root.key-repeats { root.end(root.events[root.item]); } }
     }
 
     key-pressed(event) => {
@@ -262,7 +267,7 @@ export component EventListKeys inherits FocusVisibleScope {
         if !self.has-focus || root.item < 0 || event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
         root.by-key = true;
         if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
-            root.open-menu(root.events[root.item]);
+            if !event.repeat { root.open-menu(root.events[root.item]); }
             return accept;
         }
         if event.modifiers.shift { return reject; }
@@ -270,7 +275,10 @@ export component EventListKeys inherits FocusVisibleScope {
         if event.text == Key.DownArrow { root.go(root.item + 1); return accept; }
         if event.text == Key.Home { root.go(0); return accept; }
         if event.text == Key.End { root.go(root.events.length - 1); return accept; }
-        if event.text == Key.Return || event.text == Key.Space { root.open(root.events[root.item]); return accept; }
+        if event.text == Key.Return || event.text == Key.Space {
+            if !event.repeat { root.open(root.events[root.item]); }
+            return accept;
+        }
         reject
     }
 }
