@@ -1260,7 +1260,7 @@ mod tests {
         pump_until(&setup._runtime, events, || Instant::now() > until);
     }
 
-    #[cfg(desktop)]
+    #[cfg(all(desktop, unix))]
     fn pump_until(
         runtime: &tokio::runtime::Runtime,
         events: &std::sync::mpsc::Receiver<super::super::tests::Event>,
