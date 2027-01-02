@@ -1283,7 +1283,7 @@ export component FunctionalCalendarView inherits Rectangle {
                         outline-color: root.event-outline(bar.event);
                         title-color: root.event-ink(bar.event, root.title-color);
                         detail-color: root.event-ink(bar.event, root.body-color);
-                        clicked => { root.choose(root.week-days[bar.column].iso-date, bar.event); root.show-event(bar.event); }
+                        clicked => { root.choose(root.week-days[bar.column].iso-date, bar.event); root.show-event(bar.event); grid-keys.select(); }
                         menu-wanted(x, y) => { root.choose(root.week-days[bar.column].iso-date, bar.event); event-menu.open-for(bar.event, x, y, false); }
                     }
                     for day[index] in root.week-days : DayMoreButton {
@@ -1302,6 +1302,7 @@ export component FunctionalCalendarView inherits Rectangle {
                             root.show-day(day.date-label, day.events,
                                 root.main-x + root.time-gutter + index * root.column-width,
                                 LayoutMetrics.desktop-mail-toolbar-height + 48px);
+                            grid-keys.select();
                         }
                     }
                     if grid-keys.marked >= root.week-days.length && grid-keys.marked < grid-keys.blocks-from : Rectangle {
@@ -1404,7 +1405,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     title-color: root.event-ink(block.event, root.title-color);
                     detail-color: root.event-ink(block.event, root.body-color);
                     now-y: root.now-shown && root.week-days[block.column].is-today ? root.now-y - self.y : -1px;
-                    clicked => { root.choose(root.week-days[block.column].iso-date, block.event); root.show-event(block.event); }
+                    clicked => { root.choose(root.week-days[block.column].iso-date, block.event); root.show-event(block.event); grid-keys.select(); }
                     menu-wanted(x, y) => { root.choose(root.week-days[block.column].iso-date, block.event); event-menu.open-for(block.event, x, y, false); }
                 }
                 if grid-keys.marked >= 0 && grid-keys.on-block : Rectangle {
@@ -1504,7 +1505,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     accessible-label: @tr("View details for {}", bar.event.title);
                     accessible-description: root.spoken(bar.event);
                     private property <string> date: root.month-days[bar.row * 7 + bar.column].iso-date;
-                    activated => { root.choose(self.date, bar.event); root.show-event(bar.event); }
+                    activated => { root.choose(self.date, bar.event); root.show-event(bar.event); grid-keys.select(); }
                     menu-wanted(x, y) => { root.choose(self.date, bar.event); event-menu.open-for(bar.event, x, y, false); }
                 }
             }
@@ -1523,6 +1524,7 @@ export component FunctionalCalendarView inherits Rectangle {
                     root.show-day(day.date-label, day.events,
                         root.main-x + mod(index, 7) * root.main-width / 7 - 40px,
                         LayoutMetrics.desktop-mail-toolbar-height + 34px + floor(index / 7) * root.month-cell-height);
+                    grid-keys.select();
                 }
             }
             if grid-keys.marked >= 0 : Rectangle {

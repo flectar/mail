@@ -48,6 +48,8 @@ export component CalendarGridKeys inherits FocusVisibleScope {
     // The day is to be selected, which loads its events.
     private property <bool> unsent: false;
     private property <bool> to-reveal: false;
+    // The day of an event that the mouse chose is still to be selected.
+    private property <bool> waits: false;
 
     // The events are listed anew, or another week shows.
     private property <bool> ready: root.cursor.iso-date != "";
@@ -112,21 +114,33 @@ export component CalendarGridKeys inherits FocusVisibleScope {
     changed has-focus => {
         if self.has-focus {
             if self.reached-by-tab { root.by-key = true; }
+            // Back from the menu.
+            root.select();
             if self.reached-by-tab || root.item < 0 { root.enter(); }
         } else {
             root.send();
         }
     }
 
-    // The mouse chose this day, or an event there.
+    // The mouse chose this day, or an event there. Selecting the day makes the
+    // events anew, so for an event it waits for `select`, once the click is
+    // done, or until its menu has closed.
     public function point(date: string, kind: CalendarStopKind, event: CalendarEventRow) {
         root.cursor = { iso-date: date, kind: kind, event: event, minutes: -1, item: 0 };
         root.unsent = false;
+        root.waits = kind != CalendarStopKind.day && date != root.selected-date;
         root.to-reveal = false;
         root.by-key = false;
         root.settle(CalendarMove.stay);
         self.focus();
         self.pointer-activated();
+    }
+
+    public function select() {
+        if root.waits {
+            root.waits = false;
+            root.select-date(root.cursor.iso-date);
+        }
     }
 
     // A dialog or a menu gives the keyboard back, also with each new number.

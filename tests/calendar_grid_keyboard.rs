@@ -466,19 +466,29 @@ impl Page {
         (top, top + item.geometry().height())
     }
 
-    fn click(&self, name: &str) {
+    fn middle(&self, name: &str) -> LogicalPosition {
         let item = self.find(AccessibleRole::Button, name).unwrap();
-        let at = item.map_to_window(item.geometry().center());
-        let LogicalPoint { x, y, .. } = at;
-        let (position, button) = (LogicalPosition::new(x, y), PointerEventButton::Left);
-        for event in [
-            WindowEvent::PointerMoved { position },
-            WindowEvent::PointerPressed { position, button },
-            WindowEvent::PointerReleased { position, button },
-            WindowEvent::PointerExited,
-        ] {
-            self.ui.window().dispatch_event(event);
-        }
+        let LogicalPoint { x, y, .. } = item.map_to_window(item.geometry().center());
+        LogicalPosition::new(x, y)
+    }
+
+    fn click(&self, name: &str) {
+        self.press(self.middle(name), PointerEventButton::Left);
+        self.release(self.middle(name), PointerEventButton::Left);
+    }
+
+    fn press(&self, position: LogicalPosition, button: PointerEventButton) {
+        let window = self.ui.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        self.wait(20);
+    }
+
+    fn release(&self, position: LogicalPosition, button: PointerEventButton) {
+        let window = self.ui.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        window.dispatch_event(WindowEvent::PointerExited);
         self.wait(20);
     }
 
@@ -803,7 +813,11 @@ fn the_mouse_takes_the_keyboard_along() {
     assert!(page.draw(None) != without, "the ring shows");
     page.click("December 17");
     assert_eq!(page.at(), "December 17");
-    assert_eq!(page.take_asked(), ["select 2026-12-17"]);
+    // The day of the event was selected as well.
+    assert_eq!(
+        page.take_asked(),
+        ["select 2026-12-16", "select 2026-12-17"]
+    );
 }
 
 /// On a phone the month and the events below it are a stop each.
@@ -926,4 +940,38 @@ fn tab_brings_the_event_with_the_keyboard_into_view() {
     assert_eq!(page.at(), "Dinner");
     let (top, bottom) = page.sides(dinner);
     assert!(top > 200.0 && bottom <= 720.0, "{top} to {bottom}");
+}
+
+/// New event starts on the day of the event that was clicked. Its menu stays
+/// open, as the day waits for it, and a drag from an event does nothing.
+#[test]
+fn a_click_on_an_event_selects_its_day() {
+    let page = Page::new("week", false);
+    let review = page.middle("View details for Review");
+    let below = LogicalPosition::new(review.x, review.y + 120.0);
+    page.press(review, PointerEventButton::Left);
+    page.release(below, PointerEventButton::Left);
+    assert!(!page.details_of());
+    assert!(page.take_asked().is_empty());
+    // The details open at once.
+    page.press(review, PointerEventButton::Left);
+    page.release(review, PointerEventButton::Left);
+    assert!(page.details_of());
+    assert_eq!(page.take_asked(), ["select 2026-12-16"]);
+    page.key(Key::Escape);
+    assert_eq!(page.at(), "Review");
+
+    let fair = LogicalPosition::new(
+        page.middle("December 14").x,
+        page.middle("View details for Fair").y,
+    );
+    page.press(fair, PointerEventButton::Right);
+    page.release(fair, PointerEventButton::Right);
+    assert_eq!(page.popups(), 1);
+    assert!(page.take_asked().is_empty());
+    page.key(Key::Escape);
+    assert_eq!((page.popups(), page.at()), (0, "Fair".into()));
+    assert_eq!(page.take_asked(), ["select 2026-12-14"]);
+    page.key(Key::DownArrow);
+    assert_eq!(page.at(), "Stand-up");
 }
