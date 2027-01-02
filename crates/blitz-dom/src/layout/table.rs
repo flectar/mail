@@ -63,6 +63,9 @@ pub struct TableContext {
     pub captions: Vec<NodeId>,
     // Owns the calc allocations referenced by fixed percentage tracks.
     _calc_values: Vec<style::values::computed::LengthPercentage>,
+    // Keeps the computed values backing any raw `calc()` pointers in `style`
+    // and `grid_template_columns` alive for as long as the TableContext exists.
+    _root_style: ServoArc<ComputedValues>,
     pub is_fixed: bool,
     pub computed_grid_info: AtomicRefCell<Option<DetailedGridInfo<Atom>>>,
     pub border_collapse: BorderCollapse,
@@ -145,6 +148,9 @@ pub struct TableCell {
     /// Whether the cell has an authored length `height`, which its children's
     /// percentage heights resolve against.
     has_authored_height: bool,
+    // Keeps the computed values backing any raw `calc()` pointers in `style`,
+    // `authored_width`, or copied into the table's `grid_template_columns` alive.
+    _primary_style: ServoArc<ComputedValues>,
 }
 
 /// The primary style a cell's layout styles were derived from, and those styles.
@@ -583,6 +589,7 @@ pub(crate) fn build_table_context(
     let Some(stylo_styles) = root_node.primary_styles() else {
         panic!("Ignoring table because it has no styles");
     };
+    let root_style = (*stylo_styles).clone();
 
     let mut style = table_taffy_style(&stylo_styles, wm);
     style.item_is_table = true;
@@ -982,6 +989,7 @@ pub(crate) fn build_table_context(
             oof_children,
             captions,
             _calc_values: calc_values,
+            _root_style: root_style,
             is_fixed,
             computed_grid_info: AtomicRefCell::new(None),
             border_collapse,
@@ -1628,9 +1636,10 @@ impl TableCollector {
             .and_then(|val| val.trim().parse::<u16>().ok())
             .map(|v| if v == 0 { MAX_GRID_LINE } else { v })
             .unwrap_or(1);
-        let (mut style, borders) = {
+        let (primary_style, mut style, borders) = {
             let stylo_style = node.primary_styles().unwrap();
             (
+                (*stylo_style).clone(),
                 table_taffy_style(&stylo_style, self.wm),
                 border_candidates(&stylo_style, 6, node_id),
             )
@@ -1712,6 +1721,7 @@ impl TableCollector {
             collapsed_border: None,
             authored_width,
             has_authored_height,
+            _primary_style: primary_style,
         });
         self.cell_borders.push(borders);
     }

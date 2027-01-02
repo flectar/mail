@@ -4258,3 +4258,63 @@ fn a_tall_image_is_not_decoded_for_a_closed_document() {
         assert_eq!(!content.has_loaded_content_image(), close, "content: url()");
     }
 }
+
+#[test]
+fn table_calc_survives_restyle() {
+    let cases = [
+        (
+            "fixed table width calc + color restyle",
+            "<table class='t' style='table-layout:fixed;width:calc(100% - 2rem)'>\
+             <tr><td class='c'>a</td></tr></table>",
+            ".t { color: rgba(230,231,236,1) !important } .c { color: rgba(230,231,236,1) !important }",
+        ),
+        (
+            "fixed table margin calc + color restyle",
+            "<table class='t' style='table-layout:fixed;width:100%;margin-left:calc(10% + 4px)'>\
+             <tr><td class='c'>a</td></tr></table>",
+            ".t { color: rgba(230,231,236,1) !important; margin-left: calc(20% + 8px) !important }",
+        ),
+        (
+            "fixed table cell width/padding calc + color restyle",
+            "<table class='t' style='table-layout:fixed;width:100%'>\
+             <tr><td class='c' style='width:calc(100% - 2rem);padding:calc(1% + 4px)'>a</td></tr></table>",
+            ".c { color: rgba(230,231,236,1) !important }",
+        ),
+        (
+            "auto table width/padding/margin calc + color restyle",
+            "<table class='t' style='width:calc(100% - 2rem);padding:calc(1% + 4px);margin:calc(2% + 2px)'>\
+             <tr><td class='c' style='width:calc(50% - 10px);margin:calc(1% + 2px)'>a</td></tr></table>",
+            ".t { color: rgba(230,231,236,1) !important } .c { color: rgba(230,231,236,1) !important }",
+        ),
+    ];
+    for (name, html, css) in cases {
+        let mut doc = document(html);
+        doc.resolve(0.0);
+        doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(css));
+        doc.resolve(0.0);
+        // Reuse freed chunks so a dangling calc pointer fails loudly.
+        let _junk: Vec<Vec<u8>> = (0..256).map(|_| vec![0xfeu8; 48]).collect();
+        let _junk2: Vec<Vec<u8>> = (0..256).map(|_| vec![0xfeu8; 64]).collect();
+        let _junk3: Vec<Vec<u8>> = (0..256).map(|_| vec![0xfeu8; 96]).collect();
+        doc.set_viewport(Viewport::new(500, 400, 1.0, ColorScheme::Dark));
+        doc.resolve(0.0);
+        assert!(
+            node(&doc, ".t").final_layout().size.width > 0.0,
+            "{name} should lay out cleanly"
+        );
+    }
+
+    // Changing a table's `margin-left` also rebuilds its layout context.
+    let mut doc = document(
+        "<table class='t' style='table-layout:fixed;width:100%;margin-left:calc(10% + 4px)'>\
+         <tr><td>a</td></tr></table>",
+    );
+    doc.set_viewport(Viewport::new(500, 400, 1.0, ColorScheme::Light));
+    doc.resolve(0.0);
+    close(node(&doc, ".t").final_layout().margin.left, 54.0);
+    doc.add_user_agent_stylesheet(blitz_dom::UserAgentStylesheet::parse(
+        ".t { margin-left: calc(20% + 8px) !important }",
+    ));
+    doc.resolve(0.0);
+    close(node(&doc, ".t").final_layout().margin.left, 108.0);
+}

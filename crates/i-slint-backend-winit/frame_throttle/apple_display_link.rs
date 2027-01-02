@@ -16,7 +16,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_foundation::{NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes};
 use objc2_quartz_core::CADisplayLink;
 
+use crate::EventResult;
 use crate::winitwindowadapter::WinitWindowAdapter;
+use winit::event::WindowEvent;
 
 struct DisplayLinkTargetIvars {
     window_adapter: Weak<WinitWindowAdapter>,
@@ -46,10 +48,16 @@ define_class!(
                 // Call draw() directly rather than request_redraw(), because
                 // during modal tracking loops (e.g. context menus) winit's
                 // event loop is blocked and would never process RedrawRequested.
-                if let Err(e) = adapter.draw() {
-                    i_slint_core::debug_log!("Error rendering during modal loop: {e}");
-                    display_link.setPaused(true);
-                    return;
+                // The window event filter hears of the frame as it does elsewhere.
+                match adapter.filter_window_event(&WindowEvent::RedrawRequested) {
+                    EventResult::PreventDefault => adapter.cancel_pending_redraw(),
+                    EventResult::Propagate => {
+                        if let Err(e) = adapter.draw() {
+                            i_slint_core::debug_log!("Error rendering during modal loop: {e}");
+                            display_link.setPaused(true);
+                            return;
+                        }
+                    }
                 }
             }
             let idle = !adapter.window().has_active_animations() && !adapter.pending_redraw();

@@ -529,6 +529,17 @@ pub(super) fn register(
         until: None,
     });
     answer_send_trash(app, state);
+    let open_state = Rc::clone(state);
+    app.on_open_mail_row(move || open_state.borrow().selected_id.unwrap_or(-1));
+    let open_state = Rc::clone(state);
+    app.on_open_trash(move || match open_state.borrow().scope {
+        Scope::Unified(StandardMailbox::Trash) => 0,
+        Scope::Account {
+            account_id,
+            mailbox: StandardMailbox::Trash,
+        } => i32::try_from(account_id).unwrap_or(-1),
+        _ => -1,
+    });
     let weak = app.as_weak();
     let page_state = state.clone();
     let page_runtime = runtime.clone();
