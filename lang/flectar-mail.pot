@@ -7131,12 +7131,6 @@ msgid "Next month"
 msgstr ""
 
 #: ui/components/calendar.slint
-#: ui/components/composer-contact-menu.slint
-#: ui/views/mail-list-pane.slint
-msgid "Select {}"
-msgstr ""
-
-#: ui/components/calendar.slint
 msgid "MY CALENDARS"
 msgstr ""
 
@@ -7249,6 +7243,12 @@ msgstr ""
 
 #: ui/components/calendar.slint
 msgid "Local time · {}"
+msgstr ""
+
+#: ui/components/calendar.slint
+#: ui/components/composer-contact-menu.slint
+#: ui/views/mail-list-pane.slint
+msgid "Select {}"
 msgstr ""
 
 #: ui/components/calendar.slint

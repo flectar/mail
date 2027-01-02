@@ -25,10 +25,11 @@ import { DialogArea } from "window-backdrop.slint";
 import { DialogBack } from "../dialog-back.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
-import { DateTimeFields } from "date-time-fields.slint";
+import { DateStep, DateTimeFields } from "date-time-fields.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "hide-on-scroll.slint";
 import { PullToRefresh } from "pull-to-refresh.slint";
-import { Icons, PopoverSurface, PressSurface } from "../look.slint";
+import { FocusRing, Icons, PopoverSurface, PressSurface } from "../look.slint";
 import { CalendarColorChoice, CalendarColors } from "../calendar-colors.slint";
 
 // "+N more" under a day's lanes of bars. It lists all the day's events.
@@ -163,6 +164,8 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
     in property <bool> active: true;
     private property <length> source-scroll-y: 0px;
     in property <[CalendarDay]> days: [];
+    // ISO 8601.
+    in property <string> selected-date;
     in property <[CalendarSourceRow]> sources: [];
     in property <string> month-title;
     in property <color> title-color;
@@ -259,50 +262,127 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        for day[index] in root.days: Rectangle {
-            x: LayoutMetrics.sidebar-inset + mod(index, 7)
-                * (((SidebarMetrics.floating && !root.flat ? root.width - 2 * SidebarMetrics.panel-margin : root.width)
-                    - 2 * LayoutMetrics.sidebar-inset) / 7);
-            y: 114px + floor(index / 7) * 28px;
-            width: ((SidebarMetrics.floating && !root.flat ? root.width - 2 * SidebarMetrics.panel-margin : root.width)
-                - 2 * LayoutMetrics.sidebar-inset) / 7;
-            height: 26px;
-            background: transparent;
-            Rectangle {
-                x: (parent.width - 26px) / 2;
-                width: 26px;
+
+        // The days are one Tab stop. The keys follow the WAI-ARIA date grid, as
+        // in the date picker: the arrows move by a day and a week, Home and End
+        // go to the week's ends, Page Up and Page Down move by a month and with
+        // Shift by a year, and Return and Space open the day.
+        day-keys := FocusVisibleScope {
+            x: LayoutMetrics.sidebar-inset;
+            y: 114px;
+            width: (SidebarMetrics.floating && !root.flat ? root.width - 2 * SidebarMetrics.panel-margin : root.width)
+                - 2 * LayoutMetrics.sidebar-inset;
+            height: 6 * 28px;
+            enabled: root.days.length > 0;
+            focus-on-click: false;
+            accessible-role: list;
+            accessible-label: root.month-title;
+            accessible-item-count: root.days.length;
+            accessible-delegate-focus: self.has-focus ? DateTimeFields.day-index(self.cursor, self.shown, DateTimeFields.first-weekday) : -1;
+
+            // The day the keys are on, ISO 8601.
+            private property <string> cursor;
+            // The month shown, which the third of its weeks is always in.
+            private property <int> shown: DateTimeFields.month-of(root.days[15].iso-date);
+            // Another month came in another way, as by the arrows above.
+            changed shown => {
+                if DateTimeFields.month-of(self.cursor) != self.shown { self.cursor = DateTimeFields.in-month(self.cursor, self.shown); }
+            }
+            // Tab comes to the day selected, or to the same day of the month
+            // shown when that is another one.
+            changed has-focus => {
+                if self.has-focus && self.reached-by-tab { self.cursor = DateTimeFields.in-month(root.selected-date, self.shown); }
+            }
+
+            function step(by: DateStep) {
+                let next = DateTimeFields.step-date(self.cursor, by, DateTimeFields.first-weekday);
+                if next == "" { return; }
+                self.cursor = next;
+                let turns = DateTimeFields.month-of(next) - self.shown;
+                if turns != 0 { root.navigate-month(turns); }
+            }
+
+            function press(iso: string) {
+                self.cursor = iso;
+                root.select-date(iso);
+            }
+
+            key-pressed(event) => {
+                if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+                if event.text == Key.LeftArrow { self.step(DateStep.previous-day); return accept; }
+                if event.text == Key.RightArrow { self.step(DateStep.next-day); return accept; }
+                if event.text == Key.UpArrow { self.step(DateStep.previous-week); return accept; }
+                if event.text == Key.DownArrow { self.step(DateStep.next-week); return accept; }
+                if event.text == Key.Home { self.step(DateStep.week-start); return accept; }
+                if event.text == Key.End { self.step(DateStep.week-end); return accept; }
+                if event.text == Key.PageUp { self.step(event.modifiers.shift ? DateStep.previous-year : DateStep.previous-month); return accept; }
+                if event.text == Key.PageDown { self.step(event.modifiers.shift ? DateStep.next-year : DateStep.next-month); return accept; }
+                if event.text == Key.Return || event.text == Key.Space {
+                    if self.cursor != "" { self.press(self.cursor); }
+                    return accept;
+                }
+                reject
+            }
+
+            for day[index] in root.days: Rectangle {
+                x: mod(index, 7) * self.width;
+                y: floor(index / 7) * 28px;
+                width: day-keys.width / 7;
                 height: 26px;
-                border-radius: self.height / 2;
-                background: day.is-selected ? root.accent-color
-                    : ControlMetrics.contrast && mini-day-hit.has-hover ? ControlMetrics.contrast-fill
-                    : mini-day-hit.has-hover ? root.accent-background : transparent;
-                Text {
-                    text: day.day;
-                    color: day.is-selected || (ControlMetrics.contrast && mini-day-hit.has-hover) ? AppTheme.on-accent
-                        : day.outside-month ? root.muted-color : root.body-color;
-                    font-size: TypeScale.caption;
-                    font-weight: day.is-today || day.is-selected ? 700 : 500;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                Rectangle {
-                    visible: day.has-events && !day.is-selected;
-                    x: (parent.width - 3px) / 2;
-                    y: parent.height - 4px;
-                    width: 3px;
-                    height: 3px;
+                background: transparent;
+                accessible-role: list-item;
+                accessible-label: day.date-label;
+                accessible-description: day.is-today ? @tr("Today") : "";
+                accessible-item-index: index;
+                accessible-item-selectable: true;
+                accessible-item-selected: day.is-selected;
+                accessible-action-default => { day-keys.press(day.iso-date); }
+                circle := Rectangle {
+                    // Ringed while the keys are in use.
+                    private property <bool> focused: day-keys.focus-visible && day.iso-date == day-keys.cursor;
+                    x: (parent.width - 26px) / 2;
+                    width: 26px;
+                    height: 26px;
                     border-radius: self.height / 2;
-                    background: root.accent-color;
-                }
+                    border-width: self.focused ? 1px : 0px;
+                    border-color: AppTheme.focus-ring;
+                    background: day.is-selected ? root.accent-color
+                        : ControlMetrics.contrast && mini-day-hit.has-hover ? ControlMetrics.contrast-fill
+                        : mini-day-hit.has-hover ? root.accent-background : transparent;
+                    Text {
+                        text: day.day;
+                        color: day.is-selected || (ControlMetrics.contrast && mini-day-hit.has-hover) ? AppTheme.on-accent
+                            : day.outside-month ? root.muted-color : root.body-color;
+                        font-size: TypeScale.caption;
+                        font-weight: day.is-today || day.is-selected ? 700 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
 
-                mini-day-hit := TouchArea {
-                    accessible-role: button;
-                    accessible-label: @tr("Select {}", day.date-label);
-                    accessible-checked: day.is-selected;
-                    accessible-action-default => { root.select-date(day.iso-date); }
-                    clicked => { root.select-date(day.iso-date); }
-                    mouse-cursor: ControlMetrics.press-cursor;
+                    Rectangle {
+                        visible: day.has-events && !day.is-selected;
+                        x: (parent.width - 3px) / 2;
+                        y: parent.height - 4px;
+                        width: 3px;
+                        height: 3px;
+                        border-radius: self.height / 2;
+                        background: root.accent-color;
+                    }
+
+                    if circle.focused : FocusRing {
+                        radius: circle.height / 2;
+                        around-width: circle.width;
+                        around-height: circle.height;
+                    }
+
+                    mini-day-hit := TouchArea {
+                        clicked => {
+                            day-keys.pointer-activated();
+                            day-keys.press(day.iso-date);
+                        }
+                        mouse-cursor: ControlMetrics.press-cursor;
+                    }
                 }
             }
         }
@@ -885,6 +965,7 @@ export component FunctionalCalendarView inherits Rectangle {
         height: parent.height;
         collapsed <=> root.sidebar-collapsed;
         days: root.month-days;
+        selected-date: root.selected-date;
         sources: root.sources;
         month-title: root.month-title;
         surface-color: root.sidebar-color;
