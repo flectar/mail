@@ -904,3 +904,26 @@ fn a_days_list_stays_for_an_event_that_cannot_go() {
     page.key(Key::Delete);
     assert_eq!((page.popups(), page.at()), (1, "Dinner".into()));
 }
+
+/// The hours start at the morning again after the month.
+#[test]
+fn tab_brings_the_event_with_the_keyboard_into_view() {
+    let page = Page::by_tab("week", false);
+    page.key(Key::RightArrow);
+    page.key(Key::RightArrow);
+    page.key(Key::DownArrow);
+    page.key(Key::DownArrow);
+    assert_eq!(page.at(), "Dinner");
+    page.key(Key::Tab);
+    for mode in ["month", "week"] {
+        page.ui.set_view_mode(mode.into());
+        page.wait(20);
+        page.draw(None);
+    }
+    let dinner = "View details for Dinner";
+    assert!(page.find(AccessibleRole::Button, dinner).is_none());
+    page.tab_in();
+    assert_eq!(page.at(), "Dinner");
+    let (top, bottom) = page.sides(dinner);
+    assert!(top > 200.0 && bottom <= 720.0, "{top} to {bottom}");
+}

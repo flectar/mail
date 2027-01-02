@@ -100,7 +100,11 @@ export component CalendarGridKeys inherits FocusVisibleScope {
 
     // On the day that is selected, where the keyboard isn't there already.
     function enter() {
-        if root.cursor.iso-date == root.selected-date && root.item >= 0 { return; }
+        if root.cursor.iso-date == root.selected-date && root.item >= 0 {
+            // The hours may have scrolled away from it.
+            root.reveal();
+            return;
+        }
         root.cursor = { iso-date: root.selected-date, minutes: -1, item: -1 };
         root.step(CalendarMove.enter);
     }
