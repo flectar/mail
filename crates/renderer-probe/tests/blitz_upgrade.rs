@@ -4318,3 +4318,95 @@ fn table_calc_survives_restyle() {
     doc.resolve(0.0);
     close(node(&doc, ".t").final_layout().margin.left, 108.0);
 }
+
+#[test]
+fn filter_drop_shadow_and_blur_scale_with_display_scale() {
+    use anyrender::filters::FilterEffect;
+    use anyrender::recording::RenderCommand;
+
+    let paint_layers = |html: &str, scale: f32| {
+        let (width, height) = ((200.0 * scale) as u32, (120.0 * scale) as u32);
+        let mut doc = HtmlDocument::from_html(
+            &format!("<style>body{{margin:0}}</style>{html}"),
+            DocumentConfig {
+                viewport: Some(Viewport::new(width, height, scale, ColorScheme::Light)),
+                ..Default::default()
+            },
+        );
+        doc.resolve(0.0);
+        let mut scene = anyrender::Scene::default();
+        blitz_paint::paint_scene(&mut scene, &mut doc, scale.into(), width, height, 0, 0);
+        scene
+            .commands
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                RenderCommand::PushLayer(layer) => Some(layer),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for scale in [1.0_f32, 2.0] {
+        // 1. filter: drop-shadow(20px 20px 4px #c33) scales offsets, blur, and layer clip.
+        let shadow_layers = paint_layers(
+            "<div style='width:120px;height:50px;background:#9cf;filter:drop-shadow(20px 20px 4px #c33)'></div>",
+            scale,
+        );
+        let shadow_layer = shadow_layers
+            .iter()
+            .find(|l| l.filter.is_some())
+            .expect("drop-shadow should push a filter layer");
+        let filter = shadow_layer.filter.as_ref().unwrap();
+        match &filter.nodes()[0].effect {
+            FilterEffect::DropShadow(shadow) => {
+                close(shadow.dx, 20.0 * scale);
+                close(shadow.dy, 20.0 * scale);
+                close(shadow.std_deviation, 4.0 * scale);
+            }
+            other => panic!("expected DropShadow filter, got {other:?}"),
+        }
+        let clip_bbox = shadow_layer.clip.control_box();
+        let expected_expansion = filter.expansion_rect();
+        close(
+            clip_bbox.x1 as f32,
+            120.0 * scale + expected_expansion.x1 as f32,
+        );
+        close(
+            clip_bbox.y1 as f32,
+            50.0 * scale + expected_expansion.y1 as f32,
+        );
+
+        // 2. filter: blur(6px) scales blur radius while unitless filters stay unscaled.
+        let blur_layers = paint_layers(
+            "<div style='width:120px;height:50px;background:#9cf;filter:blur(6px) brightness(1.5)'></div>",
+            scale,
+        );
+        let blur_layer = blur_layers
+            .iter()
+            .find(|l| l.filter.is_some())
+            .expect("blur should push a filter layer");
+        let nodes = blur_layer.filter.as_ref().unwrap().nodes();
+        match &nodes[0].effect {
+            FilterEffect::GaussianBlur(blur) => close(blur.std_deviation, 6.0 * scale),
+            other => panic!("expected GaussianBlur filter, got {other:?}"),
+        }
+        match &nodes[1].effect {
+            FilterEffect::ColorMatrix(matrix) => close(matrix.0[0], 1.5),
+            other => panic!("expected ColorMatrix for brightness, got {other:?}"),
+        }
+
+        // 3. backdrop-filter: blur(6px) also scales with display scale.
+        let backdrop_layers = paint_layers(
+            "<div style='width:60px;height:40px;backdrop-filter:blur(6px)'></div>",
+            scale,
+        );
+        let backdrop_layer = backdrop_layers
+            .iter()
+            .find(|l| l.backdrop_filter.is_some())
+            .expect("backdrop-filter should push a layer");
+        match &backdrop_layer.backdrop_filter.as_ref().unwrap().nodes()[0].effect {
+            FilterEffect::GaussianBlur(blur) => close(blur.std_deviation, 6.0 * scale),
+            other => panic!("expected GaussianBlur backdrop-filter, got {other:?}"),
+        }
+    }
+}
