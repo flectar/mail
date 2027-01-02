@@ -64,3 +64,4 @@
 0074-unhinted-text-on-apple.patch
 0090-svg-images-load-nothing.patch
 0091-table-calc-style-lifetime.patch
+0097-clips-around-z-index-boxes.patch
