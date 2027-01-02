@@ -101,6 +101,7 @@ export component CalendarGridKeys inherits FocusVisibleScope {
     }
 
     function step(to: CalendarMove) {
+        root.send();
         root.to-reveal = true;
         root.settle(to);
     }

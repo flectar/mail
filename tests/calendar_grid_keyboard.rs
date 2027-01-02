@@ -1023,3 +1023,13 @@ fn the_keyboard_follows_the_selected_day_in_the_month() {
     page.key(Key::RightArrow);
     assert_eq!(page.take_asked(), ["select 2026-12-22"]);
 }
+
+/// Down right after a held arrow goes on from the day where that ended.
+#[test]
+fn a_key_after_a_held_arrow_is_not_lost() {
+    let page = Page::by_tab("week", false);
+    page.key(Key::UpArrow);
+    page.held(Key::RightArrow, 6);
+    page.key(Key::DownArrow);
+    assert_eq!(page.at(), "Travel");
+}
