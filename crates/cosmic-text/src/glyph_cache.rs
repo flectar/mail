@@ -11,7 +11,7 @@ bitflags::bitflags! {
         const DISABLE_HINTING = 2;
         /// Render as a pixel font
         const PIXEL_FONT = 4;
-        /// Embolden outlines to synthesize bold
+        /// The font has no face as bold as the text. Who draws the glyph thickens it.
         const FAKE_BOLD = 8;
     }
 }
