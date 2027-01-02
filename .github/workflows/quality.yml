@@ -349,6 +349,18 @@ jobs:
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-material --locked -- -D warnings
       - name: Lint the Apple-style look
         run: cargo clippy -p flectar-mail --no-default-features --features remote-content,look-apple --locked -- -D warnings
+      # The phones write a printed message as a PDF themselves.
+      - name: Lint the printing on phones
+        run: cargo clippy -p flectar-mail --no-default-features --features remote-content,print-pages --locked -- -D warnings
+      - name: Install fonts and a second PDF reader for the printed pages
+        run: >-
+          sudo apt-get install -y fonts-dejavu-core fonts-dejavu-extra
+          fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji poppler-utils
+      - name: Test the printed pages
+        run: |
+          python3 scripts/stage-pdfium.py linux-x64 target/pdfium-print-test
+          FLECTAR_TEST_PDFIUM="$PWD/target/pdfium-print-test/libpdfium.so" \
+            cargo test -p flectar-print --locked -- --include-ignored
 
   platforms:
     if: github.event_name != 'schedule'

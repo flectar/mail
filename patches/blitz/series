@@ -63,5 +63,7 @@
 0072-boxes-a-table-is-missing.patch
 0073-selected-text-without-a-control.patch
 0074-unhinted-text-on-apple.patch
+0075-text-of-each-run.patch
 0076-hidden-text-and-visible-content.patch
+0078-words-of-missing-images.patch
 0090-svg-images-load-nothing.patch

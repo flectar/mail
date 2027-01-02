@@ -1119,7 +1119,14 @@ pub(super) fn print_shown_message(
             UiMessage::plain("This message couldn't be downloaded.")
         });
     }
-    let page = crate::print_page::of(app, &message, shown_pictures(state, reader));
+    let pictures = shown_pictures(state, reader);
+    #[cfg(any(test, feature = "print-pages"))]
+    if let Some(host) = crate::print_job::host() {
+        return host
+            .print(crate::print_page::job(app, message, pictures))
+            .map_err(failed);
+    }
+    let page = crate::print_page::of(app, &message, pictures);
     open_temporary_html(PRINTED_FILE, &page, tell_later(app, failed)).map_err(failed)
 }
 

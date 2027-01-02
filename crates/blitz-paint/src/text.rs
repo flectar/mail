@@ -914,6 +914,9 @@ pub(crate) fn stroke_text<'a>(
     stack.clear();
     path_scratch.clear();
     deco_boxes.clear();
+    let keeps_text = scene
+        .renderer_specific_context()
+        .and_then(|context| context.downcast::<KeepsText>().ok());
 
     // Persistent stack mirroring the ancestor path (inline root -> current run's
     // node) as we walk the runs. The `text-decoration-*` properties are *not*
@@ -1201,8 +1204,9 @@ pub(crate) fn stroke_text<'a>(
         // Shadows go beneath all of the line's text, the first of a list on
         // top, and shadow the decorations of the text they belong to, as in
         // Blink and Gecko.
+        // Paper gets none, as they would be read as a second copy of the text.
         let mut start = 0;
-        while start < line_runs.len() {
+        while keeps_text.is_none() && start < line_runs.len() {
             let Some(list) = line_runs[start].shadows.clone() else {
                 start += 1;
                 continue;
@@ -1324,6 +1328,9 @@ pub(crate) fn stroke_text<'a>(
 
         for (glyph_run, run) in recorded_runs(&line, line_runs) {
             if !run.culled {
+                if let Some(keeps_text) = &keeps_text {
+                    *keeps_text.0.borrow_mut() = Some(run_text(&line, &glyph_run, text));
+                }
                 draw_run_glyphs(scene, &glyph_run, run.color, run.embolden, transform);
             }
         }
@@ -1720,4 +1727,72 @@ fn space_advance(run: &parley::Run<'_, TextBrush>) -> Option<f64> {
         .glyph_metrics(Size::new(run.font_size()), LocationRef::new(&coords))
         .advance_width(glyph)
         .map(f64::from)
+}
+
+/// The text behind a run of glyphs, for a scene that keeps text as text.
+#[derive(Debug, Default)]
+pub struct RunText {
+    pub text: String,
+    /// For each glyph of the run, the bytes of `text` it stands for. Glyphs
+    /// drawn as one have the same.
+    pub clusters: Vec<std::ops::Range<usize>>,
+}
+
+/// What such a scene returns as its `renderer_specific_context`. It gets the
+/// text of each run just before the run's glyphs are drawn.
+#[derive(Clone, Default)]
+pub struct KeepsText(pub std::rc::Rc<std::cell::RefCell<Option<RunText>>>);
+
+/// Whether `scene` keeps text as text.
+pub(crate) fn keeps_text(scene: &impl PaintScene) -> bool {
+    scene
+        .renderer_specific_context()
+        .is_some_and(|context| context.is::<KeepsText>())
+}
+
+fn run_text(
+    line: &Line<'_, TextBrush>,
+    glyph_run: &GlyphRun<'_, TextBrush>,
+    text: &str,
+) -> RunText {
+    let run = glyph_run.run();
+    // In the order of the text, the letters of a ligature follow the one that
+    // has its glyph.
+    let mut clusters: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    for cluster in run.clusters() {
+        let range = cluster.text_range();
+        match clusters.last_mut() {
+            Some((ligature, _)) if cluster.is_ligature_continuation() => ligature.end = range.end,
+            _ => clusters.push((range, cluster.glyphs().count())),
+        }
+    }
+    if run.is_rtl() {
+        clusters.reverse();
+    }
+    // The glyphs of this run that are drawn before these, such as those in
+    // another colour.
+    let before: usize = line
+        .items()
+        .filter_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(other) => Some(other),
+            PositionedLayoutItem::InlineBox(_) => None,
+        })
+        .filter(|other| other.run().index() == run.index() && other.offset() < glyph_run.offset())
+        .map(|other| other.glyphs().count())
+        .sum();
+    let mut clusters: Vec<_> = clusters
+        .into_iter()
+        .flat_map(|(range, glyphs)| std::iter::repeat_n(range, glyphs))
+        .skip(before)
+        .take(glyph_run.glyphs().count())
+        .collect();
+    let start = clusters.iter().map(|range| range.start).min().unwrap_or(0);
+    let end = clusters.iter().map(|range| range.end).max().unwrap_or(0);
+    for range in &mut clusters {
+        *range = range.start - start..range.end - start;
+    }
+    RunText {
+        text: text.get(start..end).unwrap_or_default().to_owned(),
+        clusters,
+    }
 }

@@ -518,6 +518,7 @@ public final class FlectarActivity extends NativeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         FlectarApplication.windowOpened();
         SharedCopies.sweep(this);
+        PrintJob.sweep(this);
         super.onCreate(savedInstanceState);
         // Before the first picture, also of an activity made again.
         setSecure(getSharedPreferences(WINDOW_PREFERENCES, MODE_PRIVATE)
