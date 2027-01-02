@@ -32,6 +32,7 @@ slint::slint! {
     export { LabelKey, Shortcut, Shortcuts } from "../ui/shortcuts.slint";
     export { DigitKey, LabelKeys } from "../ui/label-keys.slint";
     export { KeyChord, KeyboardKeys } from "../ui/components/kbd.slint";
+    export { FormFocus } from "../ui/form-focus.slint";
     export { AppIcon } from "../ui/app-icon.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
     export { AfterRemoval } from "../ui/after-removal.slint";
