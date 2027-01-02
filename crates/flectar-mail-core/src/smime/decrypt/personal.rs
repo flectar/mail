@@ -9,6 +9,7 @@ use super::{
     recipient_key, signer,
 };
 use crate::db::{Db, repo::sender_identities};
+use crate::smime::Provider;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
@@ -16,12 +17,6 @@ use std::collections::HashSet;
 mod hosted;
 #[cfg(windows)]
 mod windows;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Provider {
-    Cng,
-    Legacy,
-}
 
 // Only a request for user interaction is independent of the encrypted
 // input at this stage. Never distinguish other private operation errors.
@@ -237,7 +232,7 @@ async fn recheck(db: &Db, owner: &Owner, address: &str) -> Result<()> {
 }
 
 #[cfg(windows)]
-static KEY_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+use crate::smime::windows::KEY_SLOT;
 
 impl DecryptionRequest {
     pub fn certificates(&self) -> &[PersonalCertificate] {

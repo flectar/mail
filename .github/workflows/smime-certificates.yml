@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       personal:
-        description: Test a temporary identity in the Windows runner's personal store
+        description: Test temporary signing and decryption keys in the Windows personal store
         type: boolean
         default: false
 
@@ -42,6 +42,8 @@ jobs:
       - name: Check signed messages
         run: "cargo test --locked -p flectar-mail-core --lib smime::"
       - name: Check fresh certificates and revocation records
+        env:
+          MAIL_TEST_PERSONAL: ${{ inputs.personal }}
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then

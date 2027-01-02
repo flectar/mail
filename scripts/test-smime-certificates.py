@@ -193,6 +193,30 @@ def outgoing_mail(workspace):
         print(f"OpenSSL verified the {name} message and refused a changed signed subject", flush=True)
 
 
+def windows_signing(workspace, url):
+    # The runner keeps the CNG keys. Only certificate requests go to
+    # the temporary issuer used for the other mail tests.
+    Path("cng.cnf").write_text(f"""[cert]
+basicConstraints=critical,CA:FALSE
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid:always
+keyUsage=critical,digitalSignature
+extendedKeyUsage=emailProtection
+subjectAltName=email:pat@example.test,email:alias@example.test
+crlDistributionPoints=URI:{url}/issuer.crl
+authorityInfoAccess=caIssuers;URI:{url}/issuer.der,OCSP;URI:{url}/ocsp
+""")
+    before = installed()
+    sp.run(["pwsh", "-NoProfile", "-File", "scripts/test-smime-windows-signing.ps1"],
+           env={**os.environ, "MAIL_TEST_DIR": str(Path.cwd())}, cwd=workspace, check=True)
+    assert installed() == before
+    for name in ("rsa", "ec"):
+        openssl("cms", "-verify", "-inform", "SMIME", "-in", f"cng-{name}.eml",
+                "-CAfile", "root.pem", "-cades", "-outform", "DER", "-out", "checked.bin")
+        assert Path("checked.bin").read_bytes() == Path(f"cng-{name}.mime").read_bytes()
+        print(f"OpenSSL verified the Windows {name} signature and signed bytes", flush=True)
+
+
 def encrypted_mail(workspace):
     # Include two recipients. Only the historical recipient's private key
     # will be available to the decryption test.
@@ -244,12 +268,16 @@ def installed():
 with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Monitor) as monitor:
     base = Path(temp)
     workspace = Path.cwd()
+    threading.Thread(target=monitor.serve_forever, daemon=True).start()
     try:
         os.chdir(temp)
         print(openssl("version").decode().strip(), flush=True)
-        fixtures(f"http://127.0.0.1:{monitor.server_port}")
+        url = f"http://127.0.0.1:{monitor.server_port}"
+        fixtures(url)
         outgoing_mail(workspace)
         encrypted_mail(workspace)
+        if sys.platform == "win32" and os.getenv("MAIL_TEST_PERSONAL") == "true":
+            windows_signing(workspace, url)
     finally:
         os.chdir(workspace)
     # Only public material is needed by the trust tests.
@@ -259,8 +287,8 @@ with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(("12
     held = {p.read_bytes() for p in base.glob("*.der")}
     prior = installed()
     assert not any(der in held for _, der in prior)
-    threading.Thread(target=monitor.serve_forever, daemon=True).start()
     try:
+        assert not attempts, "Unexpected certificate lookup during the signing tests"
         # A control proves this listener can see a connection to the test URLs.
         with socket.create_connection(monitor.server_address, timeout=5) as control:
             assert control.recv(1) == b""

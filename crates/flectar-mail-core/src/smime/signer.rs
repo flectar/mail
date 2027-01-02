@@ -21,6 +21,10 @@ use mail_parser::{HeaderName, Message};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
+pub(super) fn permits_mail(usage: &ExtendedKeyUsage) -> bool {
+    usage.0.contains(&ID_KP_EMAIL_PROTECTION) || usage.0.contains(&ANY_EXTENDED_KEY_USAGE)
+}
+
 // RFC 8550 §4.4. The operation must also be allowed by keyUsage.
 pub(super) fn mail_usage(cert: &Certificate) -> Result<Option<KeyUsage>> {
     let tbs = cert.tbs_certificate();
@@ -40,9 +44,7 @@ pub(super) fn mail_usage(cert: &Certificate) -> Result<Option<KeyUsage>> {
     }
     if tbs
         .get_extension::<ExtendedKeyUsage>()?
-        .is_some_and(|(_, k)| {
-            !k.0.contains(&ID_KP_EMAIL_PROTECTION) && !k.0.contains(&ANY_EXTENDED_KEY_USAGE)
-        })
+        .is_some_and(|(_, k)| !permits_mail(&k))
     {
         return Err(Failure::WrongUsage);
     }

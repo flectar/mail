@@ -12,6 +12,15 @@ mod signature;
 mod signer;
 pub mod signing;
 mod trust;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(any(test, windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    Cng,
+    Legacy,
+}
 
 pub use decrypt::{Decrypted, DecryptionError, DecryptionIdentity, KeyError, decrypt};
 #[cfg(windows)]

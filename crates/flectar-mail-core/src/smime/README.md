@@ -330,10 +330,37 @@ and its capabilities are known. The receiving code checks the finished
 message and the exact signer certificate before the caller gets any bytes.
 
 The manual S/MIME certificate workflow uses temporary keys on GitHub.
-OpenSSL supplies only the test provider's signing operation. The workflow
-checks both messages with the native mail policy and independently with
-`openssl cms -verify -cades` against the temporary root. It compares the
-signed bytes and changes the protected Subject to check rejection.
+It checks the test provider's messages with the native mail policy and
+independently with `openssl cms -verify -cades` against the temporary
+root. It compares the signed bytes and changes the protected Subject
+to check rejection.
+
+### Signing with a Windows personal certificate
+
+After authorizing the sender, call `signing::windows::certificates` off
+the UI thread. It reads the current user's [personal store](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certopenstore)
+without opening a private key. Archived certificates remain available
+for reading old mail only. The list includes current CNG certificates for
+that address. A [usage restriction in the store](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certgetenhancedkeyusage)
+can rule out signing even when the certificate allows it. The same
+restriction is checked again before key acquisition. Keep a selection by
+its full SHA-256 fingerprint for that account and sender.
+
+`SigningCertificate::sign` checks the sender and offline mail policy
+again. It includes the [intermediate issuers](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/ns-wincrypt-cert_simple_chain)
+from the accepted chain. It reopens the store for the exact certificate
+and [requests its matching key](https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-cryptacquirecertificateprivatekey)
+without prompting or repairing a missing association. The provider
+[signs the SHA-256 digest](https://learn.microsoft.com/en-us/windows/win32/api/ncrypt/nf-ncrypt-ncryptsignhash)
+once. P-256 signatures are encoded as [two DER integers](https://www.rfc-editor.org/rfc/rfc5753.html#section-7.2).
+If a key requires an interactive prompt, signing stops.
+
+Select the personal store option in the manual workflow to test
+non-exportable RSA and P-256 keys on a hosted Windows runner. The trial
+uses an isolated trust engine, checks the signed bytes with OpenSSL,
+restricts and restores mail usage, then archives one certificate and
+removes the other after selection. Both old choices must then fail.
+The trial checks the certificate and key inventories again after cleanup.
 
 ## Examples
 
