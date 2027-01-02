@@ -740,9 +740,10 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
     if let Some(current) = current {
         let mut row = reader.row.borrow_mut();
         // The window stays with what it was opened from.
-        let (from_trash, archive_list) = (row.from_trash, row.archive_list);
+        let (from_trash, listed, archive_list) = (row.from_trash, row.listed, row.archive_list);
         row.update_from(current);
         row.from_trash = from_trash;
+        row.listed = listed;
         row.archive_list = archive_list;
     }
 }

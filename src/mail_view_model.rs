@@ -3452,6 +3452,7 @@ mod tests {
             rights: Default::default(),
             in_trash: Default::default(),
             from_trash: false,
+            listed: Default::default(),
             archivable: Default::default(),
             archive_list: Default::default(),
         }

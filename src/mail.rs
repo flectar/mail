@@ -23,9 +23,10 @@ use flectar_mail_core::{
         MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
         MissingFile, PerformActionArgs, PortableAccountConfig, Provider, QueueSendArgs,
         QueueSendResult, RowRights, RsvpEventArgs, SaveDraftArgs, ScheduledSend, SearchCursor,
-        SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, Snippet,
-        ThreadCursor, ThreadSummary, UnfinishedRecipients, UnsubscribeOffer, UnsubscribeOutcome,
-        View, normalized_workspace_list_pane_width, normalized_workspace_sidebar_width, roles,
+        SenderIdentity, ServerRules, ServerRulesAnswer, ServerSearchCursor, Settings, ShownMail,
+        Snippet, ThreadCursor, ThreadSummary, UnfinishedRecipients, UnsubscribeOffer,
+        UnsubscribeOutcome, View, normalized_workspace_list_pane_width,
+        normalized_workspace_sidebar_width, roles,
     },
     open_messages::{OpenMessage, OpenSave},
     reply_to_line::list_to_reply_to,
@@ -220,6 +221,8 @@ pub struct MailMessage {
     pub in_trash: InTrash,
     /// The row is from a list of the mail in Trash.
     pub from_trash: bool,
+    /// Which messages of a conversation the list the row is from is about.
+    pub listed: ShownMail,
     /// What the row has to archive.
     pub archivable: Archivable,
     /// The list the row is from, as Archive sees it.
@@ -305,6 +308,7 @@ impl MailMessage {
             rights: RowRights::ALL,
             in_trash: InTrash::None,
             from_trash: false,
+            listed: ShownMail::default(),
             archivable: Archivable::None,
             archive_list: ArchiveList::Inbox,
             first_attachment: None,
@@ -679,6 +683,7 @@ pub struct OpenedRow {
     account_uses_labels: bool,
     folder: String,
     from_trash: bool,
+    listed: ShownMail,
     archive_list: ArchiveList,
 }
 
@@ -697,6 +702,7 @@ impl OpenedRow {
             account_uses_labels: row.account_uses_labels,
             folder: row.folder.clone(),
             from_trash: row.from_trash,
+            listed: row.listed,
             archive_list: row.archive_list,
         })
     }
@@ -1922,9 +1928,10 @@ impl CoreMailSource {
                 let (threads, next_cursor) = self
                     .load_thread_rows(resolved, profile_accounts, query, cursor, limit, order)
                     .await?;
+                let listed = shown_mail(query, resolved.view);
                 let rows = threads
                     .into_iter()
-                    .filter_map(|thread| summary_to_message(thread, accounts, title))
+                    .filter_map(|thread| summary_to_message(thread, accounts, title, listed))
                     .collect();
                 (rows, next_cursor)
             }
@@ -2088,6 +2095,7 @@ impl CoreMailSource {
             None => (list.resolved.account_id, None),
         };
         let title = list.resolved.title.as_str();
+        let listed = shown_mail(list.query, list.resolved.view);
         let row = match list.grouping {
             MailGrouping::Conversations => self
                 .core
@@ -2101,7 +2109,7 @@ impl CoreMailSource {
                 )
                 .await
                 .map_err(|error| error.to_string())?
-                .and_then(|thread| summary_to_message(thread, list.accounts, title)),
+                .and_then(|thread| summary_to_message(thread, list.accounts, title, listed)),
             MailGrouping::Messages => self
                 .core
                 .search_message_row(
@@ -2325,7 +2333,9 @@ impl CoreMailSource {
                 .await
                 .map_err(|error| error.to_string())?
                 .filter(|thread| thread.account_id == account_id)
-                .and_then(|thread| summary_to_message(thread, &accounts, folder)),
+                .and_then(|thread| {
+                    summary_to_message(thread, &accounts, folder, ShownMail::default())
+                }),
         })
     }
 
@@ -2343,12 +2353,12 @@ impl CoreMailSource {
             .ok_or_else(|| "message body is unavailable".to_owned())
     }
 
-    /// The messages of a conversation opened in the list, oldest first, as rows
-    /// of their own with no text read.
+    /// The messages of a conversation opened in the list that the list is about,
+    /// oldest first, as rows of their own with no text read.
     pub async fn read_opened(&self, row: &OpenedRow) -> Result<Vec<MailMessage>, String> {
         let messages = self
             .core
-            .list_thread_messages(row.thread_id)
+            .list_thread_messages(row.thread_id, row.listed)
             .await
             .map_err(|error| error.to_string())?;
         let sends = if messages.iter().any(|message| message.is_draft) {
@@ -2369,6 +2379,7 @@ impl CoreMailSource {
                 account: row.account.clone(),
                 account_uses_labels: row.account_uses_labels,
                 from_trash: row.from_trash,
+                listed: row.listed,
                 archive_list: row.archive_list,
                 snoozed_until: None,
                 ..with_send(message, send)
@@ -2494,7 +2505,7 @@ impl CoreMailSource {
                 .get_thread_summary(thread)
                 .await
                 .map_err(text)?
-                .and_then(|thread| summary_to_message(thread, accounts, &row.folder)),
+                .and_then(|thread| summary_to_message(thread, accounts, &row.folder, row.listed)),
             (None, None) => None,
         };
         Ok(current.map(|mut current| {
@@ -6010,6 +6021,15 @@ fn shows_only_trash(query: &str, view: View) -> bool {
     view == View::Trash && !names_folder(query)
 }
 
+/// Which messages of a conversation the list of `query` in `view` is about.
+fn shown_mail(query: &str, view: View) -> ShownMail {
+    match view {
+        View::Trash if !names_folder(query) => ShownMail::Trash,
+        View::Spam if !names_folder(query) => ShownMail::Spam,
+        _ => ShownMail::Kept,
+    }
+}
+
 /// Whether `query` says itself which folders it looks in.
 fn names_folder(query: &str) -> bool {
     names_folder_positively(&flectar_mail_core::search::parse(query.trim()))
@@ -6849,12 +6869,15 @@ fn with_send(mut message: MailMessage, send: Option<&ScheduledSend>) -> MailMess
     message
 }
 
+/// The row of a conversation in `folder`, in a list about its `listed` mail.
 fn summary_to_message(
     thread: ThreadSummary,
     accounts: &[Account],
     folder: &str,
+    listed: ShownMail,
 ) -> Option<MailMessage> {
     let id = i32::try_from(thread.id).ok()?;
+    let message_count = thread.message_count_in(listed).max(1);
     // A conversation can be visible in Inbox and Sent at the same time. Keep
     // the row identified by the people on the other side of the exchange so a
     // newly sent reply does not make an Inbox row look like mail from oneself.
@@ -6921,7 +6944,7 @@ fn summary_to_message(
         unread: thread.unread_count > 0,
         starred: thread.is_starred,
         has_attachments: thread.has_attachments,
-        message_count: thread.message_count.max(1),
+        message_count,
         attachments: Vec::new(),
         has_replied: thread.has_replied,
         high_importance: thread.high_importance,
@@ -6955,6 +6978,7 @@ fn summary_to_message(
         in_trash: thread.in_trash,
         archivable: thread.archivable,
         from_trash: false,
+        listed,
         archive_list: ArchiveList::Inbox,
         first_attachment: thread.first_attachment,
         attachment_total: thread.attachment_total,
@@ -7101,6 +7125,7 @@ fn message_summary_to_message(
         in_trash: message.in_trash,
         archivable: message.archivable,
         from_trash: false,
+        listed: ShownMail::default(),
         archive_list: ArchiveList::Inbox,
         first_attachment: message.first_attachment,
         attachment_total: message.attachment_total,
@@ -7330,6 +7355,7 @@ fn detail_to_message(
         in_trash: row.in_trash,
         archivable: row.archivable,
         from_trash: row.from_trash,
+        listed: row.listed,
         archive_list: row.archive_list,
         first_attachment: row.first_attachment.clone(),
         attachment_total: row.attachment_total,
@@ -7639,7 +7665,7 @@ mod tests {
     use flectar_mail_core::models::{
         Account, ActionTarget, Address, AuthKind, FolderInfo, Importance, Label, MailProtocol,
         MailboxBadgeCounts, MessageDetail, MessageSummary, Provider, ScheduledSend,
-        SenderVerification, ThreadSummary, View,
+        SenderVerification, ShownMail, ThreadSummary, View,
     };
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -8304,8 +8330,10 @@ mod tests {
             in_trash: Default::default(),
             archivable: Default::default(),
             unwanted: false,
+            listed: Default::default(),
         };
-        let row = summary_to_message(thread.clone(), &[test_account()], "Inbox").unwrap();
+        let row = summary_to_message(thread.clone(), &[test_account()], "Inbox", ShownMail::Kept)
+            .unwrap();
 
         assert_eq!(
             row.account, "Person",
@@ -8316,7 +8344,7 @@ mod tests {
             ..test_account()
         };
         assert_eq!(
-            summary_to_message(thread.clone(), &[named], "Inbox")
+            summary_to_message(thread.clone(), &[named], "Inbox", ShownMail::Kept)
                 .unwrap()
                 .account,
             "Shop"
@@ -8327,7 +8355,8 @@ mod tests {
             unwanted: true,
             ..thread.clone()
         };
-        let unwanted = summary_to_message(unwanted, &[test_account()], "Search").unwrap();
+        let unwanted =
+            summary_to_message(unwanted, &[test_account()], "Search", ShownMail::Kept).unwrap();
         assert!(unwanted.unwanted);
         assert_eq!(row.address, "maya@example.com");
         assert_eq!(MailTarget::of(&row), Some(MailTarget::Thread(22)));
@@ -8354,7 +8383,8 @@ mod tests {
             ],
             ..thread.clone()
         };
-        let row = summary_to_message(sent.clone(), &[test_account()], "Sent").unwrap();
+        let row =
+            summary_to_message(sent.clone(), &[test_account()], "Sent", ShownMail::Kept).unwrap();
         assert_eq!(row.sender, "Ben Okoro, Ada");
         assert_eq!(row.address, "ben@example.net");
         assert_eq!(row.domain, "example.net");
@@ -8363,7 +8393,8 @@ mod tests {
             sent_to: Vec::new(),
             ..sent
         };
-        let row = summary_to_message(to_oneself, &[test_account()], "Sent").unwrap();
+        let row =
+            summary_to_message(to_oneself, &[test_account()], "Sent", ShownMail::Kept).unwrap();
         assert_eq!(row.sender, "Me");
         let gmail = Account {
             provider: Provider::Gmail,
@@ -8371,7 +8402,7 @@ mod tests {
             ..test_account()
         };
         assert!(
-            summary_to_message(thread, &[gmail], "Inbox")
+            summary_to_message(thread, &[gmail], "Inbox", ShownMail::Kept)
                 .unwrap()
                 .account_uses_labels
         );

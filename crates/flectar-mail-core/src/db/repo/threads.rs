@@ -38,6 +38,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
         in_trash: InTrash::None,
         archivable: Archivable::None,
         unwanted: false,
+        listed: ShownCounts::default(),
     })
 }
 
@@ -408,17 +409,27 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
 
 fn find_places_of_threads(conn: &Connection, rows: &mut [ThreadSummary]) -> Result<()> {
     find_places(conn, MailGrouping::Conversations, rows, |row| {
-        let found = (&mut row.in_trash, &mut row.archivable, &mut row.unwanted);
+        let found = Found {
+            in_trash: &mut row.in_trash,
+            archivable: &mut row.archivable,
+            unwanted: &mut row.unwanted,
+            listed: Some(&mut row.listed),
+        };
         (row.id, found, &mut row.rights)
     })
 }
 
 /// Where [`find_places`] writes how much of a row's mail is in Trash, what it
-/// has to archive and whether any of it is unwanted.
-type Found<'a> = (&'a mut InTrash, &'a mut Archivable, &'a mut bool);
+/// has to archive, whether any of it is unwanted and, for a conversation, how
+/// many of its messages each kind of list is about.
+struct Found<'a> {
+    in_trash: &'a mut InTrash,
+    archivable: &'a mut Archivable,
+    unwanted: &'a mut bool,
+    listed: Option<&'a mut ShownCounts>,
+}
 
-/// Set how much of the mail of list rows is in Trash, what they have to archive
-/// and whether any of it is unwanted, each row given by its id and where the
+/// Set what [`Found`] has of list rows, each row given by its id and where the
 /// answers go. A message has
 /// something left to throw away where the Trash action finds a folder to take
 /// it from: any of a JMAP message's, and another one's home. Archive looks in
@@ -430,7 +441,7 @@ fn find_places<T>(
     rows: &mut [T],
     parts: impl Fn(&mut T) -> (i64, Found<'_>, &mut RowRights),
 ) -> Result<()> {
-    type Places = (InTrash, Archivable, bool, bool, bool);
+    type Places = (InTrash, Archivable, bool, bool, bool, ShownCounts);
     let ids = rows.iter_mut().map(|row| parts(row).0).collect::<Vec<_>>();
     if ids.is_empty() {
         return Ok(());
@@ -451,15 +462,26 @@ fn find_places<T>(
                 (false, false, true) => Archivable::Elsewhere,
                 (false, false, false) => Archivable::None,
             };
-            let places = (in_trash, archivable, row.get(8)?, unsent, row.get(7)?);
+            let listed = ShownCounts([row.get(9)?, row.get(10)?, row.get(11)?]);
+            let places = (
+                in_trash,
+                archivable,
+                row.get(8)?,
+                unsent,
+                row.get(7)?,
+                listed,
+            );
             Ok((row.get(0)?, places))
         })?
         .collect::<rusqlite::Result<std::collections::HashMap<i64, Places>>>()?;
     for row in rows {
-        let (id, (in_trash, archivable, unwanted), rights) = parts(row);
-        let (thrown_away, to_archive, unwelcome, unsent, uses_labels) =
+        let (id, to, rights) = parts(row);
+        let (thrown_away, to_archive, unwelcome, unsent, uses_labels, listed) =
             found.get(&id).copied().unwrap_or_default();
-        (*in_trash, *archivable, *unwanted) = (thrown_away, to_archive, unwelcome);
+        (*to.in_trash, *to.archivable, *to.unwanted) = (thrown_away, to_archive, unwelcome);
+        if let Some(counts) = to.listed {
+            *counts = listed;
+        }
         if unsent {
             // One in Trash as well still leaves that.
             *rights = rights.for_drafts(uses_labels && thrown_away == InTrash::None);
@@ -468,9 +490,31 @@ fn find_places<T>(
     Ok(())
 }
 
+/// For each [`ShownMail`], in its order, whether message `m` is of it. Folders
+/// inside Trash and Spam count as those, as for [`not_in_trash_or_spam`].
+fn listed_sql(conn: &Connection, spam: &[i64]) -> Result<[String; 3]> {
+    let trash = super::folders::ids_with_role(conn, &[roles::TRASH])?;
+    let within = |folders: &[i64]| {
+        let folders = format!("IN ({})", super::folders::id_list(folders));
+        filed_in(&folders, "+mf.folder_id")
+    };
+    let away = [trash.as_slice(), spam].concat();
+    Ok([
+        outside(&super::folders::id_list(&away)),
+        within(&trash),
+        within(spam),
+    ])
+}
+
 /// The statement of [`find_places`], which takes the ids of the rows.
 fn places_sql(conn: &Connection, grouping: MailGrouping) -> Result<String> {
-    let spam = super::folders::ids_with_role(conn, &[crate::models::roles::SPAM])?;
+    let spam = super::folders::ids_with_role(conn, &[roles::SPAM])?;
+    // A row of one message has nothing to count.
+    let listed = match grouping {
+        MailGrouping::Conversations => listed_sql(conn, &spam)?.map(|of| format!("SUM({of})")),
+        MailGrouping::Messages => ["0", "0", "0"].map(str::to_owned),
+    }
+    .join(", ");
     // A draft stays in Drafts. Other mail there goes when it is chosen itself.
     let (key, in_drafts) = match grouping {
         MailGrouping::Conversations => ("thread_id", ""),
@@ -513,7 +557,8 @@ fn places_sql(conn: &Connection, grouping: MailGrouping) -> Result<String> {
                     (SELECT 1 FROM message_folders mf
                      WHERE mf.message_id = m.id AND +mf.folder_id IN ({spam})) OR EXISTS
                     (SELECT 1 FROM blocked_senders b
-                     WHERE b.address = LOWER(m.from_addr))) AS unwanted
+                     WHERE b.address = LOWER(m.from_addr))) AS unwanted,
+                {listed}
          FROM messages m
          JOIN accounts a ON a.id = +m.account_id
          LEFT JOIN folders home ON home.id = m.folder_id
@@ -1693,7 +1738,12 @@ pub fn get_message_summaries(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     super::rights::limit_messages(conn, &mut rows)?;
     find_places(conn, MailGrouping::Messages, &mut rows, |row| {
-        let found = (&mut row.in_trash, &mut row.archivable, &mut row.unwanted);
+        let found = Found {
+            in_trash: &mut row.in_trash,
+            archivable: &mut row.archivable,
+            unwanted: &mut row.unwanted,
+            listed: None,
+        };
         (row.id, found, &mut row.rights)
     })?;
     let mut by_id: std::collections::HashMap<i64, MessageSummary> =
@@ -1704,12 +1754,26 @@ pub fn get_message_summaries(
         .collect())
 }
 
-/// The messages of a conversation as list rows of their own, oldest first.
-pub fn list_thread_messages(conn: &Connection, thread_id: i64) -> Result<Vec<MessageSummary>> {
-    let ids = conn
-        .prepare_cached("SELECT id FROM messages WHERE thread_id = ?1 ORDER BY date, id")?
-        .query_map(params![thread_id], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
+/// The messages of a conversation that a list about `mail` has, or all of them
+/// when it has none, as list rows of their own, oldest first. They are as many
+/// as [`ThreadSummary::message_count_in`] says.
+pub fn list_thread_messages(
+    conn: &Connection,
+    thread_id: i64,
+    mail: ShownMail,
+) -> Result<Vec<MessageSummary>> {
+    let spam = super::folders::ids_with_role(conn, &[roles::SPAM])?;
+    let listed = &listed_sql(conn, &spam)?[mail as usize];
+    let mut messages = conn
+        .prepare_cached(&format!(
+            "SELECT m.id, {listed} FROM messages m WHERE m.thread_id = ?1 ORDER BY m.date, m.id"
+        ))?
+        .query_map(params![thread_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
+    if messages.iter().any(|(_, listed)| *listed) {
+        messages.retain(|(_, listed)| *listed);
+    }
+    let ids: Vec<_> = messages.into_iter().map(|(id, _)| id).collect();
     get_message_summaries(conn, &ids)
 }
 
@@ -1739,7 +1803,7 @@ mod tests {
         let newest = insert(8, i64::MAX - 1, true, true);
         let oldest = insert(9, 1, false, false);
 
-        let rows = list_thread_messages(&conn, thread_id).unwrap();
+        let rows = list_thread_messages(&conn, thread_id, ShownMail::Kept).unwrap();
 
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(ids, [oldest, first, newest]);
@@ -1752,6 +1816,76 @@ mod tests {
             (true, true)
         );
         assert!(!rows[0].is_read);
+    }
+
+    /// A list opens the messages it is about, and its row says how many those
+    /// are, whatever the server calls a folder.
+    #[test]
+    fn a_conversation_opens_the_messages_its_list_is_about() {
+        // The folders each message is in, its home first: the Inbox (1), Trash
+        // (2), Spam (3), a folder inside Trash (4) and one of the user's (5).
+        type Filed = &'static [&'static [i64]];
+        let cases: [(&str, Filed, [&[usize]; 3]); 6] = [
+            ("imap", &[&[1], &[5]], [&[0, 1], &[0, 1], &[0, 1]]),
+            (
+                "imap",
+                &[&[1], &[2], &[5], &[3], &[4]],
+                [&[0, 2], &[1, 4], &[3]],
+            ),
+            ("imap", &[&[2], &[2]], [&[0, 1], &[0, 1], &[0, 1]]),
+            ("gmail", &[&[2, 5], &[5, 1]], [&[1], &[0], &[0, 1]]),
+            ("jmap", &[&[1, 2], &[5]], [&[1], &[0], &[0, 1]]),
+            ("jmap", &[&[3, 2], &[1]], [&[1], &[0], &[0]]),
+        ];
+        for (protocol, filed, opens) in cases {
+            let conn = crate::db::testutil::conn();
+            crate::db::testutil::seed_account(&conn);
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role, parent_id) VALUES
+                 (2, 1, 'Trash', 'trash', NULL), (3, 1, 'Spam', 'spam', NULL),
+                 (4, 1, 'Trash/Old', NULL, 2), (5, 1, 'Project', NULL, NULL);",
+            )
+            .unwrap();
+            let provider = match protocol {
+                "gmail" => protocol,
+                _ => "generic",
+            };
+            conn.execute(
+                "UPDATE accounts SET mail_protocol = ?1, provider = ?2",
+                [protocol, provider],
+            )
+            .unwrap();
+            let mut thread = None;
+            let messages = filed.iter().enumerate().map(|(n, folders)| {
+                let (own, message) = crate::db::testutil::seed_message(
+                    &conn,
+                    "ana@example.org",
+                    &format!("Plans {n}"),
+                    false,
+                );
+                let thread = *thread.get_or_insert(own);
+                conn.execute(
+                    "UPDATE messages SET thread_id = ?2, folder_id = ?3, uid = NULL WHERE id = ?1",
+                    params![message, thread, folders[0]],
+                )
+                .unwrap();
+                super::super::gmail::set_message_folders(&conn, message, folders).unwrap();
+                message
+            });
+            let messages = messages.collect::<Vec<_>>();
+            let thread = thread.unwrap();
+            recompute(&conn, thread).unwrap();
+            let row = get_summary(&conn, thread).unwrap().unwrap();
+            let lists = [ShownMail::Kept, ShownMail::Trash, ShownMail::Spam];
+            for (mail, opens) in lists.into_iter().zip(opens) {
+                let named = format!("{protocol} {filed:?} in {mail:?}");
+                let rows = list_thread_messages(&conn, thread, mail).unwrap();
+                let listed = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+                let opens = opens.iter().map(|n| messages[*n]).collect::<Vec<_>>();
+                assert_eq!(listed, opens, "{named}");
+                assert_eq!(row.message_count_in(mail), opens.len() as i64, "{named}");
+            }
+        }
     }
 
     #[test]

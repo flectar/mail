@@ -95,6 +95,8 @@ pub(crate) struct WarmStartMessage {
     #[serde(default)]
     pub(crate) from_trash: bool,
     #[serde(default)]
+    pub(crate) listed: flectar_mail_core::models::ShownMail,
+    #[serde(default)]
     pub(crate) in_drafts: bool,
     #[serde(default)]
     pub(crate) archivable: Archivable,
@@ -140,6 +142,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             rights: message.rights,
             in_trash: message.in_trash,
             from_trash: message.from_trash,
+            listed: message.listed,
             in_drafts: message.in_drafts,
             archivable: message.archivable,
             archive_list: message.archive_list,
@@ -217,6 +220,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             rights: message.rights,
             in_trash: message.in_trash,
             from_trash: message.from_trash,
+            listed: message.listed,
             archivable: message.archivable,
             archive_list: message.archive_list,
             first_attachment: None,
@@ -2563,6 +2567,7 @@ mod warm_start_tests {
             rights: Default::default(),
             in_trash: Default::default(),
             from_trash: false,
+            listed: Default::default(),
             archivable: Default::default(),
             archive_list: Default::default(),
         }

@@ -7369,10 +7369,15 @@ impl Core {
             .await
     }
 
-    /// The messages of a conversation as list rows of their own, oldest first.
-    pub async fn list_thread_messages(&self, thread_id: i64) -> Result<Vec<MessageSummary>> {
+    /// The messages of a conversation that a list about `mail` has, as list
+    /// rows of their own, oldest first.
+    pub async fn list_thread_messages(
+        &self,
+        thread_id: i64,
+        mail: ShownMail,
+    ) -> Result<Vec<MessageSummary>> {
         self.db
-            .read(move |conn| repo::threads::list_thread_messages(conn, thread_id))
+            .read(move |conn| repo::threads::list_thread_messages(conn, thread_id, mail))
             .await
     }
 
