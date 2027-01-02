@@ -129,6 +129,49 @@ fn mail_kept_before_is_found_while_it_is_indexed_again() {
 }
 
 #[test]
+fn recipient_upgrade_restarts_and_resumes_the_background_pass() {
+    use crate::db::migrations;
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    migrations::run_to(&mut conn, 128).unwrap();
+    testutil::seed_account(&conn);
+    for _ in 0..=BATCH {
+        testutil::seed_message(&conn, "a@team.example", "Lunch", false);
+    }
+    // A previous pass had checked all but the oldest message. Its remaining
+    // work includes text that needs cutting up, even without any recipients.
+    conn.execute_batch(
+        r#"UPDATE messages SET subject = '十二月会议' WHERE id = 1;
+           UPDATE messages SET cc_json = '[{"name":null,"email":"pat@team.example"}]' WHERE id = 2;
+           UPDATE messages SET to_json = '[{"name":"Alex","email":"alex@team.example"}]' WHERE id > 2;
+           INSERT INTO messages_fts(rowid, subject, to_text)
+           SELECT id, subject, to_json || ' ' || cc_json FROM messages;
+           INSERT INTO messages_to_index_again (below) VALUES (2);"#,
+    )
+    .unwrap();
+
+    migrations::run(&mut conn).unwrap();
+    assert_eq!(threads(&conn, "email").len(), BATCH as usize);
+    let below = stands_at(&conn).unwrap().unwrap();
+    assert_eq!(below, BATCH + 2);
+    let batch = next_batch(&conn, below).unwrap().unwrap();
+    assert_eq!(batch.messages.len(), BATCH as usize);
+    assert!(batch.files.is_empty());
+    index_batch(&mut conn, &batch).unwrap();
+    assert!(threads(&conn, "email").is_empty());
+    assert_eq!(threads(&conn, "pat").len(), 1);
+    assert_eq!(threads(&conn, "alex").len(), BATCH as usize - 1);
+
+    migrations::run(&mut conn).unwrap();
+    let below = stands_at(&conn).unwrap().unwrap();
+    assert_eq!(below, 2);
+    let batch = next_batch(&conn, below).unwrap().unwrap();
+    index_batch(&mut conn, &batch).unwrap();
+    assert_eq!(threads(&conn, "会议").len(), 1);
+    assert!(next_batch(&conn, batch.last).unwrap().is_none());
+}
+
+#[test]
 fn a_batch_ends_with_the_message_that_makes_it_large() {
     let conn = testutil::conn();
     testutil::seed_account(&conn);
