@@ -1070,6 +1070,28 @@ export component MailListPane inherits FocusScope {
         root.focus-list(false);
     }
 
+    // A click on something in a row that neither opens nor marks it gives the
+    // list the keys. They go on with the open message. With nothing open no row
+    // has the cursor, as none would show it, and the next key that moves it
+    // goes on from the row that was clicked.
+    function pointer-beside(id: int) {
+        root.forget-cursor();
+        root.keyboard-email-id = -1;
+        root.focus-list(false);
+        if root.keyboard-email-id == -1 { root.go-on-from(id, id); }
+    }
+
+    // A click or a tap on how many messages a conversation has. While a phone's
+    // list selects, it checks the conversation, as a tap beside it does.
+    function click-thread-count(id: int, checked: bool) {
+        if root.compact && root.selection-mode {
+            root.set_email_checked(id, !checked);
+            return;
+        }
+        root.toggle_thread_expanded(id);
+        root.pointer-beside(id);
+    }
+
     // Where Shift checks a range from (#710): the message last clicked,
     // checked or moved to without Shift. A range remembers how far it
     // reached, so the next one from the same anchor takes back what it no
@@ -2384,10 +2406,7 @@ export component MailListPane inherits FocusScope {
                                                         on-accent: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked;
                                                         touch: root.compact;
                                                         room-above: message-content.y + thread-count.y;
-                                                        toggled => {
-                                                            root.pointer-focus(mail-data.id);
-                                                            root.toggle_thread_expanded(mail-data.id);
-                                                        }
+                                                        toggled => { root.click-thread-count(mail-data.id, mail-data.checked); }
                                                     }
                                                 }
                                                 sender-title := Text {
@@ -2643,7 +2662,7 @@ export component MailListPane inherits FocusScope {
                                                                 idle-background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                     ? MailListMetrics.selected-chip-fill : MailListMetrics.chip-fill;
                                                                 activated(pointer) => {
-                                                                    if pointer { root.pointer-focus(mail-data.id); }
+                                                                    if pointer { root.pointer-beside(mail-data.id); }
                                                                     root.copy-code(mail-data.id, mail-data.verification_code, mail-data.verification_code_spelled);
                                                                 }
                                                                 context-menu-requested(x, y) => {
@@ -2686,7 +2705,7 @@ export component MailListPane inherits FocusScope {
                                                                 idle-background: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked
                                                                     ? MailListMetrics.selected-chip-fill : MailListMetrics.chip-fill;
                                                                 activated(pointer) => {
-                                                                    if pointer { root.pointer-focus(mail-data.id); }
+                                                                    if pointer { root.pointer-beside(mail-data.id); }
                                                                     MailAttachments.command(
                                                                         mail-data.attachment.previewable ? "preview-listed" : "download-listed",
                                                                         mail-data.attachment.id);
@@ -2768,10 +2787,7 @@ export component MailListPane inherits FocusScope {
                                                 is-thread-child: entry.is_thread_child;
                                                 touch: root.compact;
                                                 star => { root.message_action_for_email(mail-data.id, mail-data.starred ? "unstar" : "star"); }
-                                                toggle-thread => {
-                                                    root.pointer-focus(mail-data.id);
-                                                    root.toggle_thread_expanded(mail-data.id);
-                                                }
+                                                toggle-thread => { root.click-thread-count(mail-data.id, mail-data.checked); }
                                                 on-accent: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked;
                                             }
 

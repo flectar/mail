@@ -5,6 +5,7 @@ use i_slint_core::accessibility::{
 };
 use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
+use i_slint_core::items::AccessibleRole;
 use i_slint_core::lengths::LogicalPoint;
 use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
@@ -68,6 +69,7 @@ slint::slint! {
         callback page-requested();
         callback searched(string);
         callback toggled(int);
+        callback acted(int, string);
         public function focus-list() { list.focus-list(true); }
         init => { Palette.color-scheme = ColorScheme.light; }
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
@@ -106,6 +108,7 @@ slint::slint! {
             load_more => { root.page-requested(); }
             search_changed(query) => { root.searched(query); }
             toggle_thread_expanded(id) => { root.toggled(id); }
+            message_action_for_email(id, action) => { root.acted(id, action); }
         }
     }
 
@@ -3036,4 +3039,113 @@ fn an_opened_message_checks_its_conversation() {
         PointerEventButton::Left,
     );
     assert_eq!(marked.get(), -22);
+}
+
+/// A click on the number, or on something else in a row that doesn't open it,
+/// gives the list the keys. They stay with the marked message, and with
+/// nothing open no row has them until an arrow goes on from the one clicked.
+#[test]
+fn a_click_beside_a_message_leaves_the_keys_with_the_marked_one() {
+    use slint::platform::Key;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = MailKeyboardHarness::new().unwrap();
+    ui.global::<MailListNavigation>()
+        .on_target(mail_navigation::target);
+    ui.global::<MotionSettings>().set_enabled(false);
+    ui.window().set_size(slint::PhysicalSize::new(500, 900));
+    a_conversation(&ui, false, -1);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let calls = log.clone();
+    ui.on_selected(move |id| calls.borrow_mut().push(("marked", id)));
+    let calls = log.clone();
+    ui.on_acted(move |id, _| calls.borrow_mut().push(("acted on", id)));
+    let calls = log.clone();
+    ui.on_toggled(move |id| calls.borrow_mut().push(("toggled", id)));
+    ui.show().unwrap();
+    let frame = || render(&window, 500, 900, "beside a message");
+    frame();
+    let click = |label: &str| {
+        // For a moment after a click the code's button says that it is copied,
+        // and so does a text for screen readers.
+        let copied = label.replace("Copy ", "Copied ");
+        let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+        let button = root.visit_descendants(|item| {
+            let named = item.accessible_string_property(AccessibleStringProperty::Label);
+            let named = named.is_some_and(|name| name.as_str() == label || name.as_str() == copied);
+            if named && item.is_visible() && item.accessible_role() == AccessibleRole::Button {
+                std::ops::ControlFlow::Break(item.clone())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        });
+        let button = button.unwrap_or_else(|| panic!("{label} is shown"));
+        press(
+            ui.window(),
+            point_in(&button, 0.5),
+            PointerEventButton::Left,
+        );
+        frame();
+        log.take()
+    };
+    let press_key = |pressed: Key| {
+        key(ui.window(), pressed);
+        frame();
+        log.take()
+    };
+
+    for (file, code) in [(false, false), (true, false), (false, true)] {
+        let show = |opened: bool, marked: i32| {
+            a_conversation(&ui, opened, marked);
+            let rows = ui.get_entries();
+            let mut row = rows.row_data(1).unwrap();
+            if file {
+                row.email.attachment.stem = "minutes".into();
+                row.email.attachment.extension = ".pdf".into();
+                row.email.attachment_total = 1;
+            }
+            if code {
+                row.email.verification_code = "123456".into();
+                row.email.verification_code_spelled = "1 2 3 4 5 6".into();
+            }
+            rows.set_row_data(1, row);
+            frame();
+        };
+        let beside = |opened: bool| match (file, code) {
+            (true, _) => "Download minutes.pdf",
+            (_, true) => "Copy verification code 1 2 3 4 5 6",
+            _ if opened => "Collapse conversation",
+            _ => "Expand conversation",
+        };
+        let case = format!("{file} {code}");
+        let toggled = if file || code {
+            vec![]
+        } else {
+            vec![("toggled", 2)]
+        };
+
+        show(false, -1);
+        assert_eq!(click(beside(false)), toggled, "{case}");
+        assert_eq!(ui.get_cursor(), -1, "{case}");
+        assert_eq!(press_key(Key::Delete), [], "{case}");
+        assert_eq!(press_key(Key::DownArrow), [("marked", 2)], "{case}");
+
+        // Another message is marked, or one of those the number closes.
+        for (opened, marked) in [(false, 3), (true, -22)] {
+            show(opened, marked);
+            assert_eq!(click(beside(opened)), toggled, "{case}, {marked}");
+            assert_eq!(ui.get_cursor(), marked, "{case}");
+            // Delete takes it before the list goes on to the next.
+            assert_eq!(press_key(Key::Delete)[0], ("acted on", marked), "{case}");
+        }
+    }
+
+    // While a phone's list selects, a tap on the number checks.
+    a_conversation(&ui, false, 3);
+    let checks = log_checks(&ui);
+    ui.set_compact(true);
+    ui.set_checked_count(1);
+    frame();
+    assert_eq!(click("Expand conversation"), []);
+    assert_eq!(*checks.one.borrow(), [(2, true)]);
 }
