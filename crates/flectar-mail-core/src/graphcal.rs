@@ -791,6 +791,8 @@ impl Round<'_> {
         let mut pages = 0usize;
         let mut masters = Arc::new(HashMap::new());
         let mut deferred = PendingOccurrences::default();
+        // Events left out because their start can't be read.
+        let mut unreadable = 0usize;
 
         loop {
             if pages == MAX_GRAPH_DELTA_PAGES {
@@ -817,6 +819,7 @@ impl Round<'_> {
                 url = fresh_url()?;
                 until = Some(now + WINDOW_FUTURE_MS);
                 named.clear();
+                unreadable = 0;
                 continue;
             };
 
@@ -838,6 +841,8 @@ impl Round<'_> {
                         Arc::make_mut(&mut masters).insert(ev.id.clone(), ev);
                     } else if ev.start_ms != 0 {
                         page_events.push(ev);
+                    } else {
+                        unreadable += 1;
                     }
                 }
 
@@ -900,6 +905,14 @@ impl Round<'_> {
                     break;
                 }
             }
+        }
+
+        if unreadable > 0 {
+            tracing::warn!(
+                calendar_id,
+                count = unreadable,
+                "left out Outlook events whose start can't be read"
+            );
         }
 
         let deferred = deferred.into_events();
