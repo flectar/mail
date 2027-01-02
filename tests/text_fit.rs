@@ -10,7 +10,8 @@
 // subjects and addresses may.
 // Compared with the English layout at the fallback size, a text must not
 // spill out of a surface that held it or overlap its neighbors more, and an
-// input that keeps its width must still show its whole value.
+// input that keeps its width must still show its whole value. Nor may a field
+// cover a text beside it, such as the label of the next one.
 //
 // Build with SLINT_EMIT_DEBUG_INFO=1 to name the offending elements. Set
 // FLECTAR_TEXT_FIT_SNAPSHOTS to a directory to save a render of each state.
@@ -2270,6 +2271,9 @@ type Overlaps = BTreeMap<(Instance, Instance), (f32, String, String)>;
 struct Ink {
     instance: Instance,
     backdrop: (usize, Option<ItemRc>),
+    /// The box of the field it is the value or the hint of.
+    field: Option<LogicalRect>,
+    scroll_view: Option<ItemRc>,
     rect: LogicalRect,
     text: String,
 }
@@ -2428,16 +2432,53 @@ fn is_column_head(item: &ItemRc) -> bool {
     false
 }
 
+/// The nearest scroll view around the item.
+fn scroll_view(item: &ItemRc) -> Option<ItemRc> {
+    iter::successors(
+        item.parent_item(ParentItemTraversalMode::StopAtPopups),
+        |item| item.parent_item(ParentItemTraversalMode::StopAtPopups),
+    )
+    .find(|item| item.downcast::<Flickable>().is_some())
+}
+
+/// Whether the text is on the page that the field is on, such as the label of
+/// the next field. What a dialog covers is on another.
+fn beside_field(text: &Ink, field: &Ink) -> bool {
+    let ((text_root, Some(page)), (field_root, Some(field))) = (&text.backdrop, &field.backdrop)
+    else {
+        return false;
+    };
+    text_root == field_root
+        && iter::successors(
+            field.parent_item(ParentItemTraversalMode::StopAtPopups),
+            |item| item.parent_item(ParentItemTraversalMode::StopAtPopups),
+        )
+        .any(|around| around == *page)
+        && scroll_view(field) == text.scroll_view
+}
+
 fn overlaps(inks: &[Ink]) -> Overlaps {
     let mut overlaps = Overlaps::new();
     for (index, ink) in inks.iter().enumerate() {
-        for other in inks[index + 1..]
-            .iter()
-            .filter(|other| other.backdrop == ink.backdrop)
-        {
-            let Some(shared) = ink.rect.intersection(&other.rect) else {
+        for other in &inks[index + 1..] {
+            let same = other.backdrop == ink.backdrop;
+            // A field may not cover a text beside it either, even where its
+            // own text stays clear of it.
+            let (text, field, rect, other_rect) = match (ink.field, other.field) {
+                _ if same => (ink, other, ink.rect, other.rect),
+                (Some(field), _) => (other, ink, field, other.rect),
+                (_, Some(field)) => (ink, other, ink.rect, field),
+                _ => continue,
+            };
+            let Some(shared) = rect.intersection(&other_rect) else {
                 continue;
             };
+            // What lies in the field as a whole belongs to it, such as Cc at the
+            // end of the recipients.
+            let holds = |area: LogicalRect| area.contains_rect(&text.rect);
+            if !same && (!beside_field(text, field) || field.field.is_some_and(holds)) {
+                continue;
+            }
             // A shared strip wider than it is tall is between stacked lines;
             // otherwise the texts are side by side.
             let (depth, allowed) = if shared.height() <= shared.width() {
@@ -2513,6 +2554,8 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
             if !text.input && text.overflow == TextOverflow::Clip {
                 let needed = match text.wrap {
                     TextWrap::NoWrap => width.preferred,
+                    // An address can be of any length, so it breaks anywhere.
+                    _ if text.text.contains('@') => 0.0,
                     _ => width.min,
                 };
                 if geometry.width() + TOLERANCE < needed {
@@ -2569,9 +2612,17 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
                 }
             }
             if let Some(ink) = ink.intersection(&clip_area(item, window)) {
+                let backdrop = backdrop(item);
+                let in_field = field || text.overflow == TextOverflow::Elide && is_hint(item);
+                let field = backdrop
+                    .as_ref()
+                    .filter(|_| in_field)
+                    .and_then(|field| window_rect(field).intersection(&clip_area(field, window)));
                 inks.push(Ink {
                     instance,
-                    backdrop: (root_index, backdrop(item)),
+                    backdrop: (root_index, backdrop),
+                    field,
+                    scroll_view: scroll_view(item),
                     rect: ink,
                     text: text.text.clone(),
                 });

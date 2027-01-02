@@ -417,7 +417,7 @@ export component OnboardingView inherits Rectangle {
                 }
                 if !root.gmail-app-password : FormField {
                     enabled: !root.account-setup-in-progress;
-                    height: 60px;
+                    height: max(60px, self.preferred-height);
                     label: @tr("Email address");
                     label-color: root.muted-text;
                     value <=> root.account-email;
@@ -427,7 +427,7 @@ export component OnboardingView inherits Rectangle {
                 }
                 if !root.gmail-app-password : FormField {
                     enabled: !root.account-setup-in-progress;
-                    height: 60px;
+                    height: max(60px, self.preferred-height);
                     label: @tr("Username (defaults to email)");
                     label-color: root.muted-text;
                     value <=> root.account-username;
@@ -436,7 +436,7 @@ export component OnboardingView inherits Rectangle {
                 if AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account-setup-in-progress; text-color: root.muted-text; }
                 if !root.gmail-app-password : FormField {
                     enabled: !root.account-setup-in-progress;
-                    height: 60px;
+                    height: max(60px, self.preferred-height);
                     label: root.account-protocol == "jmap" ? @tr("Password, app password, or API token")
                         : root.account-protocol == "exchange" ? @tr("Password")
                         : @tr("Password or app password");
@@ -531,7 +531,7 @@ export component OnboardingView inherits Rectangle {
                     import-certificate => { root.import-mail-certificate(); }
                 }
                 if !root.gmail-app-password && root.has-servers : HorizontalBox {
-                    height: 60px;
+                    height: max(60px, self.preferred-height);
                     padding: 0px;
                     spacing: 8px;
                     FormField {
@@ -555,7 +555,7 @@ export component OnboardingView inherits Rectangle {
                     }
                 }
                 if !root.gmail-app-password && root.has-servers && root.account-sends-mail : HorizontalBox {
-                    height: 60px;
+                    height: max(60px, self.preferred-height);
                     padding: 0px;
                     spacing: 8px;
                     FormField {
