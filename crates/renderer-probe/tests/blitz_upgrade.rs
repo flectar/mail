@@ -4404,3 +4404,128 @@ fn z_index_box_is_clipped_by_overflow_hidden_and_rounded_corners() {
         "negative z-index child overflowed its 30px overflow:hidden parent (red rows {neg_top}..={neg_bottom})"
     );
 }
+
+/// Pages with a box that is cut off by the ones around it, `Z` being its
+/// `z-index`. Nothing else overlaps the box, so the index changes nothing.
+const CUT_OFF_PAGES: [&str; 11] = [
+    "<div class=cut><div class=box style='z-index:Z'>text</div></div>",
+    "<div class=cut style='border-radius:20px'><div class=box style='z-index:Z'>text</div></div>",
+    "<div class=cut style='padding:6px'><div class=box style='z-index:Z'>text</div></div>",
+    "<div class=cut style='overflow:visible;contain:paint'><div class=box style='z-index:Z'></div></div>",
+    // Each in one of its own, and two in one.
+    "<div class=cut><div class=box style='z-index:Z'></div></div><div class=cut><div class=box style='z-index:Z'></div></div>",
+    "<div class=cut><div class=small style='z-index:Z'></div><div class=box style='z-index:Z'></div></div>",
+    // One in another, and boxes that cut nothing off between them.
+    "<div class=cut><p style='margin:5px'></p><div class=cut style='width:60px;height:90px;border-radius:9px'>
+       <div style='margin-left:20px'><div class=box style='z-index:Z'></div></div></div>
+       <div class=small style='z-index:Z'></div></div>",
+    "<div class=cut style='position:relative'><div style='overflow:hidden;width:50px'>
+       <div class=small style='position:absolute;left:80px;top:9px;z-index:Z'></div></div></div>",
+    "<div class=cut style='position:relative;left:30px'><div class=small style='position:absolute;right:-9px;bottom:-9px;z-index:Z'></div></div>",
+    "<table><tr><td class=cut style='max-width:90px'><div class=box style='z-index:Z'></div></td></tr></table>",
+    "<div style='opacity:.5'><div class=cut><div class=box style='z-index:Z'></div></div></div>",
+];
+
+/// `page` with that `z-index`, and behind its boxes a background only if they
+/// are in front of it.
+fn cut_off_page(page: &str, z_index: &str, background: &str) -> HtmlDocument {
+    document(&format!(
+        "<style>.cut{{overflow:hidden;width:120px;height:50px;background:{background}}}
+         .box{{position:relative;width:150px;height:80px;background:#c33}}
+         .small{{position:relative;width:30px;height:30px;background:#36c}}</style>{}",
+        page.replace('Z', z_index)
+    ))
+}
+
+fn painted_at(doc: &mut HtmlDocument, scale: f32) -> Vec<u8> {
+    let (width, height) = ((400.0 * scale) as u32, (300.0 * scale) as u32);
+    doc.set_viewport(Viewport::new(width, height, scale, ColorScheme::Light));
+    doc.resolve(0.0);
+    render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, doc, scale.into(), width, height, 0, 0),
+        width,
+        height,
+    )
+}
+
+#[test]
+fn a_z_index_changes_nothing_about_where_a_box_is_cut_off() {
+    let border = "<div class=cut style='border:7px solid #080;border-radius:20px'>
+        <div class=box style='z-index:Z'></div></div>";
+    for page in CUT_OFF_PAGES.into_iter().chain([border]) {
+        for (z_index, background) in [("1", "#ddd"), ("-1", "none")] {
+            // Behind the border, the box is mixed with it in another order.
+            if page == border && z_index == "-1" {
+                continue;
+            }
+            let mut plain = cut_off_page(page, "auto", background);
+            let mut indexed = cut_off_page(page, z_index, background);
+            for scale in [1.0, 1.5] {
+                // The smoothed pixels at round corners are mixed in another
+                // order, which rounds them another way.
+                let apart = painted_at(&mut plain, scale)
+                    .into_iter()
+                    .zip(painted_at(&mut indexed, scale))
+                    .map(|(plain, indexed)| plain.abs_diff(indexed))
+                    .max();
+                assert!(
+                    apart <= Some(2),
+                    "{page} with {z_index} at {scale} is {apart:?} apart"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_box_with_a_z_index_is_pressed_only_where_it_shows() {
+    let pressed = |doc: &HtmlDocument| -> Vec<_> {
+        (0..120)
+            .step_by(3)
+            .flat_map(|y| (0..200).step_by(3).map(move |x| (x as f32, y as f32)))
+            .map(|(x, y)| doc.hit(x, y).map(|hit| hit.node_id))
+            .collect()
+    };
+    for page in CUT_OFF_PAGES {
+        let plain = cut_off_page(page, "auto", "#ddd");
+        let indexed = cut_off_page(page, "1", "#ddd");
+        assert!(pressed(&plain) == pressed(&indexed), "{page}");
+    }
+
+    // The cut is at the inner edge of a border.
+    let doc = cut_off_page(
+        "<div class=cut style='border:7px solid #080'><div class=box style='z-index:1'></div></div>",
+        "1",
+        "#ddd",
+    );
+    let hit = |x, y| doc.hit(x, y).unwrap().node_id;
+    assert_eq!(hit(126.0, 30.0), node(&doc, ".box").id);
+    assert_eq!(hit(130.0, 30.0), node(&doc, ".cut").id);
+    assert_eq!(hit(60.0, 60.0), node(&doc, ".cut").id);
+
+    // A box that is placed by one further out isn't cut off in between.
+    let doc = cut_off_page(
+        "<div class=cut><div class=box style='position:absolute;z-index:Z'></div></div>",
+        "1",
+        "#ddd",
+    );
+    assert_eq!(doc.hit(60.0, 70.0).unwrap().node_id, node(&doc, ".box").id);
+}
+
+#[test]
+fn a_box_with_a_z_index_scrolls_in_the_box_that_cuts_it_off() {
+    let page = "<div class=cut style='margin:10px;overflow:auto'><div style='height:30px'></div>
+        <div class=cut><div class=small style='z-index:Z'></div><div class=box style='z-index:Z'></div></div>
+        <div style='height:90px'></div></div>";
+    let [mut plain, mut indexed] = ["auto", "1"].map(|z_index| {
+        let mut doc = cut_off_page(page, z_index, "#ddd");
+        let id = node(&doc, ".cut").id;
+        doc.get_node_mut(id).unwrap().scroll_offset_mut().y = 45.0;
+        doc
+    });
+    assert!(painted_at(&mut plain, 1.0) == painted_at(&mut indexed, 1.0));
+    for y in 0..80 {
+        let at = |doc: &HtmlDocument| doc.hit(40.0, y as f32 + 0.5).map(|hit| hit.node_id);
+        assert_eq!(at(&plain), at(&indexed), "at {y}");
+    }
+}

@@ -1562,6 +1562,9 @@ impl Node {
         if matches_hoisted_content {
             if let Some(hoisted) = &self.stacking_context {
                 for hoisted_child in hoisted.pos_z_hoisted_children().rev() {
+                    if !self.shows_hoisted_child_at(hoisted_child, x, y) {
+                        continue;
+                    }
                     let pos = hoisted_child.position(self.tree(), self.id);
                     let x = x - pos.x;
                     let y = y - pos.y;
@@ -1603,6 +1606,9 @@ impl Node {
         if matches_hoisted_content {
             if let Some(hoisted) = &self.stacking_context {
                 for hoisted_child in hoisted.neg_z_hoisted_children().rev() {
+                    if !self.shows_hoisted_child_at(hoisted_child, x, y) {
+                        continue;
+                    }
                     let pos = hoisted_child.position(self.tree(), self.id);
                     let x = x - pos.x;
                     let y = y - pos.y;
@@ -1646,6 +1652,37 @@ impl Node {
         }
 
         None
+    }
+
+    /// Whether the boxes between this stacking-context root and a child hoisted
+    /// to it leave the child uncut at a point, in this node's content
+    /// coordinates. `blitz-paint` clips it to the same boxes.
+    fn shows_hoisted_child_at(&self, child: &HoistedPaintChild, x: f32, y: f32) -> bool {
+        let tree = self.tree();
+        // The corner of the content of the box at hand, as far as it is scrolled.
+        let mut corner = child.position(tree, self.id);
+        let mut current = tree[child.node_id].containing_block();
+        while let Some(node) = current
+            .filter(|&id| id != self.id)
+            .and_then(|id| tree.get(id))
+        {
+            let layout = node.final_layout();
+            let scroll = *node.scroll_offset();
+            let left = corner.x + scroll.x as f32;
+            let top = corner.y + scroll.y as f32;
+            if node.clips_content()
+                && (x < left + layout.border.left
+                    || y < top + layout.border.top
+                    || x > left + layout.size.width - layout.border.right
+                    || y > top + layout.size.height - layout.border.bottom)
+            {
+                return false;
+            }
+            corner.x = left - layout.location.x;
+            corner.y = top - layout.location.y;
+            current = node.containing_block();
+        }
+        true
     }
 
     /// What the line boxes of this inline root show at a point, in CSS pixels
