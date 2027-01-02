@@ -394,7 +394,10 @@ impl AndroidWindowAdapter {
             last_pressed_state: Cell::new(ButtonState(0)),
             pressed_mouse: Cell::new(None),
             held_touch: Cell::new(None),
-            frame_rate: (AndroidApp::sdk_version() >= 30).then(Default::default),
+            frame_rate: (AndroidApp::sdk_version() >= 30
+                && !std::fs::read_to_string("/proc/self/cmdline")
+                    .is_ok_and(|name| name.contains(".rate.norate")))
+            .then(Default::default),
             pending_dead_key: Cell::new(None),
             #[cfg(feature = "native-activity")]
             ime_client: Default::default(),

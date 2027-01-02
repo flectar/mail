@@ -69,7 +69,7 @@ jobs:
         run: |
           mkdir apks
           out=target/android/gradle/app/outputs/apk
-          for way in plain window never stays noglide throws; do
+          for way in plain window never stays noglide norate; do
             arguments=(); [ $way = plain ] || arguments=("-Pway=$way")
             ./platform/android/gradle/gradlew --no-daemon -p platform/android/gradle "${arguments[@]}" :app:assembleDebug :app:assembleDebugAndroidTest
             cp $out/debug/app-debug.apk apks/app-$way.apk
