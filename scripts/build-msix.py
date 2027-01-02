@@ -109,6 +109,8 @@ def pri_config(makepri, directory):
 
 def pack(layout_source, text, output):
     """Package a staged folder or a verified release ZIP with its manifest."""
+    if os.environ.get("FLECTAR_OUTLOOK_WEB_TRIAL"):
+        raise SystemExit("FLECTAR_OUTLOOK_WEB_TRIAL is set. A build for a trial never becomes a package.")
     makeappx, makepri = sdk_tool("makeappx.exe"), sdk_tool("makepri.exe")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="flectar-msix-") as directory:

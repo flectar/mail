@@ -3,6 +3,12 @@
 set -euo pipefail
 project_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$project_dir"
+[[ -z "${FLECTAR_OUTLOOK_WEB_TRIAL:-}" ]] || { echo "FLECTAR_OUTLOOK_WEB_TRIAL is set. A build for a trial never becomes a package." >&2; exit 1; }
+# Some workflows compile without a script of ours.
+if grep -rn FLECTAR_OUTLOOK_WEB_TRIAL .github; then
+  printf 'A workflow sets FLECTAR_OUTLOOK_WEB_TRIAL, which no package may be built with.\n' >&2
+  exit 1
+fi
 
 for command in python3 desktop-file-validate dpkg-deb dpkg-shlibdeps; do
   command -v "$command" >/dev/null || { printf 'Required tool is missing: %s\n' "$command" >&2; exit 1; }

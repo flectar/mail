@@ -2526,7 +2526,12 @@ pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::
 /// builds of one version can be told apart.
 fn app_version() -> String {
     let version = option_env!("FLECTAR_VERSION_NAME").unwrap_or(env!("CARGO_PKG_VERSION"));
-    version_with_commit(version, env!("FLECTAR_MAIL_COMMIT"))
+    let mut version = version_with_commit(version, env!("FLECTAR_MAIL_COMMIT"));
+    if flectar_mail_core::outlook_web_trial() {
+        // Testers read it, so it isn't translated.
+        version.push_str(" trial");
+    }
+    version
 }
 
 fn version_with_commit(version: &str, commit: &str) -> String {

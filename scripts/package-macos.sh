@@ -4,6 +4,7 @@ set -euo pipefail
 trap 'printf "macOS packaging failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 project_dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+[[ -z "${FLECTAR_OUTLOOK_WEB_TRIAL:-}" ]] || { echo "FLECTAR_OUTLOOK_WEB_TRIAL is set. A build for a trial never becomes a package." >&2; exit 1; }
 binary_path="${1:-$project_dir/target/release/flectar-mail}"
 output_dir="${2:-$project_dir/target/macos}"
 architecture="${3:-$(uname -m)}"
