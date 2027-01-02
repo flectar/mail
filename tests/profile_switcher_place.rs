@@ -1,11 +1,13 @@
 //! In full screen no window buttons stand before the profile switcher. In the
 //! Apple-style look it then starts where the destinations under it start, and
-//! moves with them as the sidebar folds away and opens.
+//! moves with them as the sidebar folds away and opens. A click on the page that
+//! shows already leaves the keyboard with it there.
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::FocusReason;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, Rgb8Pixel};
@@ -19,6 +21,7 @@ slint::slint! {
     import { SwitcherSlot } from "../ui/look-parts.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { SidebarMaterial } from "../ui/look-host.slint";
+    export { FormFocus } from "../ui/form-focus.slint";
 
     export component FullScreen inherits Window {
         in property <bool> folded;
@@ -35,6 +38,7 @@ slint::slint! {
             sidebar-known: root.known;
             sidebar-shown: !root.folded;
             mail-name: "Mail";
+            calendar-name: "Calendar";
 
             CollapsibleWorkspaceSidebar {
                 x: 0px;
@@ -109,8 +113,8 @@ impl Harness {
         }
     }
 
-    fn left(&self, label: &str) -> f32 {
-        let item = ItemRc::new_root(WindowInner::from_pub(self.ui.window()).component())
+    fn item(&self, label: &str) -> ItemRc {
+        ItemRc::new_root(WindowInner::from_pub(self.ui.window()).component())
             .visit_descendants(|item| {
                 let name = item.accessible_string_property(AccessibleStringProperty::Label);
                 if name.is_some_and(|name| name == label) {
@@ -119,8 +123,27 @@ impl Harness {
                     ControlFlow::Continue(())
                 }
             })
-            .unwrap_or_else(|| panic!("no {label}"));
+            .unwrap_or_else(|| panic!("no {label}"))
+    }
+
+    fn left(&self, label: &str) -> f32 {
+        let item = self.item(label);
         item.map_to_window(item.geometry().origin).x
+    }
+
+    fn click(&self, label: &str) {
+        let item = self.item(label);
+        let middle = item.map_to_window(item.geometry().center());
+        let position = slint::LogicalPosition::new(middle.x, middle.y);
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            self.ui.window().dispatch_event(event);
+        }
+        self.settle();
     }
 
     /// Where the switcher is in each frame while the sidebar folds or opens.
@@ -187,4 +210,34 @@ fn the_switcher_is_there_at_once_with_reduced_motion() {
     harness.settle();
     assert_eq!(harness.folding(true)[1], 10.0);
     assert_eq!(harness.folding(false)[1], 18.0);
+}
+
+/// A click on Mail while mail shows leaves the keyboard there. Another page's
+/// button takes it, so that Tab goes on from it.
+#[test]
+fn a_click_on_the_page_that_shows_leaves_the_keys() {
+    let harness = Harness::new();
+    let window = WindowInner::from_pub(harness.ui.window());
+    let left = Rc::new(Cell::new(0));
+    let count = left.clone();
+    harness.ui.global::<FormFocus>().on_leave_keys(move || {
+        count.set(count.get() + 1);
+        true
+    });
+    let focused = || window.focus_item.borrow().upgrade();
+    // In the sidebar's head, and in a column while that is folded.
+    for folded in [false, true] {
+        harness.ui.set_folded(folded);
+        harness.settle();
+        if let Some(item) = focused() {
+            window.set_focus_item(&item, false, FocusReason::Programmatic);
+        }
+        left.set(0);
+        harness.click("Mail");
+        assert_eq!(left.get(), 1, "folded: {folded}");
+        assert!(focused().is_none(), "folded: {folded}");
+        harness.click("Calendar");
+        assert_eq!(left.get(), 1, "folded: {folded}");
+        assert!(focused().is_some(), "folded: {folded}");
+    }
 }

@@ -25,6 +25,8 @@ component ProductRailItem inherits Rectangle {
     in property <image> outline-icon;
     in property <image> filled-icon;
     in property <bool> active: false;
+    // A click leaves the keys with the page, for the page that shows already.
+    in property <bool> leaves-keys: false;
     in property <color> accent-color;
     in property <color> accent-background;
     in property <color> muted-color;
@@ -40,6 +42,7 @@ component ProductRailItem inherits Rectangle {
         width: RailMetrics.button-width;
         height: RailMetrics.button-height;
         ghost: true;
+        leaves-keys: root.leaves-keys;
         icon: root.active ? root.filled-icon : root.outline-icon;
         icon-size: root.active ? RailMetrics.icon-size + RailMetrics.current-icon-growth : RailMetrics.icon-size;
         icon-color: root.active ? root.accent-color : RailMetrics.quiet-selection ? AppTheme.title : root.muted-color;
@@ -94,6 +97,7 @@ export component ProductRail inherits Rectangle {
             outline-icon: Icons.mail;
             filled-icon: Icons.mail-filled;
             active: root.active-view == "mail";
+            leaves-keys: true;
             accent-color: root.accent-color;
             accent-background: root.accent-background;
             muted-color: root.muted-color;

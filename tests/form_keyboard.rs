@@ -12,10 +12,11 @@ use flectar_mail::{
     CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes, CalendarEventRow,
     CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
     EmailRow, EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailListEntry,
-    MailListNavigation, MailNavigationTarget, MailRules, MailboxRow, MenuCommands, MotionSettings,
-    MovePickerUi, MoveTargetRow, Network, Notice, ProfileEditor, RuleConditionRow, SavedSearchUi,
-    SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget, StoreDamage, SyncUi,
-    TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhatsNew, WhenUi,
+    MailListNavigation, MailNavigationTarget, MailProfileRow, MailRules, MailboxRow, MenuCommands,
+    MotionSettings, MovePickerUi, MoveTargetRow, Network, Notice, ProfileEditor, ProfileMenu,
+    ReaderUi, ReaderWindow, RuleConditionRow, SavedSearchUi, SidebarNavigation, SidebarRow,
+    SidebarRowKind, SidebarTarget, StoreDamage, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm,
+    Unsubscribe, WhatsNew, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -3200,5 +3201,267 @@ fn no_key_reaches_a_view_beneath_something() {
         open(&app.app, false);
         app.settle();
     }
+    app.app.hide().unwrap();
+}
+
+/// A click on a button of a dialog over the mail gives the button the keyboard,
+/// as it does over the files, so that Tab goes on from it. On the mail itself
+/// the mail keeps it.
+#[test]
+fn a_button_takes_the_keyboard_outside_the_mail() {
+    let app = App::new();
+    let done = with_mail(&app);
+    let attachments = app.app.global::<MailAttachments>();
+    attachments.set_name("plan.zip".into());
+    for view in ["mail", "files"] {
+        app.app.set_active_view(view.into());
+        app.settle();
+        attachments.set_open(true);
+        app.settle();
+        app.click(&app.button("Download").unwrap());
+        assert_eq!(app.focused_label(), "Download", "over {view}");
+        assert_eq!(app.focused_form().as_deref(), Some("plan.zip"));
+        attachments.set_open(false);
+        app.settle();
+    }
+    for (view, button) in [("files", "Refresh"), ("contacts", "Reload contacts")] {
+        app.app.set_active_view(view.into());
+        app.settle();
+        app.click(&app.button(button).unwrap());
+        assert_eq!(app.focused_label(), button, "in {view}");
+    }
+    app.app.set_active_view("mail".into());
+    app.settle();
+    app.key(Key::DownArrow);
+    let list = app.focused();
+    done.take();
+    app.click(&app.button("Archive message").unwrap());
+    assert_eq!(done.take(), ["archive"]);
+    assert!(app.focused() == list, "the mail keeps it");
+    app.app.hide().unwrap();
+}
+
+/// What had the focus is gone. A form over the mail gets the next key then, and
+/// never the mail beneath it.
+#[test]
+fn a_form_gets_the_keys_of_a_control_that_is_gone() {
+    let app = App::new();
+    let done = with_mail(&app);
+    app.key(Key::DownArrow);
+    let list = app.focused().unwrap();
+    let window = WindowInner::from_pub(app.app.window());
+    for (name, open, _) in FORMS
+        .iter()
+        .filter(|form| ["Move to", "Snooze until"].contains(&form.0))
+    {
+        open(&app).unwrap();
+        app.settle();
+        window.set_focus_item(&list, true, FocusReason::Programmatic);
+        window.set_focus_item(&list, false, FocusReason::Programmatic);
+        done.take();
+        app.key("a");
+        assert_eq!(done.take(), [""; 0], "{name}");
+        assert_eq!(app.focused_form().as_deref(), Some(*name));
+        app.key(Key::Escape);
+        app.settle();
+    }
+    app.app.hide().unwrap();
+}
+
+/// On Files and in Settings a key still gets there once the button that had
+/// the focus is gone.
+#[test]
+fn files_and_settings_have_the_keys_of_a_button_that_is_gone() {
+    let app = App::new();
+    let window = WindowInner::from_pub(app.app.window());
+    // The rail is beside the page, so the page is asked and not the closest
+    // part around the button.
+    let button_goes = || {
+        let rail = app.button("Calendar").unwrap();
+        window.set_focus_item(&rail, true, FocusReason::TabNavigation);
+        app.settle();
+        let held = app.focused().unwrap();
+        window.set_focus_item(&held, false, FocusReason::TabNavigation);
+        assert!(app.focused().is_none());
+    };
+    app.app.set_active_view("files".into());
+    app.settle();
+    let files = app.app.global::<FilesUi>();
+    files.set_preview_open(true);
+    app.settle();
+    button_goes();
+    app.key(Key::Escape);
+    assert!(!files.get_preview_open(), "files");
+    app.settings("General");
+    let page = app.focused().expect("the page has the keys");
+    button_goes();
+    app.key(Key::DownArrow);
+    assert!(app.focused() == Some(page), "settings");
+    app.app.hide().unwrap();
+}
+
+/// A message in a window of its own has its keys back after a click above it,
+/// also from a button that had them.
+#[test]
+fn a_message_in_its_own_window_has_its_keys_after_a_click() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let reader = ReaderWindow::new().unwrap();
+    flectar_mail::form_focus::connect(&reader);
+    reader.global::<MotionSettings>().set_enabled(false);
+    reader
+        .window()
+        .set_size(slint::PhysicalSize::new(1000, 800));
+    let message = reader.global::<ReaderUi>();
+    message.set_selected_sender("Ann".into());
+    message.set_selected_subject("A plan".into());
+    message.set_selected_plain_text("Hello there".into());
+    let done = Rc::new(RefCell::new(Vec::new()));
+    let note = done.clone();
+    reader.on_message_action(move |action| note.borrow_mut().push(action.to_string()));
+    reader.show().unwrap();
+    let settle = || {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                let mut pixels = vec![Rgb8Pixel::default(); 1000 * 800];
+                renderer.render(&mut pixels, 1000);
+            });
+        }
+    };
+    settle();
+    let inner = WindowInner::from_pub(reader.window());
+    let button = |name: &str| {
+        ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                let fits = !hidden(item)
+                    && item.accessible_role() == AccessibleRole::Button
+                    && label(item).as_deref() == Some(name);
+                if fits {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap_or_else(|| panic!("no button is called {name:?}"))
+    };
+    let focused = || inner.focus_item.borrow().upgrade();
+    let text = focused().expect("the message has the keys");
+    for held in [false, true] {
+        if held {
+            let star = button("Star message");
+            inner.set_focus_item(&star, true, FocusReason::TabNavigation);
+            settle();
+        }
+        let archive = button("Archive message");
+        let place = archive.map_to_window(archive.geometry().center());
+        let position = slint::LogicalPosition::new(place.x, place.y);
+        let left = slint::platform::PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed {
+                position,
+                button: left,
+            },
+            WindowEvent::PointerReleased {
+                position,
+                button: left,
+            },
+        ] {
+            reader.window().dispatch_event(event);
+        }
+        settle();
+        assert_eq!(done.take(), ["archive"], "the click, held: {held}");
+        for event in [
+            WindowEvent::KeyPressed { text: "a".into() },
+            WindowEvent::KeyReleased { text: "a".into() },
+        ] {
+            reader.window().dispatch_event(event);
+        }
+        settle();
+        assert_eq!(done.take(), ["archive"], "the key, held: {held}");
+        assert!(focused().as_ref() == Some(&text), "held: {held}");
+    }
+    reader.hide().unwrap();
+}
+
+/// A button at the top of a message being written takes the keyboard from the
+/// field that had it, which finishes an address that is still typed there.
+#[test]
+fn a_button_above_a_message_being_written_takes_the_keyboard() {
+    let app = App::new();
+    app.compose();
+    let maximize = app.button("Maximize").unwrap();
+    app.click(&maximize);
+    assert!(app.app.global::<ComposerUi>().get_maximized());
+    assert_eq!(app.focused_label(), "Restore size");
+    app.app.hide().unwrap();
+}
+
+/// The list has the keys, and the arrows go on in it.
+fn list_goes_on(app: &App, list: &ItemRc, what: &str) {
+    assert!(app.focused().as_ref() == Some(list), "{what}");
+    let opened = Rc::new(Cell::new(0));
+    let count = opened.clone();
+    app.app.on_select_email(move |_| count.set(count.get() + 1));
+    app.key(Key::DownArrow);
+    assert_eq!(opened.get(), 1, "{what}");
+}
+
+/// Mail in the rail opens nothing while mail shows, and the list keeps the keys.
+/// The other pages' buttons take them, so that Tab goes on from there.
+#[test]
+fn a_click_on_mail_in_the_rail_leaves_the_keys() {
+    let app = App::new();
+    with_mail(&app);
+    app.key(Key::DownArrow);
+    let list = app.focused().unwrap();
+    app.click(&app.button("Mail").unwrap());
+    list_goes_on(&app, &list, "Mail");
+    app.click(&app.button("Contacts").unwrap());
+    assert_eq!(app.app.get_active_view(), "contacts");
+    assert_eq!(app.focused_label(), "Contacts");
+    app.app.hide().unwrap();
+}
+
+/// The list has the keys again once the profiles' menu closes, whether one was
+/// chosen or not.
+#[test]
+fn a_click_on_the_profiles_leaves_the_keys() {
+    let app = App::new();
+    with_mail(&app);
+    let menu = app.app.global::<ProfileMenu>();
+    let work = MailProfileRow {
+        id: "work".into(),
+        name: "Work".into(),
+        account_count: 1,
+        ..Default::default()
+    };
+    let entry = menu.invoke_entry(work.clone(), "".into());
+    menu.set_entries(model(vec![entry]));
+    app.app.set_mail_profiles(model(vec![work]));
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let note = chosen.clone();
+    app.app
+        .on_select_mail_profile(move |id| note.borrow_mut().push(id.to_string()));
+    app.settle();
+    app.key(Key::DownArrow);
+    let list = app.focused().unwrap();
+    let menus = || {
+        WindowInner::from_pub(app.app.window())
+            .active_popups()
+            .len()
+    };
+    app.click(&app.button("Profile").unwrap());
+    assert_eq!(menus(), 1);
+    app.key(Key::Escape);
+    assert_eq!(menus(), 0);
+    list_goes_on(&app, &list, "closed with Escape");
+    app.click(&app.button("Profile").unwrap());
+    app.press_where("Work", |label| label.starts_with("Work"))
+        .unwrap();
+    assert_eq!((menus(), chosen.take()), (0, vec!["work".to_string()]));
+    list_goes_on(&app, &list, "chosen");
     app.app.hide().unwrap();
 }

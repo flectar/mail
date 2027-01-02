@@ -101,6 +101,8 @@ export component NoticeToast inherits NoticeSurface {
             icon-color: root.ink;
             hover-background: root.hover;
             tooltip-text: @tr("Close");
+            focus-on-click: false;
+            leaves-keys: true;
             clicked => { Notice.dismiss(); }
         }
     }

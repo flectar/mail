@@ -443,11 +443,19 @@ the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
 
+`0073-ask-who-gets-a-key-without-a-focus.patch` lets the application say who
+gets a key that is pressed while nothing has the focus. A control that goes
+away takes the focus with it, and no key reached a shortcut then until a click.
+The application gets the items that were around the control, as the control
+itself can't be asked any more. It is asked at the key and not as the control
+goes, so nothing moves while a screen reader still speaks.
+
 `0077-a-held-key-stays-where-it-was-pressed.patch` drops the repeats of a held
 key where the focus came while it was down. A dialog, a form or a menu that a
 key opens got them as its first letters or its first choice. Only Return, Space
 and what types in a text input stop. Tab, the arrows and Backspace go on, and so
-do letters in a list, whose rows take the focus one after the other.
+do letters in a list, whose rows take the focus one after the other. A key that
+patch 0073 gives to somebody counts as pressed there, and it goes on when held.
 
 `0078-undo-behind-the-end-of-a-password.patch` puts the cursor where the text
 changed as an edit is undone or redone. It went to where it was before the edit,
@@ -519,7 +527,8 @@ with a finger that stops a list, takes a swipe by the finger's own times, tells
 how long ago a press was and which input it is on, asks the application where
 the text is that it draws itself, places each end of a selection beside its own
 letter, pastes a line without its line break and a password without any, keeps a
-held key from what gets the focus meanwhile, keeps the cursor in the text as an
+held key from what gets the focus meanwhile, lets the application say who gets a
+key without a focus, keeps the cursor in the text as an
 edit is undone, ends Redo with a new edit, gives a disabled field its focus back
 with the window, asks the font for emoji first for an emoji and glides after a
 touchpad as other apps

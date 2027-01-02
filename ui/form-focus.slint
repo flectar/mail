@@ -42,6 +42,20 @@ export global FormFocus {
     callback field-has-focus() -> bool;
     // Whether a menu is open, which has the keys.
     callback menu-open() -> bool;
+    // A click on a button leaves the keys with the page. A word that an input
+    // method hasn't finished ends, as it does where the button takes the focus.
+    // A button that still has the focus from before lets go of it, and the page
+    // has the keys where they were before that. Says whether the page keeps
+    // them. Over it a form, a question or a message has them, where Tab goes on
+    // from the button that was clicked.
+    callback leave-keys() -> bool;
+    // The page has keys of its own, as mail has. A click on a button of its
+    // toolbar leaves them there. On other pages and in a message's own window
+    // the button takes the focus, so that Tab goes on from it.
+    in-out property <bool> page-has-keys: true;
+    // Counts the times nothing has the keys, as the control that had them went
+    // away or let go of them, and the page that shows takes them.
+    in-out property <int> keys-lost;
     // The window's layout changes. Another field can take the place of the one
     // that has the cursor, and then gets it. A form keeps the focus of a
     // control that goes.

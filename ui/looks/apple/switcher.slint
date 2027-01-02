@@ -13,6 +13,8 @@ component Destination inherits Rectangle {
     in property <image> icon;
     in property <string> name;
     in property <bool> current;
+    // A click leaves the keys with the page, for the page that shows already.
+    in property <bool> leaves-keys: false;
     in property <length> glyph: 16px;
     callback chosen();
 
@@ -21,6 +23,7 @@ component Destination inherits Rectangle {
         height: parent.height;
         border-radius: self.height / 2;
         ghost: true;
+        leaves-keys: root.leaves-keys;
         icon: root.icon;
         icon-size: root.glyph;
         icon-color: Apple.on-glass;
@@ -56,6 +59,7 @@ component ColumnDestination inherits Rectangle {
     in property <image> icon;
     in property <string> name;
     in property <bool> current;
+    in property <bool> leaves-keys: false;
     callback chosen();
 
     height: RailMetrics.item-height;
@@ -67,6 +71,7 @@ component ColumnDestination inherits Rectangle {
         icon: root.icon;
         name: root.name;
         current: root.current;
+        leaves-keys: root.leaves-keys;
         chosen => { root.chosen(); }
     }
 }
@@ -180,6 +185,7 @@ export component SwitcherSlot inherits Rectangle {
                 icon: Icons.mail;
                 name: root.mail-name;
                 current: root.active-view == "mail";
+                leaves-keys: true;
                 chosen => { root.select-view("mail"); }
             }
 
@@ -245,6 +251,7 @@ export component SwitcherSlot inherits Rectangle {
             icon: Icons.mail;
             name: root.mail-name;
             current: root.active-view == "mail";
+            leaves-keys: true;
             chosen => { root.select-view("mail"); }
         }
 

@@ -377,8 +377,7 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
         "a press on a button without the focus moves nothing"
     );
 
-    // A pointer press focuses the button too. It goes away as it asks, and
-    // its focus goes to the message.
+    // A pointer press leaves the focus where it is as well.
     email.set_body_failure("failed".into());
     settle();
     click(ui.window(), &try_again(ui.window()));
@@ -386,8 +385,8 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     settle();
     assert!(find(ui.window(), TRY_AGAIN).is_none());
     assert!(
-        focused_in(ui.window(), MESSAGE),
-        "a pointer press's focus goes to the message"
+        focused_in(ui.window(), MORE),
+        "a pointer press moves nothing"
     );
 
     // A screen reader focuses the button, which Slint reports as a pointer
@@ -454,18 +453,21 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert!(focused_in(ui.window(), MESSAGE));
 
     // In reader mode the message draws a ring while it shows the keyboard's
-    // focus. A pointer press moves the focus there without one.
+    // focus. A screen reader's press moves the focus there without one.
     email.set_reader_mode(true);
     email.set_body_pending(true);
     email.set_body_failure("failed".into());
     settle();
-    click(ui.window(), &try_again(ui.window()));
+    let button = try_again(ui.window());
+    button.try_scroll_into_visible(ScrollBehavior::Instant);
+    WindowInner::from_pub(ui.window()).set_focus_item(&button, true, FocusReason::PointerClick);
+    button.accessible_action(&AccessibilityAction::Default);
     assert_eq!(asked.borrow().len(), 6);
     settle();
     assert!(find(ui.window(), TRY_AGAIN).is_none());
     assert!(
         focused_in(ui.window(), MESSAGE),
-        "a pointer press's focus goes to the message in reader mode"
+        "a screen reader's focus goes to the message in reader mode"
     );
     // The focus is on the message's own scope, the only one labeled with
     // its text that takes the focus in reader mode, so the ring read is its.
@@ -476,7 +478,7 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
     assert_eq!(
         ring_width(ui.window()),
         Some(0.0),
-        "a pointer press shows no ring"
+        "a screen reader's press shows no ring"
     );
 
     // A press from the keyboard moves the focus there with the ring.
@@ -498,18 +500,22 @@ fn a_body_that_failed_to_download_says_so_and_asks_again() {
         "a keyboard press shows the ring"
     );
 
-    // In the text view the focus goes to the text, after a pointer press too.
+    // In the text view the focus goes to the text, after a screen reader's
+    // press too.
     email.set_reader_mode(false);
     reader.set_text_mode(true);
     email.set_body_failure("failed".into());
     settle();
-    click(ui.window(), &try_again(ui.window()));
+    let button = try_again(ui.window());
+    button.try_scroll_into_visible(ScrollBehavior::Instant);
+    WindowInner::from_pub(ui.window()).set_focus_item(&button, true, FocusReason::PointerClick);
+    button.accessible_action(&AccessibilityAction::Default);
     assert_eq!(asked.borrow().len(), 8);
     settle();
     assert!(find(ui.window(), TRY_AGAIN).is_none());
     assert_eq!(
         focused_text(ui.window(), AccessibleStringProperty::Value).as_deref(),
         Some(MESSAGE),
-        "a pointer press's focus goes to the text"
+        "a screen reader's focus goes to the text"
     );
 }

@@ -2,10 +2,11 @@
 //! say it by itself (ui/form-focus.slint).
 
 use i_slint_core::accessibility::AccessibleStringProperty;
-use i_slint_core::input::FocusReason;
+use i_slint_core::input::{FocusReason, KeyEvent};
 use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
-use i_slint_core::items::{AccessibleRole, Clip, TextInput};
+use i_slint_core::items::{AccessibleRole, Clip, FocusScope, TextInput};
 use i_slint_core::window::WindowInner;
+use slint::platform::Key;
 use slint::{ComponentHandle, Global, SharedString};
 use std::cell::RefCell;
 use std::ops::ControlFlow;
@@ -189,6 +190,12 @@ impl Opened {
             .any(|form| form.upgrade().is_some_and(|item| shown(&item)))
     }
 
+    /// The one that opened last of those still open.
+    fn last(&self) -> Option<ItemRc> {
+        let mut forms = self.0.iter().rev().filter_map(ItemWeak::upgrade);
+        forms.find(shown)
+    }
+
     /// The one that the control is in.
     fn around(&self, item: &ItemRc) -> Option<ItemRc> {
         let mut around = Some(item.clone());
@@ -217,6 +224,50 @@ impl Opened {
     }
 }
 
+/// Whether a key is for the page: not a modifier alone, which screen readers
+/// use, nor Back, and not one still held from pressing a control that went
+/// away with it.
+fn is_for_the_page(key: &KeyEvent) -> bool {
+    let quiet = [
+        Key::Shift,
+        Key::ShiftR,
+        Key::Control,
+        Key::ControlR,
+        Key::Alt,
+        Key::AltGr,
+        Key::Meta,
+        Key::MetaR,
+        Key::CapsLock,
+        Key::Back,
+    ];
+    !key.repeat
+        && !quiet
+            .iter()
+            .any(|quiet| key.text == SharedString::from(*quiet))
+}
+
+/// Gives the focus on as the control that had it is gone: to the form that is
+/// open, or else to the closest part of the page around the control. False
+/// where the page itself has to say who gets it. That part is any scope that
+/// takes keys, so a button in a row that acts on Return, as a file's does, would
+/// give them to the row.
+fn pass_on(window: &slint::Window, opened: &Opened, around: &[ItemWeak]) -> bool {
+    let closest = around.iter().filter_map(ItemWeak::upgrade).find(|item| {
+        item.downcast::<FocusScope>()
+            .is_some_and(|scope| scope.as_pin_ref().enabled())
+            && shown(item)
+            && in_window(window, item)
+    });
+    let Some(item) = closest
+        .filter(|item| !opened.any() || opened.hold(item))
+        .or_else(|| opened.last())
+    else {
+        return false;
+    };
+    WindowInner::from_pub(window).set_focus_item(&item, true, FocusReason::Programmatic);
+    true
+}
+
 /// Serves the forms of one window. Each window has a `FormFocus` of its own.
 pub fn connect<Window>(window: &Window)
 where
@@ -243,6 +294,29 @@ where
             .is_some_and(|window| crate::input_method::finish_word(window.window()))
     });
     let opened = Rc::new(RefCell::new(Opened::default()));
+    let weak = window.as_weak();
+    forms.on_leave_keys({
+        let opened = opened.clone();
+        move || {
+            let Some(window) = weak.upgrade() else {
+                return false;
+            };
+            crate::input_method::finish_word(window.window());
+            let forms = window.global::<crate::FormFocus>();
+            if !forms.get_page_has_keys() || forms.get_composer_covers() || opened.borrow().any() {
+                return false;
+            }
+            if let Some(item) = focused(window.window()).filter(is_button) {
+                WindowInner::from_pub(window.window()).set_focus_item(
+                    &item,
+                    false,
+                    FocusReason::Programmatic,
+                );
+                forms.set_keys_lost(forms.get_keys_lost().wrapping_add(1));
+            }
+            true
+        }
+    });
     let weak = window.as_weak();
     forms.on_took_focus({
         let opened = opened.clone();
@@ -325,7 +399,7 @@ where
             }
         }
     });
-    let (forms_open, forms_held) = (opened.clone(), opened.clone());
+    let (forms_open, forms_held, forms_lost) = (opened.clone(), opened.clone(), opened.clone());
     let weak = window.as_weak();
     forms.on_page_returned(move |to_opener| {
         let opener = opener.take();
@@ -395,6 +469,23 @@ where
                 .is_empty()
         })
     });
+    // The next key asks, so nothing moves under a screen reader before that.
+    let weak = window.as_weak();
+    WindowInner::from_pub(window.window()).ask_when_focus_is_lost(Rc::new(move |key, around| {
+        let Some(window) = weak.upgrade().filter(|_| is_for_the_page(key)) else {
+            return;
+        };
+        if !WindowInner::from_pub(window.window())
+            .active_popups()
+            .is_empty()
+        {
+            return;
+        }
+        if !pass_on(window.window(), &forms_lost.borrow(), around) {
+            let forms = window.global::<crate::FormFocus>();
+            forms.set_keys_lost(forms.get_keys_lost().wrapping_add(1));
+        }
+    }));
     let weak = window.as_weak();
     let held = Rc::new(RefCell::new(None::<Held>));
     forms.on_layout_changes(move || {
