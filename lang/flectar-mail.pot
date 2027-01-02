@@ -124,6 +124,13 @@ msgstr ""
 
 #: ui/address-books.slint
 msgid ""
+"The address books on this account's server, and those other people share "
+"with it. New contacts go to the default one, and contacts only in address "
+"books that don't sync stay on the server."
+msgstr ""
+
+#: ui/address-books.slint
+msgid ""
 "The address books on this account's server. New contacts go to the default "
 "one, and contacts only in address books that don't sync stay on the server."
 msgstr ""
@@ -5119,6 +5126,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Delete this contact?"
+msgstr ""
+
+#: ui/app.slint
+msgid "This contact will be removed from the shared address book."
 msgstr ""
 
 #: ui/app.slint
@@ -11507,8 +11518,22 @@ msgid "Show the message"
 msgstr ""
 
 #: ui/dialogs/contact-import-dialog.slint
+msgid "Contacts already shared with you"
+msgstr ""
+
+#: ui/dialogs/contact-import-dialog.slint
+msgid "Contacts you already have"
+msgstr ""
+
+#: ui/dialogs/contact-import-dialog.slint
 msgid "{n} new contact"
 msgid_plural "{n} new contacts"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/dialogs/contact-import-dialog.slint
+msgid "{n} contact already shared with you"
+msgid_plural "{n} contacts already shared with you"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -11523,10 +11548,6 @@ msgid "{n} card can't be read and is left out"
 msgid_plural "{n} cards can't be read and are left out"
 msgstr[0] ""
 msgstr[1] ""
-
-#: ui/dialogs/contact-import-dialog.slint
-msgid "Contacts you already have"
-msgstr ""
 
 #: ui/dialogs/contact-import-dialog.slint
 msgid "Leave them as they are"
@@ -17680,6 +17701,12 @@ msgstr ""
 
 #: ui/views/contacts-view.slint
 msgid "Could not sync: {}"
+msgstr ""
+
+#: ui/views/contacts-view.slint
+msgid ""
+"This contact is read-only right now, so your changes can't be saved to its "
+"address book."
 msgstr ""
 
 #: ui/views/contacts-view.slint

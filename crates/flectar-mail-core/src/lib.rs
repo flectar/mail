@@ -4536,6 +4536,9 @@ impl Core {
             for mailbox in &opened {
                 self.sync_baseline.changed(mailbox.id);
             }
+            // What others share there may have come with this account until now.
+            self.find_shared_contacts(std::slice::from_ref(&jmap_server))
+                .await;
             // A JMAP server's calendars go with it when the account reads its
             // mail another way. Those of a new JMAP server or account take
             // their place once its mail finds them offered.
@@ -6353,9 +6356,14 @@ impl Core {
 
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
         self.credentials.ask_again();
-        let config = self
+        let (config, carddav) = self
             .db
-            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .read(move |conn| {
+                Ok((
+                    repo::accounts::get_config(conn, account_id)?,
+                    repo::carddav::get_config(conn, account_id)?,
+                ))
+            })
             .await?;
         // A JMAP shared mailbox removed here isn't added again by itself
         // while its server shares it.
@@ -6372,7 +6380,7 @@ impl Core {
             .map(|mailbox| mailbox.id)
             .collect();
         going.push(account_id);
-        // Where the calendars that go with it came from.
+        // Where the calendars and contacts that go with it came from.
         let mut servers: Vec<String> = self
             .calendar_db
             .read(move |conn| repo::caldav::account_connections(conn, account_id))
@@ -6381,6 +6389,7 @@ impl Core {
             .map(|connection| connection.base_url)
             .collect();
         servers.extend(config.map(|config| config.jmap_url));
+        servers.extend(carddav.map(|carddav| carddav.base_url));
         self.note_removals(going.clone()).await?;
         self.queue_scheduled_changes(going.clone()).await?;
         for &account_id in &going {
@@ -6389,6 +6398,7 @@ impl Core {
         // Told before the keyring is asked, which may wait for the user.
         self.bus.emit(CoreEvent::SendPermissionsChanged);
         self.find_shared_calendars(&servers).await;
+        self.find_shared_contacts(&servers).await;
         // The accounts are gone from here on. An error says that something
         // is left of them, which the next launch deletes.
         let mut finished = Ok(());
@@ -6416,10 +6426,38 @@ impl Core {
             }
         };
         for offer in offers {
-            let on_site = |server: &String| jmap::calendars::same_site(&offer.base_url, server);
+            let on_site = |server: &String| jmap::others::same_site(&offer.base_url, server);
             if servers.iter().any(on_site) {
                 self.nudge(Some(offer.account_id), || SyncCmd::RunActions)
                     .await;
+            }
+        }
+    }
+
+    /// Has the accounts whose JMAP server is on the site of one of `servers`
+    /// look for contacts that others share with them, for the reasons that
+    /// [`Self::find_shared_calendars`] does for calendars, with a CardDAV
+    /// server in place of the CalDAV one (see [`jmap::contacts::ContactSync`]).
+    async fn find_shared_contacts(&self, servers: &[String]) {
+        let accounts = self
+            .db
+            .read(|conn| repo::jmap_contacts::servers(conn))
+            .await;
+        let accounts = match accounts {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                tracing::warn!(%error, "shared contacts wait for the next check");
+                return;
+            }
+        };
+        let handles = self.handles.read().await;
+        for (account_id, server) in accounts {
+            if servers
+                .iter()
+                .any(|theirs| jmap::others::same_site(&server, theirs))
+                && let Some(handle) = handles.get(&account_id)
+            {
+                let _ = handle.sync_contacts();
             }
         }
     }
@@ -12908,7 +12946,7 @@ impl Core {
     pub async fn list_contact_record_page(
         &self,
         query: String,
-        account_id: Option<i64>,
+        of: Option<ContactsOf>,
         favorites_only: bool,
         suggestions_only: bool,
         cursor: Option<ContactRecordCursor>,
@@ -12919,7 +12957,7 @@ impl Core {
                 repo::contacts::list_record_page(
                     conn,
                     &query,
-                    account_id,
+                    of,
                     favorites_only,
                     suggestions_only,
                     cursor.as_ref(),
@@ -12973,11 +13011,14 @@ impl Core {
         Ok(())
     }
 
-    /// The name of the address book `save_contact` puts a new contact of this
-    /// account in, or none when it stays on this device.
-    pub async fn contact_destination(&self, account_id: i64) -> Result<Option<String>> {
+    /// The name of the address book `save_contact` puts a new contact in, or
+    /// none when it stays on this device.
+    pub async fn contact_destination(&self, new: NewContactsFor) -> Result<Option<String>> {
         self.db
-            .read(move |conn| repo::contact_entries::destination(conn, account_id))
+            .read(move |conn| {
+                let destination = repo::contact_entries::destination(conn, new)?;
+                Ok(destination.map(|(_, name)| name))
+            })
             .await
     }
 
@@ -12990,8 +13031,9 @@ impl Core {
     }
 
     /// Save a contact. A new contact, or a promoted suggestion, created for a
-    /// single account is also uploaded to that account's address book, but a
-    /// suggestion from a shared mailbox's mail stays on this device.
+    /// single account is also uploaded to that account's address book, or to
+    /// that of whoever it was made for, but a suggestion from a shared
+    /// mailbox's mail stays on this device.
     pub async fn save_contact(&self, record: ContactRecord) -> Result<ContactRecord> {
         self.save_edited_contact(None, record)
             .await?
@@ -13156,9 +13198,14 @@ impl Core {
             .await
     }
 
-    /// What importing a vCard file would do: how many of its contacts are
-    /// new, already saved, or unreadable, or why it can't be imported.
-    pub async fn preview_contact_import(&self, file: Vec<u8>) -> Result<ContactImportPreview> {
+    /// What importing a vCard file for `new` would do: how many of its
+    /// contacts are new, already saved, or unreadable, and where the new ones
+    /// go, or why it can't be imported.
+    pub async fn preview_contact_import(
+        &self,
+        file: Vec<u8>,
+        new: Option<NewContactsFor>,
+    ) -> Result<ContactImportPreview> {
         let imported = match read_contact_file(file).await? {
             Ok(imported) => imported,
             Err(problem) => {
@@ -13170,8 +13217,16 @@ impl Core {
         };
         self.db
             .read(move |conn| {
+                let (new_contacts_for, destination) = match new {
+                    Some(new) => repo::contact_entries::destination(conn, new)?.unzip(),
+                    None => (None, None),
+                };
+                let among = repo::contact_entries::among(conn, new_contacts_for)?;
                 let mut preview = ContactImportPreview {
                     unreadable: imported.unreadable,
+                    destination,
+                    new_contacts_for,
+                    shared_in: among != repo::contact_entries::Among::Own,
                     ..Default::default()
                 };
                 let mut earlier = carddav::import::EarlierCards::default();
@@ -13179,7 +13234,8 @@ impl Core {
                     // A card repeating an earlier one of the file finds it
                     // saved by the time the import reaches it.
                     let repeated = earlier.repeats(card);
-                    if repeated || repo::contact_entries::duplicate_of(conn, card)?.is_some() {
+                    if repeated || repo::contact_entries::duplicate_of(conn, card, among)?.is_some()
+                    {
                         preview.duplicates += 1;
                     } else {
                         preview.new += 1;
@@ -13191,13 +13247,13 @@ impl Core {
     }
 
     /// Save the contacts of a vCard file. New contacts go to the address
-    /// book of `account_id` where it has one that takes them, and are saved
-    /// on this device otherwise. `duplicates` says what happens to contacts
-    /// already saved.
+    /// book that [`Self::contact_destination`] names for `new`, and are saved
+    /// on this device where there is none. `duplicates` says what happens to
+    /// contacts already saved, among whoever's they go to.
     pub async fn import_contacts(
         &self,
         file: Vec<u8>,
-        account_id: Option<i64>,
+        new: Option<NewContactsFor>,
         duplicates: ImportedDuplicates,
     ) -> Result<ContactImportOutcome> {
         let imported = read_contact_file(file)
@@ -13211,17 +13267,31 @@ impl Core {
                     unreadable: imported.unreadable,
                     ..Default::default()
                 };
+                let destination = match new {
+                    Some(new) => repo::contact_entries::destination(&tx, new)?,
+                    None => None,
+                };
+                let whose = destination.map(|(whose, _)| whose);
+                let among = repo::contact_entries::among(&tx, whose)?;
+                let theirs = whose.and_then(|whose| whose.shared_by);
                 let add = |tx: &rusqlite::Connection, card: &carddav::vcard::Card| -> Result<()> {
                     let id = repo::contact_entries::store(tx, None, card)?;
-                    if let Some(account_id) = account_id
-                        && !repo::carddav::attach_new_contact(tx, account_id, id)?
+                    let Some(NewContactsFor { account_id, .. }) = new else {
+                        return Ok(());
+                    };
+                    if let Some(theirs) = theirs
+                        && repo::jmap_contacts::attach_new_contact_to(tx, theirs, id)?
                     {
+                        return Ok(());
+                    }
+                    if !repo::carddav::attach_new_contact(tx, account_id, id)? {
                         repo::jmap_contacts::attach_new_contact(tx, account_id, id)?;
                     }
                     Ok(())
                 };
                 for card in &imported.cards {
-                    let Some(saved_id) = repo::contact_entries::duplicate_of(&tx, card)? else {
+                    let saved = repo::contact_entries::duplicate_of(&tx, card, among)?;
+                    let Some(saved_id) = saved else {
                         add(&tx, card)?;
                         outcome.added += 1;
                         continue;
@@ -13345,6 +13415,7 @@ impl Core {
             args.password,
         )
         .await?;
+        let server = base_url.clone();
         let config = repo::carddav::CardDavConfig {
             account_id,
             kind: CardDavKind::Generic,
@@ -13391,6 +13462,7 @@ impl Core {
         };
         self.spawn_card_task(account_id).await;
         self.nudge_card(Some(account_id)).await;
+        self.find_shared_contacts(&[server]).await;
         self.check_opened_mailboxes(account_id).await?;
         Ok(books)
     }
@@ -13433,12 +13505,14 @@ impl Core {
         if let Some(handle) = self.card_handles.write().await.remove(&account_id) {
             handle.abort();
         }
-        self.db
+        let server = self
+            .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
+                let config = repo::carddav::get_config(&tx, account_id)?;
                 repo::carddav::disconnect(&tx, account_id)?;
                 tx.commit()?;
-                Ok(())
+                Ok(config.map(|config| config.base_url))
             })
             .await?;
         let _ =
@@ -13446,6 +13520,7 @@ impl Core {
                 .await;
         self.tokens.forget_graph_contacts(account_id).await;
         self.bus.emit(CoreEvent::ContactsUpdated { account_id });
+        self.find_shared_contacts(server.as_slice()).await;
         self.check_opened_mailboxes(account_id).await
     }
 
@@ -13457,9 +13532,10 @@ impl Core {
             .await
     }
 
-    /// Turns the contacts of a JMAP account's server on or off on this
-    /// device. Off, they stay as they are and changes made here wait, as
-    /// with a CardDAV connection that is off.
+    /// Turns the contacts of a JMAP account's server, and those that others
+    /// share with the account there, on or off on this device. Off, they stay
+    /// as they are and changes made here wait, as with a CardDAV connection
+    /// that is off.
     pub async fn set_jmap_contacts_enabled(&self, account_id: i64, enabled: bool) -> Result<()> {
         let found = self
             .db
@@ -13478,7 +13554,9 @@ impl Core {
     /// CardDAV sync uploads the changes waiting, and disconnecting keeps the
     /// contacts on this device, where the server's cards link them again by
     /// UID instead of showing them twice. A change that still didn't upload
-    /// waits beside the server's card for the user to choose.
+    /// waits beside the server's card for the user to choose. Address books
+    /// that others share on the same server, which CardDAV had among the
+    /// account's own, are turned on there under whose they are.
     pub async fn use_jmap_contacts(&self, account_id: i64) -> Result<()> {
         /// How long the last CardDAV sync may take before the switch goes on
         /// without it.
@@ -13503,19 +13581,23 @@ impl Core {
     }
 
     /// The address books of a JMAP account's contacts, as its server has
-    /// them now, for the user to manage.
+    /// them now, and those that others share with it there, for the user to
+    /// manage.
     pub async fn jmap_address_books(&self, account_id: i64) -> Result<JmapAddressBooks> {
         self.credentials.ask_again();
         let connected = self.jmap_contacts_client(account_id).await?;
-        jmap::contacts::address_books(&connected).await
+        jmap::contacts::address_books(&self.db, account_id, &connected).await
     }
 
-    /// Makes `change` to a JMAP account's address books on its server, and
-    /// returns them as they are then. The contacts on this device follow in
-    /// a sync of the account's contacts, which this starts.
+    /// Makes `change` to a JMAP account's address books on its server, or to
+    /// those of `sharer`, who shares them with it, by
+    /// [`models::SharedAddressBooks::remote_account_id`], and returns them all
+    /// as they are then. The contacts on this device follow in a sync of the
+    /// account's contacts, which this starts.
     pub async fn change_jmap_address_books(
         &self,
         account_id: i64,
+        sharer: Option<String>,
         change: AddressBookChange,
     ) -> Result<JmapAddressBooks> {
         self.credentials.ask_again();
@@ -13530,7 +13612,17 @@ impl Core {
             change => change,
         };
         let connected = self.jmap_contacts_client(account_id).await?;
-        let books = jmap::contacts::change_address_books(&connected, &change).await?;
+        let (changed, books) = jmap::contacts::change_address_books(
+            &self.db,
+            account_id,
+            &connected,
+            sharer.as_deref(),
+            &change,
+        )
+        .await?;
+        if changed {
+            self.bus.emit(CoreEvent::ContactsUpdated { account_id });
+        }
         self.nudge_card(Some(account_id)).await;
         Ok(books)
     }
@@ -21019,7 +21111,7 @@ impl Answering {
     /// mailbox isn't open here, as the guest its server schedules for, as
     /// `scheduling` says. No one can when it names no such guest.
     fn for_owner(
-        owner: &CalendarOwner,
+        owner: &ShareOwner,
         attendees: &[EventAttendee],
         scheduling: Option<&caldav::discovery::Scheduling>,
     ) -> Result<Self> {
@@ -30177,7 +30269,11 @@ fn jmap_contacts_actions_are_send(core: &Core) {
     send(core.set_jmap_contacts_enabled(1, true));
     send(core.use_jmap_contacts(1));
     send(core.jmap_address_books(1));
-    send(core.change_jmap_address_books(1, AddressBookChange::MakeDefault { id: "a".into() }));
+    send(core.change_jmap_address_books(
+        1,
+        None,
+        AddressBookChange::MakeDefault { id: "a".into() },
+    ));
 }
 
 /// And it switches the calendars of JMAP accounts there, and manages them.
@@ -35267,14 +35363,14 @@ mod contact_import_tests {
     #[tokio::test]
     async fn a_file_tells_what_importing_it_adds_then_imports_it() {
         let (_temp, core) = core().await;
-        let preview = core.preview_contact_import(file()).await.unwrap();
+        let preview = core.preview_contact_import(file(), None).await.unwrap();
         assert_eq!(
             preview,
             ContactImportPreview {
                 new: 2,
                 duplicates: 1,
                 unreadable: 1,
-                problem: None
+                ..Default::default()
             }
         );
         let outcome = core
@@ -35297,7 +35393,7 @@ mod contact_import_tests {
             .collect::<Vec<_>>();
         assert_eq!(names, ["Ada Lovelace", "Grace Hopper"]);
         // Every contact of the file is saved now.
-        let again = core.preview_contact_import(file()).await.unwrap();
+        let again = core.preview_contact_import(file(), None).await.unwrap();
         assert_eq!((again.new, again.duplicates), (0, 3));
     }
 
@@ -35379,6 +35475,12 @@ mod contact_import_tests {
         assert_eq!(copy.email, "alex@people.example");
     }
 
+    /// Contacts for the account itself.
+    const FOR_ACCOUNT: NewContactsFor = NewContactsFor {
+        account_id: 1,
+        shared_by: None,
+    };
+
     async fn core_with_book() -> (tempfile::TempDir, Core) {
         let (temp, core) = core().await;
         core.db
@@ -35404,7 +35506,7 @@ mod contact_import_tests {
         let outcome = core
             .import_contacts(
                 TEXT_UID_CARD.as_bytes().repeat(2),
-                Some(1),
+                Some(FOR_ACCOUNT),
                 ImportedDuplicates::Add,
             )
             .await
@@ -35414,7 +35516,11 @@ mod contact_import_tests {
         // A later file matches the saved UID alone.
         let other = TEXT_UID_CARD.replace("alex@", "other@");
         let outcome = core
-            .import_contacts(other.into_bytes(), Some(1), ImportedDuplicates::Add)
+            .import_contacts(
+                other.into_bytes(),
+                Some(FOR_ACCOUNT),
+                ImportedDuplicates::Add,
+            )
             .await
             .unwrap();
         assert_eq!(outcome.added, 1);
@@ -35437,7 +35543,7 @@ mod contact_import_tests {
     #[tokio::test]
     async fn new_contacts_join_the_address_book_of_the_account_chosen() {
         let (_temp, core) = core_with_book().await;
-        core.import_contacts(file(), Some(1), ImportedDuplicates::Skip)
+        core.import_contacts(file(), Some(FOR_ACCOUNT), ImportedDuplicates::Skip)
             .await
             .unwrap();
         let uploads = core
@@ -35454,6 +35560,122 @@ mod contact_import_tests {
         assert_eq!(uploads, 2);
     }
 
+    /// Someone else's address book may take the account's new contacts over
+    /// CardDAV, which lists it among the account's own.
+    #[tokio::test]
+    async fn an_import_finds_its_contacts_in_a_shared_carddav_address_book() {
+        let (_temp, core) = core_with_book().await;
+        core.db
+            .write(|conn| {
+                conn.execute("UPDATE carddav_addressbooks SET shared_in = 1", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for known in [(2, 1), (0, 3)] {
+            let preview = core
+                .preview_contact_import(file(), Some(FOR_ACCOUNT))
+                .await
+                .unwrap();
+            assert_eq!((preview.new, preview.duplicates), known);
+            assert!(preview.shared_in);
+            let outcome = core
+                .import_contacts(file(), Some(FOR_ACCOUNT), ImportedDuplicates::Skip)
+                .await
+                .unwrap();
+            assert_eq!((outcome.added, outcome.skipped), known);
+        }
+    }
+
+    #[tokio::test]
+    async fn contacts_imported_for_someone_go_to_their_address_book() {
+        use crate::jmap::others::Sharer;
+        use repo::jmap_contacts::{self as contacts, Book, SharersAccount};
+        let (_temp, core) = core().await;
+        let theirs = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let own = contacts::open(conn, 1, "own")?;
+                let mira = SharersAccount {
+                    sharer: Sharer {
+                        remote_account_id: "m".into(),
+                        owner: ShareOwner {
+                            name: "Mira Novak".into(),
+                            address: None,
+                        },
+                    },
+                    remote_name: None,
+                };
+                contacts::keep_others(conn, 1, &[mira])?;
+                let theirs = contacts::other(conn, 1, "m")?.unwrap();
+                for (id, name) in [(own.id, "Personal"), (theirs.id, "Suppliers")] {
+                    let book = Book {
+                        remote_id: "b".into(),
+                        name: name.into(),
+                        sort_order: 0,
+                        is_default: true,
+                        is_subscribed: true,
+                        may_write: true,
+                    };
+                    contacts::put_books(conn, id, &[book])?;
+                }
+                Ok(theirs.id)
+            })
+            .await
+            .unwrap();
+        let for_mira = NewContactsFor {
+            shared_by: Some(theirs),
+            ..FOR_ACCOUNT
+        };
+        // What is new, and whose the contacts are to be.
+        let tells = async |new| {
+            let preview = core
+                .preview_contact_import(file(), Some(new))
+                .await
+                .unwrap();
+            let whose = preview.new_contacts_for.unwrap();
+            assert_eq!(preview.shared_in, whose.shared_by.is_some());
+            (preview.new, preview.destination.unwrap(), whose)
+        };
+        let imported = async |new, duplicates| {
+            core.import_contacts(file(), Some(new), duplicates)
+                .await
+                .unwrap()
+        };
+        let whose = async || {
+            let contacts = saved(&core).await.into_iter();
+            let whose = contacts.map(|contact| contact.details.shared_by);
+            whose.collect::<Vec<_>>()
+        };
+        let suppliers = "Suppliers · Mira Novak".to_owned();
+        assert_eq!(tells(for_mira).await, (2, suppliers.clone(), for_mira));
+        imported(for_mira, ImportedDuplicates::Skip).await;
+        assert_eq!(whose().await, [Some(theirs); 2]);
+        // Among hers they are saved by now, and take what the file adds.
+        assert_eq!(tells(for_mira).await, (0, suppliers.clone(), for_mira));
+        let merged = imported(for_mira, ImportedDuplicates::Merge).await;
+        assert_eq!((merged.added, merged.merged), (0, 1));
+        // The user's own are others, whatever she has, and hers are.
+        let personal = "Personal".to_owned();
+        assert_eq!(tells(FOR_ACCOUNT).await, (2, personal.clone(), FOR_ACCOUNT));
+        imported(FOR_ACCOUNT, ImportedDuplicates::Skip).await;
+        assert_eq!(whose().await, [Some(theirs), Some(theirs), None, None]);
+        assert_eq!(tells(for_mira).await, (0, suppliers, for_mira));
+        // Once her address book takes none, they are to be the user's.
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE jmap_address_books SET may_write = 0 WHERE name = 'Suppliers'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(tells(for_mira).await, (0, personal, FOR_ACCOUNT));
+    }
+
     /// A file says on purpose that a name has no parts. Clients that show N
     /// alone would show no name for a contact made here.
     #[tokio::test]
@@ -35461,7 +35683,7 @@ mod contact_import_tests {
         let (_temp, core) = core_with_book().await;
         let card =
             "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:acme\r\nFN:Acme Widgets\r\nN:;;;;\r\nEND:VCARD\r\n";
-        core.import_contacts(card.into(), Some(1), ImportedDuplicates::Skip)
+        core.import_contacts(card.into(), Some(FOR_ACCOUNT), ImportedDuplicates::Skip)
             .await
             .unwrap();
         let mut made_here = carddav::vcard::parse(card).unwrap();
@@ -35507,7 +35729,7 @@ mod contact_import_tests {
     async fn a_file_too_large_is_refused_before_reading() {
         let (_temp, core) = core().await;
         let preview = core
-            .preview_contact_import(vec![b' '; carddav::import::MAX_FILE_BYTES + 1])
+            .preview_contact_import(vec![b' '; carddav::import::MAX_FILE_BYTES + 1], None)
             .await
             .unwrap();
         assert_eq!(preview.problem, Some(ContactFileProblem::TooLarge));

@@ -599,6 +599,18 @@ impl AccountHandle {
         (handle, settings_rx)
     }
 
+    /// A handle whose requests to sync contacts go to `contacts_tx`, with no
+    /// worker behind it.
+    pub(crate) fn for_test_contacts(
+        account_id: i64,
+        contacts_tx: mpsc::Sender<oneshot::Sender<()>>,
+    ) -> Self {
+        Self {
+            contacts_tx: Some(contacts_tx),
+            ..Self::for_test(account_id, mpsc::channel(1).0)
+        }
+    }
+
     /// [`Self::for_test`], whose wake-ups of the sends go to `send_tx`.
     pub(crate) fn for_test_sends(
         account_id: i64,
@@ -768,6 +780,17 @@ impl SyncCtx {
         let worker = workers.read().await.get(&account_id).cloned();
         if let Some(worker) = worker {
             worker.send(SyncCmd::RunActions);
+        }
+    }
+
+    /// Has the account's worker sync its contacts now, when it syncs them.
+    pub(crate) async fn sync_contacts(&self, account_id: i64) {
+        let Some(workers) = self.workers.upgrade() else {
+            return;
+        };
+        let worker = workers.read().await.get(&account_id).cloned();
+        if let Some(worker) = worker {
+            let _ = worker.sync_contacts();
         }
     }
 }

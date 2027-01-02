@@ -24,8 +24,9 @@ use super::calendar::{self, SyncRow};
 use crate::calendar::parse_ics;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
+use crate::jmap::others::{Sharer, by_name, subscribed};
 use crate::models::{
-    Calendar, CalendarChange, CalendarConnectionKind, CalendarEvent, CalendarOwner, JmapCalendar,
+    Calendar, CalendarChange, CalendarConnectionKind, CalendarEvent, JmapCalendar, ShareOwner,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -39,7 +40,7 @@ pub struct JmapConnection {
     pub account_id: i64,
     /// Whose calendars they are, when someone else shares them with the
     /// account.
-    pub owner: Option<CalendarOwner>,
+    pub owner: Option<ShareOwner>,
     /// The server's JMAP address, as the account's mail connects to it.
     pub base_url: String,
     /// The account on the server that holds the calendars.
@@ -179,14 +180,6 @@ pub fn present(conn: &Connection, account_id: i64, base_url: &str) -> Result<Has
         })
         .map(|offer| offer.remote_account_id)
         .collect())
-}
-
-/// Someone who shares calendars with the user, by the account that holds
-/// them on the user's server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sharer {
-    pub remote_account_id: String,
-    pub owner: CalendarOwner,
 }
 
 /// Has the calendars of `sharers`, and of no others, sync beside the
@@ -490,23 +483,13 @@ pub struct Carried {
 
 impl Carried {
     /// Each of `carried` with the one of `calendars` that `name` calls the
-    /// same, each name being one calendar on both sides.
+    /// same (see [`by_name`]).
     pub fn matched<'a, T>(
         carried: &'a [Self],
         calendars: &'a [T],
         name: impl Fn(&T) -> Option<&str>,
     ) -> Vec<(&'a Self, &'a T)> {
-        carried
-            .iter()
-            .filter(|chosen| carried.iter().filter(|o| o.name == chosen.name).count() == 1)
-            .filter_map(|chosen| {
-                let mut named = calendars
-                    .iter()
-                    .filter(|calendar| name(calendar).map(str::trim) == Some(chosen.name.as_str()));
-                let calendar = named.next()?;
-                named.next().is_none().then_some((chosen, calendar))
-            })
-            .collect()
+        by_name(carried, calendars, |chosen| &chosen.name, name)
     }
 
     /// Gives `calendar` the color, and shows it, switches it off or hides it,
@@ -1106,12 +1089,6 @@ fn keep_a_default(
         .find(|calendar| Some(&calendar.url) == server_default)
         .map(|calendar| calendar.id);
     caldav::ensure_default_calendar(conn, connection.account_id, preferred)
-}
-
-/// Whether the user subscribed to a calendar. Servers without
-/// subscriptions show every calendar.
-pub fn subscribed(calendar: &Value) -> bool {
-    calendar["isSubscribed"].as_bool() != Some(false)
 }
 
 /// Whether the user may write events in a calendar: all of them, or those
@@ -2264,7 +2241,7 @@ mod tests {
     fn sharer(remote: &str, name: &str) -> Sharer {
         Sharer {
             remote_account_id: remote.into(),
-            owner: CalendarOwner {
+            owner: ShareOwner {
                 name: name.into(),
                 address: Some(format!("{remote}@example.com")),
             },
@@ -2321,7 +2298,7 @@ mod tests {
             rows(conn, "u1").into_iter().map(|row| row.3).collect()
         };
         assert_eq!(titles(&conn), [Some("Mine".into()), Some("Hers".into())]);
-        let owners = |conn: &Connection| -> Vec<Option<CalendarOwner>> {
+        let owners = |conn: &Connection| -> Vec<Option<ShareOwner>> {
             let mut calendars = caldav::list_calendars(conn, Some(1)).unwrap();
             calendars.retain(|calendar| calendar.url == "a");
             calendars.sort_by_key(|calendar| calendar.id);

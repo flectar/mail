@@ -221,8 +221,7 @@ async fn actor(
     // Contacts sync in idle time, after a pass that may have missed changes
     // to them, or when a push of them or a request asks. A sync that failed
     // tries again after the next pass.
-    let mut contacts_due = true;
-    let mut contacts_failed = false;
+    let mut contact_sync = super::contacts::ContactSync::new();
     // Mail that came in before this worker started is caught up on silently.
     let live_since = crate::sync::ingest::live_since(now_ms());
     let mut listing_bytes = ATTACHMENT_LISTING_BYTES;
@@ -250,20 +249,23 @@ async fn actor(
     }
     loop {
         // Keep a wait the server asked for.
-        if wait_out_pause(&ctx, config.id, &mut rx, &mut waiters).await == PauseEnd::Shutdown {
-            return;
+        match wait_out_pause(&ctx, config.id, &mut rx, &mut waiters).await {
+            PauseEnd::Shutdown => return,
+            // A check asked for is one of contacts as well.
+            PauseEnd::Asked => contact_sync.again(),
+            PauseEnd::Over => {}
         }
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
                 SyncCmd::Shutdown => return,
                 SyncCmd::SyncNow { complete } => {
                     waiters.extend(complete);
-                    contacts_due = true;
+                    contact_sync.again();
                 }
                 SyncCmd::NetworkBack => {
                     // A connection from before may be dead.
                     session = None;
-                    contacts_due = true;
+                    contact_sync.again();
                 }
                 _ => {}
             }
@@ -308,6 +310,7 @@ async fn actor(
                     persist_session(&ctx, config.id, &connected).await?;
                     calendars_offered = None;
                     others_asked = None;
+                    contact_sync.reconnected();
                     // What the server shares with the account comes with
                     // each Session, and its shared mailboxes follow it. A
                     // shared mailbox's own Session is its owner's.
@@ -458,11 +461,11 @@ async fn actor(
         loop {
             // Contacts, body downloads and attachment listing fill idle time
             // and give way as soon as anything else needs the actor: contacts
-            // with a whole sync, which takes one request unless much changed,
-            // and the others one request at a time. Bodies go before
-            // attachments, as each of their requests lists the attachments
-            // too.
-            let idle_work = contacts_due || downloading || listing;
+            // with a whole sync of the account's own, or of those one person
+            // shares, which takes one request unless much changed, and the
+            // others one request at a time. Bodies go before attachments, as
+            // each of their requests lists the attachments too.
+            let idle_work = contact_sync.waits() || downloading || listing;
             let wake = next_wake(
                 &mut rx,
                 &mut contacts,
@@ -482,12 +485,15 @@ async fn actor(
                     Some(wake) => wake,
                     None => {
                         let step = async {
-                            if contacts_due {
-                                contacts_due = false;
-                                contacts_failed =
-                                    !large_step(super::contacts::sync(&ctx, config.id, connected))
-                                        .await;
-                                contacts.answer();
+                            if contact_sync.waits() {
+                                let turn = contact_sync.take_turn(&ctx, config.id, connected);
+                                let taken = large_step(turn).await;
+                                if !contact_sync.waits() {
+                                    contacts.answer();
+                                }
+                                // Those that others share may have come or gone.
+                                interest = Interest::of(&ctx, config.id, connected).await;
+                                taken?;
                             } else if downloading {
                                 let download =
                                     download_bodies(&ctx, &config, connected, &mut body_bytes);
@@ -540,7 +546,13 @@ async fn actor(
             };
             match wake {
                 Wake::Shutdown => return,
-                Wake::Sync { contacts } => contacts_due |= contacts || contacts_failed,
+                Wake::Sync { contacts } => {
+                    if contacts {
+                        contact_sync.again();
+                    } else {
+                        contact_sync.catch_up();
+                    }
+                }
                 Wake::Returned => {
                     fresh = true;
                     // An account that checks only when asked, or whose
@@ -549,11 +561,11 @@ async fn actor(
                     if refused || (interval.is_none() && connected.is_some()) {
                         continue;
                     }
-                    contacts_due = true;
+                    contact_sync.again();
                 }
                 // Mail is as it was. Without a connection, a pass makes one.
                 Wake::Contacts => {
-                    contacts_due = true;
+                    contact_sync.again();
                     if connected.is_some() {
                         continue;
                     }
@@ -725,14 +737,20 @@ async fn session_to_reuse(
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Interest {
     mail: Option<String>,
-    contacts: Option<String>,
+    contacts: Vec<String>,
     calendars: Vec<String>,
 }
 
 impl Interest {
-    /// What the worker of `account_id` follows, connected so: of calendars,
-    /// those its calendar task syncs over JMAP.
+    /// What the worker of `account_id` follows, connected so: of contacts,
+    /// the account's own and those that others share with it here, and of
+    /// calendars, those its calendar task syncs over JMAP.
     async fn of(ctx: &SyncCtx, account_id: i64, connected: &ConnectedClient) -> Self {
+        let others = ctx
+            .db
+            .read(move |conn| repo::jmap_contacts::synced_others(conn, account_id))
+            .await
+            .unwrap_or_default();
         let calendars = ctx
             .calendar_db
             .read(move |conn| repo::jmap_calendars::synced_accounts(conn, account_id))
@@ -740,7 +758,10 @@ impl Interest {
             .unwrap_or_default();
         Self {
             mail: Some(connected.account_id.clone()),
-            contacts: super::contacts::remote_account(connected),
+            contacts: super::contacts::remote_account(connected)
+                .into_iter()
+                .chain(others)
+                .collect(),
             calendars,
         }
     }
@@ -776,7 +797,7 @@ impl Pushed {
             for (kind, _) in changes.changes(account).into_iter().flatten() {
                 match kind {
                     jmap_client::DataType::AddressBook | jmap_client::DataType::ContactCard => {
-                        pushed.contacts |= follows(&interest.contacts);
+                        pushed.contacts |= interest.contacts.contains(account);
                     }
                     jmap_client::DataType::Calendar | jmap_client::DataType::CalendarEvent => {
                         pushed.calendars |= interest.calendars.contains(account);

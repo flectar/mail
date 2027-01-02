@@ -3,14 +3,19 @@
 use crate::{
     AppWindow, ContactAccountRow, ContactEditor, ContactNameForm, ContactRow, ContactSidebarRow,
     ContactSidebarRowKind, I18n,
+    avatar_tone::avatar_tone,
     date_format::{self, DateStyle},
+    mail_render_projection::avatar_initials,
     paged_visible_count,
     ui_message::{AppWindowMessages, UiMessage},
 };
 use chrono::{Local, TimeZone};
 use flectar_mail_core::{
     contact_name,
-    models::{ContactName, ContactRecord, ContactRecordCursor, ContactRecordPage, ContactSync},
+    models::{
+        ContactName, ContactRecord, ContactRecordCursor, ContactRecordPage, ContactSharer,
+        ContactSync, ContactsOf, NewContactsFor,
+    },
 };
 use slint::{ComponentHandle, Model, VecModel};
 use std::{
@@ -23,9 +28,9 @@ use std::{
 /// for one that no longer exists.
 pub(crate) type ContactReader = Rc<dyn Fn(i64) -> Result<Option<ContactRecord>, String>>;
 
-/// The address book a new contact of an account goes to, by name. `None` when
-/// it stays on this device.
-pub(crate) type ContactDestination = Rc<dyn Fn(i64) -> Option<String>>;
+/// The address book a new contact goes to, by name. `None` when it stays on
+/// this device.
+pub(crate) type ContactDestination = Rc<dyn Fn(NewContactsFor) -> Option<String>>;
 
 pub(crate) struct ContactDirectoryState {
     pub(crate) contacts: Vec<ContactRecord>,
@@ -42,6 +47,8 @@ pub(crate) struct ContactDirectoryState {
     pub(crate) favorite_count: usize,
     pub(crate) suggestion_count: usize,
     pub(crate) account_counts: HashMap<i64, usize>,
+    /// Everyone who shares contacts with an account.
+    pub(crate) sharers: Vec<ContactSharer>,
     pub(crate) editing_new: bool,
     pub(crate) using_core: bool,
     pub(crate) reader: Option<ContactReader>,
@@ -75,6 +82,7 @@ impl ContactDirectoryState {
             favorite_count: 0,
             suggestion_count: 0,
             account_counts: HashMap::new(),
+            sharers: Vec::new(),
             editing_new: false,
             using_core,
             reader: None,
@@ -94,6 +102,16 @@ impl ContactDirectoryState {
         self.using_core = true;
     }
 
+    /// Load the list again from its start, as contacts changed. It shows what
+    /// it has until then.
+    pub(crate) fn begin_core_reload(&mut self) {
+        if !self.using_core {
+            self.begin_core_query();
+        }
+        self.page = 1;
+        self.next_cursor = None;
+    }
+
     /// Leave the contact in the form, with whatever was changed in it.
     pub(crate) fn close_form(&mut self) {
         self.selected_id = None;
@@ -102,6 +120,45 @@ impl ContactDirectoryState {
         self.full_name_typed = false;
         self.filled_name = None;
         self.deleted_meanwhile = false;
+    }
+
+    /// Whose section shows, which is whose a contact made there is to be, or
+    /// `None` while everyone's contacts show.
+    pub(crate) fn section(&self) -> Option<NewContactsFor> {
+        let (account_id, shared_by) = match contacts_of(&self.scope)? {
+            ContactsOf::Account(id) => (id, None),
+            ContactsOf::Sharer(id) => {
+                let sharer = self.sharers.iter().find(|sharer| sharer.id == id)?;
+                (sharer.account_id, Some(id))
+            }
+        };
+        Some(NewContactsFor {
+            account_id,
+            shared_by,
+        })
+    }
+
+    /// Turns to everyone's contacts once whoever's section shows shares none
+    /// any more, as `page` says.
+    pub(crate) fn leaves_section(&mut self, page: &ContactRecordPage) -> bool {
+        let Some(ContactsOf::Sharer(id)) = contacts_of(&self.scope) else {
+            return false;
+        };
+        let gone = !page.sharers.iter().any(|sharer| sharer.id == id);
+        if gone {
+            self.scope = "All contacts".to_owned();
+            self.begin_core_query();
+        }
+        gone
+    }
+
+    /// Whether the section that shows has `contact`. One made in someone
+    /// else's is the account's own when none of their address books takes it.
+    pub(crate) fn lists(&self, contact: &ContactRecord) -> bool {
+        match contacts_of(&self.scope) {
+            Some(ContactsOf::Sharer(id)) => contact.details.shared_by == Some(id),
+            _ => true,
+        }
     }
 
     fn read(&self, id: i64) -> Option<ContactRecord> {
@@ -150,6 +207,7 @@ impl ContactDirectoryState {
         self.favorite_count = page.favorite_count;
         self.suggestion_count = page.suggestion_count;
         self.account_counts = page.account_counts.into_iter().collect();
+        self.sharers = page.sharers;
         if self.selected_id.is_none() && !self.editing_new {
             self.selected_id = self.contacts.first().map(|contact| contact.id);
         }
@@ -161,9 +219,9 @@ fn contact_avatar_tone(contact: &ContactRecord) -> i32 {
     // The address keeps the color when the name is edited; a contact without
     // one keeps its id's.
     if contact.email.is_empty() {
-        crate::avatar_tone::avatar_tone(&contact.id.to_string())
+        avatar_tone(&contact.id.to_string())
     } else {
-        crate::avatar_tone::avatar_tone(&contact.email)
+        avatar_tone(&contact.email)
     }
 }
 
@@ -238,8 +296,15 @@ fn contact_matches(contact: &ContactRecord, query: &str) -> bool {
         .all(|token| haystack.contains(token))
 }
 
-fn scope_account_id(scope: &str) -> Option<i64> {
-    scope.strip_prefix("Account:")?.parse().ok()
+/// Whose contacts a scope shows, or `None` for everyone's.
+pub(crate) fn contacts_of(scope: &str) -> Option<ContactsOf> {
+    let (kind, id) = scope.split_once(':')?;
+    let id = id.parse().ok()?;
+    match kind {
+        "Account" => Some(ContactsOf::Account(id)),
+        "Owner" => Some(ContactsOf::Sharer(id)),
+        _ => None,
+    }
 }
 
 fn contact_belongs_to_account(contact: &ContactRecord, account_id: i64) -> bool {
@@ -262,7 +327,7 @@ fn visible_contact_ids(directory: &ContactDirectoryState) -> Vec<i64> {
                 contact.is_managed && contact.is_favorite
             } else if directory.scope == "Suggestions" {
                 !contact.is_managed
-            } else if let Some(account_id) = scope_account_id(&directory.scope) {
+            } else if let Some(ContactsOf::Account(account_id)) = contacts_of(&directory.scope) {
                 contact.is_managed && contact_belongs_to_account(contact, account_id)
             } else {
                 contact.is_managed
@@ -449,11 +514,12 @@ pub(crate) fn fill_in_name(
     state.borrow_mut().filled_name = Some((name, parts));
 }
 
-/// Open a blank form for a new contact of these accounts.
+/// Open a blank form for a new contact, which stays on this device unless it
+/// is for someone.
 pub(crate) fn open_new_contact(
     app: &AppWindow,
     directory: &mut ContactDirectoryState,
-    account_ids: Vec<i64>,
+    new: Option<NewContactsFor>,
 ) {
     clear_contact_form(app);
     directory.close_form();
@@ -461,6 +527,7 @@ pub(crate) fn open_new_contact(
     directory.opened = Some(ContactRecord {
         details: flectar_mail_core::models::ContactDetails {
             name_parts: Some(ContactName::default()),
+            shared_by: new.and_then(|new| new.shared_by),
             ..Default::default()
         },
         id: 0,
@@ -477,7 +544,7 @@ pub(crate) fn open_new_contact(
         is_favorite: false,
         interactions: 0,
         last_interacted: None,
-        account_ids,
+        account_ids: new.iter().map(|new| new.account_id).collect(),
         is_managed: true,
     });
 }
@@ -493,6 +560,7 @@ pub(crate) fn clear_contact_form(app: &AppWindow) {
     app.set_contact_id(0);
     app.set_contact_read_only(false);
     app.set_contact_source("".into());
+    app.set_contact_in_shared_address_book(false);
     app.set_contact_sync(crate::ContactSyncState::Local);
     app.set_contact_sync_detail("".into());
     app.set_contact_has_photo(false);
@@ -583,6 +651,7 @@ fn apply_contact_form(app: &AppWindow, contact: &ContactRecord) {
     app.set_contact_id(i32::try_from(contact.id).unwrap_or(i32::MAX));
     app.set_contact_read_only(contact.details.read_only);
     app.set_contact_source(contact.details.source.clone().unwrap_or_default().into());
+    app.set_contact_in_shared_address_book(contact.details.shared_in);
     let (sync, detail) = contact_sync_state(&contact.details.sync);
     app.set_contact_sync(sync);
     app.set_contact_sync_detail(detail.into());
@@ -682,9 +751,18 @@ pub(crate) fn standing_status(state: &ContactDirectoryState) -> UiMessage {
 
 /// Name the address book that saving puts the new contact in the form in.
 pub(crate) fn show_destination(app: &AppWindow, directory: &ContactDirectoryState) {
-    let accounts = directory.opened.as_ref().map(|new| &new.account_ids[..]);
-    let destination = match (accounts, &directory.destination) {
-        (Some([account]), Some(destination)) => destination(*account),
+    let new = directory
+        .opened
+        .as_ref()
+        .and_then(|new| match new.account_ids[..] {
+            [account_id] => Some(NewContactsFor {
+                account_id,
+                shared_by: new.details.shared_by,
+            }),
+            _ => None,
+        });
+    let destination = match (new, &directory.destination) {
+        (Some(new), Some(destination)) => destination(new),
         _ => None,
     };
     app.set_contact_source(destination.unwrap_or_default().into());
@@ -739,6 +817,7 @@ fn refresh_changed_form(app: &AppWindow, directory: &mut ContactDirectoryState) 
         Some(Ok(Some(contact))) => {
             app.set_contact_read_only(contact.details.read_only);
             app.set_contact_source(contact.details.source.unwrap_or_default().into());
+            app.set_contact_in_shared_address_book(contact.details.shared_in);
             let (sync, detail) = contact_sync_state(&contact.details.sync);
             app.set_contact_sync(sync);
             app.set_contact_sync_detail(detail.into());
@@ -755,10 +834,12 @@ pub(crate) fn apply_contact_directory(app: &AppWindow, state: &Rc<RefCell<Contac
     let selected = {
         let mut directory = state.borrow_mut();
         let directory = &mut *directory;
-        if has_unsaved_edits(app, directory) {
-            refresh_changed_form(app, directory);
+        if directory.editing_new {
+            // What changed may be the address book it goes to.
+            show_destination(app, directory);
             None
-        } else if directory.editing_new {
+        } else if has_unsaved_edits(app, directory) {
+            refresh_changed_form(app, directory);
             None
         } else {
             let visible = visible_contact_ids(directory);
@@ -798,6 +879,24 @@ pub(crate) fn apply_contact_directory(app: &AppWindow, state: &Rc<RefCell<Contac
     }
 }
 
+/// Open contact `id` of the list in the form. Returns false when it no longer
+/// exists, as the list shows what it had while it loads again, and opens the
+/// first one then.
+pub(crate) fn select_contact(
+    app: &AppWindow,
+    state: &Rc<RefCell<ContactDirectoryState>>,
+    id: i64,
+) -> bool {
+    {
+        let mut directory = state.borrow_mut();
+        directory.close_form();
+        directory.selected_id = Some(id);
+    }
+    app.set_contact_save_status(UiMessage::EMPTY);
+    apply_contact_directory(app, state);
+    state.borrow().selected_id == Some(id)
+}
+
 /// Answer the form's questions about unsaved changes.
 pub(crate) fn install_editor(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) {
     let editor = app.global::<ContactEditor>();
@@ -829,6 +928,7 @@ fn discard_changes(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) 
     apply_contact_directory(app, state);
 }
 
+/// The accounts, each before everyone who shares contacts with it.
 fn contact_account_rows(
     app: &AppWindow,
     directory: &ContactDirectoryState,
@@ -847,41 +947,65 @@ fn contact_account_rows(
             }
         }
     }
-    let connected_accounts = app.get_connected_accounts();
-    (0..connected_accounts.row_count())
-        .filter_map(|index| connected_accounts.row_data(index))
-        .map(|account| {
-            let selected = directory.scope == format!("Account:{}", account.id);
-            let count = if directory.using_core {
-                directory
-                    .account_counts
-                    .get(&i64::from(account.id))
-                    .copied()
-                    .unwrap_or_default()
-            } else {
-                local_counts
-                    .get(&i64::from(account.id))
-                    .copied()
-                    .unwrap_or_default()
-                    + managed_count
-            };
-            ContactAccountRow {
-                id: account.id,
-                name: account.name,
-                email: account.email,
-                initials: account.initials,
-                avatar_tone: account.avatar_tone,
-                avatar: account.avatar_small,
-                has_avatar: account.has_avatar,
-                count: if count == 0 {
-                    "".into()
-                } else {
-                    count.to_string().into()
-                },
-                selected,
-            }
-        })
-        .collect::<Vec<_>>()
+    let mut rows = Vec::new();
+    for account in app.get_connected_accounts().iter() {
+        let account_id = i64::from(account.id);
+        let scope = format!("Account:{account_id}");
+        let count = if directory.using_core {
+            directory
+                .account_counts
+                .get(&account_id)
+                .copied()
+                .unwrap_or_default()
+        } else {
+            local_counts.get(&account_id).copied().unwrap_or_default() + managed_count
+        };
+        rows.push(ContactAccountRow {
+            selected: directory.scope == scope,
+            scope: scope.into(),
+            name: account.name,
+            email: account.email,
+            initials: account.initials,
+            avatar_tone: account.avatar_tone,
+            avatar: account.avatar_small,
+            has_avatar: account.has_avatar,
+            count: count_shown(count),
+        });
+        let theirs = directory
+            .sharers
+            .iter()
+            .filter(|sharer| sharer.account_id == account_id);
+        rows.extend(theirs.map(|sharer| sharer_row(sharer, &directory.scope)));
+    }
+    rows
+}
+
+/// The number beside a section's contacts, or "" for none.
+fn count_shown(count: usize) -> slint::SharedString {
+    match count {
+        0 => Default::default(),
+        count => count.to_string().into(),
+    }
+}
+
+/// Someone who shares contacts with an account, as the calendar's sidebar
+/// shows whoever shares calendars. The address is left out where it's all
+/// that is known as their name.
+fn sharer_row(sharer: &ContactSharer, shown: &str) -> ContactAccountRow {
+    let owner = &sharer.owner;
+    let address = owner.address.as_deref().unwrap_or(&owner.name);
+    let scope = format!("Owner:{}", sharer.id);
+    ContactAccountRow {
+        selected: shown == scope,
+        scope: scope.into(),
+        name: owner.name.as_str().into(),
+        email: if address == owner.name { "" } else { address }.into(),
+        initials: avatar_initials(&owner.name).into(),
+        avatar_tone: avatar_tone(address),
+        avatar: Default::default(),
+        has_avatar: false,
+        count: count_shown(sharer.count),
+    }
 }
 
 pub(crate) fn refresh_contact_sidebar(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>) {
@@ -915,7 +1039,7 @@ fn make_contact_sidebar_rows(
         rows.push(row(Kind::AccountsHeading, "accounts-heading"));
     }
     for account in accounts {
-        let key = format!("account:{}", account.id);
+        let key = account.scope.to_string();
         let open = !collapsed.contains(&key);
         rows.push(ContactSidebarRow {
             account: account.clone(),
@@ -933,7 +1057,7 @@ fn make_contact_sidebar_rows(
 
 fn same_sidebar_row(a: &ContactSidebarRow, b: &ContactSidebarRow) -> bool {
     let ContactAccountRow {
-        id,
+        scope,
         name,
         email,
         initials,
@@ -947,7 +1071,7 @@ fn same_sidebar_row(a: &ContactSidebarRow, b: &ContactSidebarRow) -> bool {
     a.key == b.key
         && a.kind == b.kind
         && a.open == b.open
-        && *id == other.id
+        && *scope == other.scope
         && *name == other.name
         && *email == other.email
         && *initials == other.initials
@@ -961,6 +1085,13 @@ fn same_sidebar_row(a: &ContactSidebarRow, b: &ContactSidebarRow) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flectar_mail_core::models::ShareOwner;
+
+    /// New contacts of the account's own.
+    const FOR_ACCOUNT: NewContactsFor = NewContactsFor {
+        account_id: 1,
+        shared_by: None,
+    };
 
     fn contact(email: &str) -> ContactRecord {
         ContactRecord {
@@ -1007,6 +1138,7 @@ mod tests {
             favorite_count: 0,
             suggestion_count: 0,
             account_counts: vec![(1, 61)],
+            sharers: Vec::new(),
         }
     }
 
@@ -1015,17 +1147,17 @@ mod tests {
         use ContactSidebarRowKind as Kind;
         let accounts = vec![
             ContactAccountRow {
-                id: 1,
+                scope: "Account:1".into(),
                 name: "Same name".into(),
                 ..Default::default()
             },
             ContactAccountRow {
-                id: 2,
+                scope: "Account:2".into(),
                 name: "Same name".into(),
                 ..Default::default()
             },
         ];
-        let collapsed = HashSet::from(["account:1".to_owned()]);
+        let collapsed = HashSet::from(["Account:1".to_owned()]);
         let rows = make_contact_sidebar_rows(accounts.clone(), &collapsed);
         assert!(
             rows.iter()
@@ -1034,11 +1166,11 @@ mod tests {
         assert!(
             !rows
                 .iter()
-                .any(|row| row.kind == Kind::Contacts && row.account.id == 1)
+                .any(|row| row.kind == Kind::Contacts && row.account.scope == "Account:1")
         );
         assert!(
             rows.iter()
-                .any(|row| row.kind == Kind::Contacts && row.account.id == 2)
+                .any(|row| row.kind == Kind::Contacts && row.account.scope == "Account:2")
         );
         let rebuilt = make_contact_sidebar_rows(accounts, &collapsed);
         assert!(
@@ -1049,6 +1181,211 @@ mod tests {
         let mut changed = rebuilt[2].clone();
         changed.account.count = "5".into();
         assert!(!same_sidebar_row(&rows[2], &changed));
+    }
+
+    fn sharer(id: i64, name: &str, address: Option<&str>, count: usize) -> ContactSharer {
+        ContactSharer {
+            id,
+            account_id: 1,
+            owner: ShareOwner {
+                name: name.into(),
+                address: address.map(str::to_owned),
+            },
+            count,
+        }
+    }
+
+    /// The account's own contacts come first, then those of each person who
+    /// shares theirs with it.
+    #[test]
+    fn whoever_shares_contacts_has_a_section_of_their_own() {
+        let (app, state, _stored, _draw) = shown_contacts();
+        let team = "team@example.com";
+        {
+            let mut directory = state.borrow_mut();
+            directory.sharers = vec![
+                sharer(5, "Alice Example", Some("alice@example.com"), 2),
+                sharer(6, team, Some(team), 0),
+                sharer(7, "user1", None, 1),
+                ContactSharer {
+                    account_id: 9,
+                    ..sharer(8, "Bob", None, 1)
+                },
+            ];
+            directory.scope = "Owner:5".into();
+        }
+        let rows = contact_account_rows(&app, &state.borrow());
+        let shown = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.scope.as_str(),
+                    row.name.as_str(),
+                    row.email.as_str(),
+                    row.count.as_str(),
+                    row.selected,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            [
+                ("Account:1", "", "person@example.com", "", false),
+                ("Owner:5", "Alice Example", "alice@example.com", "2", true),
+                // An address known as the name isn't shown twice.
+                ("Owner:6", team, "", "", false),
+                ("Owner:7", "user1", "", "1", false),
+            ]
+        );
+        assert_eq!(rows[1].initials, "AE");
+        assert_eq!(rows[1].avatar_tone, avatar_tone("alice@example.com"));
+        let folded = HashSet::from(["Owner:5".to_owned()]);
+        let sections = make_contact_sidebar_rows(rows, &folded);
+        let scopes = sections
+            .iter()
+            .filter(|row| row.kind == ContactSidebarRowKind::Contacts)
+            .map(|row| row.account.scope.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(scopes, ["Account:1", "Owner:6", "Owner:7"]);
+    }
+
+    /// As the form says. Without an address book there that takes it, it is
+    /// the account's own, which another list then shows.
+    #[test]
+    fn a_new_contact_is_for_whoevers_section_shows() {
+        let (app, state, _stored, _draw) = shown_contacts();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let mut directory = state.borrow_mut();
+        let named = Rc::clone(&asked);
+        directory.destination = Some(Rc::new(move |new| {
+            named.borrow_mut().push(new);
+            Some("Suppliers · Alice Example".into())
+        }));
+        directory.sharers = vec![sharer(5, "Alice Example", None, 2)];
+        let for_alice = NewContactsFor {
+            shared_by: Some(5),
+            ..FOR_ACCOUNT
+        };
+        for (scope, new) in [
+            ("All contacts", None),
+            ("Favorites", None),
+            ("Account:1", Some(FOR_ACCOUNT)),
+            ("Owner:5", Some(for_alice)),
+            // Gone since.
+            ("Owner:6", None),
+        ] {
+            directory.scope = scope.into();
+            assert_eq!(directory.section(), new, "{scope}");
+        }
+        directory.scope = "Owner:5".into();
+        let new = directory.section();
+        open_new_contact(&app, &mut directory, new);
+        show_destination(&app, &directory);
+        assert_eq!(*asked.borrow(), [for_alice]);
+        assert_eq!(app.get_contact_source(), "Suppliers · Alice Example");
+        let made = form_record(&app, directory.opened.as_ref().unwrap());
+        assert_eq!((made.id, made.account_ids.as_slice()), (0, &[1][..]));
+        assert_eq!(made.details.shared_by, Some(5));
+        assert!(directory.lists(&made));
+        assert!(!directory.lists(&contact("own@example.com")));
+        directory.scope = "Account:1".into();
+        assert!(directory.lists(&contact("own@example.com")));
+    }
+
+    /// The address book may go, or stop taking contacts, while the form is
+    /// open, whether something is typed there already or not.
+    #[test]
+    fn a_new_contact_names_the_address_book_it_goes_to_now() {
+        let (app, state, stored, _draw) = shown_contacts();
+        let taken_by = Rc::new(RefCell::new("Suppliers · Alice Example"));
+        let now = Rc::clone(&taken_by);
+        state.borrow_mut().destination = Some(Rc::new(move |_| Some((*now.borrow()).to_owned())));
+        open_new_contact(&app, &mut state.borrow_mut(), Some(FOR_ACCOUNT));
+        show_destination(&app, &state.borrow());
+        assert_eq!(app.get_contact_source(), "Suppliers · Alice Example");
+        for (typed, now) in [("", "Personal"), ("Bob", "Suppliers · Alice Example")] {
+            app.set_contact_name(typed.into());
+            *taken_by.borrow_mut() = now;
+            load(&app, &state, &stored);
+            assert_eq!(app.get_contact_source(), now);
+            assert_eq!(
+                (app.get_contact_id(), app.get_contact_name()),
+                (0, typed.into())
+            );
+        }
+    }
+
+    /// The question before one is deleted says that it goes for everyone.
+    #[test]
+    fn a_contact_in_a_shared_address_book_is_told_apart() {
+        let (app, state, stored, _draw) = shown_contacts();
+        let told = |shared_in: bool| {
+            stored.borrow_mut()[0].details.shared_in = shared_in;
+            load(&app, &state, &stored);
+            app.get_contact_in_shared_address_book()
+        };
+        assert!(!told(false));
+        assert!(told(true));
+        // Also once it changes while the form has changes.
+        app.set_contact_notes("Met in Turin".into());
+        assert!(!told(false));
+        assert!(told(true));
+        open_new_contact(&app, &mut state.borrow_mut(), Some(FOR_ACCOUNT));
+        assert!(!app.get_contact_in_shared_address_book());
+    }
+
+    #[test]
+    fn everyones_contacts_show_once_someone_shares_none_any_more() {
+        let mut directory = ContactDirectoryState::new(Vec::new(), true);
+        let shared = ContactRecordPage {
+            sharers: vec![sharer(5, "Alice Example", None, 2)],
+            ..page(1, 0, None)
+        };
+        let alone = page(1, 0, None);
+        for (scope, page, after) in [
+            ("Owner:5", &shared, "Owner:5"),
+            ("Owner:5", &alone, "All contacts"),
+            ("Account:1", &alone, "Account:1"),
+            ("Favorites", &alone, "Favorites"),
+        ] {
+            directory.scope = scope.into();
+            directory.contacts = vec![contact("person@example.com")];
+            let leaves = scope != after;
+            assert_eq!(directory.leaves_section(page), leaves);
+            assert_eq!(directory.scope, after);
+            // Another list doesn't begin with the contacts of this one.
+            assert_eq!(directory.contacts.is_empty(), leaves);
+        }
+    }
+
+    /// A sync deleted it, and the list has yet to load again.
+    #[test]
+    fn a_contact_in_the_list_may_be_gone() {
+        let (app, state, stored, _draw) = shown_contacts();
+        assert!(select_contact(&app, &state, 2));
+        assert_eq!(app.get_contact_name(), "Bob");
+        assert!(select_contact(&app, &state, 1));
+        stored.borrow_mut().retain(|contact| contact.id == 1);
+        state.borrow_mut().begin_core_reload();
+        assert!(!select_contact(&app, &state, 2));
+        assert_eq!(app.get_contact_name(), "Ann");
+    }
+
+    #[test]
+    fn a_list_that_loads_again_shows_what_it_has_until_then() {
+        let mut directory = ContactDirectoryState::new(Vec::new(), true);
+        directory.begin_core_query();
+        assert!(directory.apply_core_page(None, page(1, 25, Some(cursor(25)))));
+        directory.begin_core_reload();
+        assert_eq!(directory.contacts.len(), 25);
+        // The next page was of the list as it was.
+        assert!(!directory.apply_core_page(Some(&cursor(25)), page(26, 25, None)));
+        assert!(directory.apply_core_page(None, page(1, 10, None)));
+        assert_eq!(directory.contacts.len(), 10);
+        // What shows before the store opened isn't in it.
+        let mut directory = ContactDirectoryState::new(vec![contact("person@example.com")], false);
+        directory.begin_core_reload();
+        assert!(directory.contacts.is_empty() && directory.using_core);
     }
 
     #[test]
@@ -1135,9 +1472,7 @@ mod tests {
         );
         let (weak, directory) = (app.as_weak(), Rc::clone(&state));
         app.on_select_contact(move |id| {
-            directory.borrow_mut().close_form();
-            directory.borrow_mut().selected_id = Some(i64::from(id));
-            apply_contact_directory(&weak.unwrap(), &directory);
+            select_contact(&weak.unwrap(), &directory, i64::from(id));
         });
         app.set_active_view("contacts".into());
         load(&app, &state, &stored);
@@ -1160,7 +1495,7 @@ mod tests {
 
     /// The list loads again, as it does once a sync changed something.
     fn load(app: &AppWindow, state: &Rc<RefCell<ContactDirectoryState>>, stored: &Stored) {
-        state.borrow_mut().begin_core_query();
+        state.borrow_mut().begin_core_reload();
         apply_contact_directory(app, state);
         let records = stored.borrow().clone();
         state.borrow_mut().apply_core_page(
@@ -1172,6 +1507,7 @@ mod tests {
                 favorite_count: 0,
                 suggestion_count: 0,
                 account_counts: Vec::new(),
+                sharers: Vec::new(),
             },
         );
         apply_contact_directory(app, state);
@@ -1236,7 +1572,9 @@ mod tests {
 
         // It names the place that saving puts it in now.
         app.set_contact_source("Team".into());
-        state.borrow_mut().destination = Some(Rc::new(|id| (id == 1).then(|| "Personal".into())));
+        state.borrow_mut().destination = Some(Rc::new(|new| {
+            (new == FOR_ACCOUNT).then(|| "Personal".into())
+        }));
         stored.borrow_mut().remove(0);
         load(&app, &state, &stored);
         assert_eq!(app.get_contact_source(), "Personal");
@@ -1284,7 +1622,7 @@ mod tests {
         let (weak, directory) = (app.as_weak(), Rc::clone(&state));
         app.on_new_contact(move || {
             let app = weak.unwrap();
-            open_new_contact(&app, &mut directory.borrow_mut(), vec![1]);
+            open_new_contact(&app, &mut directory.borrow_mut(), Some(FOR_ACCOUNT));
             apply_contact_directory(&app, &directory);
         });
         let scopes = Rc::new(RefCell::new(Vec::new()));
@@ -1419,7 +1757,7 @@ mod tests {
                 "Front Desk 2",
             ),
         ] {
-            open_new_contact(&app, &mut state.borrow_mut(), vec![1]);
+            open_new_contact(&app, &mut state.borrow_mut(), Some(FOR_ACCOUNT));
             fill_in_name(&app, &state, name, known);
             assert_eq!(parts(), (expected.0.to_owned(), expected.1.to_owned()));
             assert_eq!(app.get_contact_name(), name);

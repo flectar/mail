@@ -285,7 +285,7 @@ fn color(calendar: &JmapCalendar) -> slint::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flectar_mail_core::models::CalendarOwner;
+    use flectar_mail_core::models::ShareOwner;
 
     fn calendar(color: Option<&str>, calendar_id: Option<i64>) -> JmapCalendar {
         JmapCalendar {
@@ -334,7 +334,7 @@ mod tests {
     fn calendars_of_others_come_under_their_names() {
         let shared = |id: &str, name: &str, address: Option<&str>| SharedCalendars {
             remote_account_id: id.into(),
-            owner: CalendarOwner {
+            owner: ShareOwner {
                 name: name.into(),
                 address: address.map(str::to_owned),
             },

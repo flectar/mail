@@ -2033,12 +2033,13 @@ mod tests {
         jmap_contacts::open(&conn, team, "t1").unwrap();
         // What its contacts were last synced to, once they are.
         let contacts = |conn: &Connection| {
-            let contacts = jmap_contacts::account(conn, team).unwrap().unwrap();
+            let contacts = jmap_contacts::of_account(conn, team).unwrap().unwrap();
             (contacts.book_state, contacts.card_state)
         };
         let sync_contacts = |conn: &Connection| {
-            jmap_contacts::set_book_state(conn, team, "b1").unwrap();
-            jmap_contacts::set_card_state(conn, team, Some("c1")).unwrap();
+            let own = jmap_contacts::of_account(conn, team).unwrap().unwrap().id;
+            jmap_contacts::set_book_state(conn, own, "b1").unwrap();
+            jmap_contacts::set_card_state(conn, own, Some("c1")).unwrap();
         };
         let mailbox = |conn: &Connection| {
             let known: bool = conn

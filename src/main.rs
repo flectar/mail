@@ -3391,6 +3391,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
     let contacts_loaded = Rc::new(Cell::new(false));
     let contacts_loading = Rc::new(Cell::new(false));
+    // The load on its way as contacts changed, by its generation. It may have
+    // read them as they were before.
+    let contacts_outdated = Rc::new(Cell::new(None::<u64>));
     let inbox_for_contact_reader = Rc::clone(&state);
     let runtime_for_contact_reader = runtime.clone();
     contact_state.borrow_mut().reader = Some(Rc::new(move |id| {
@@ -3403,10 +3406,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     }));
     let inbox_for_destination = Rc::clone(&state);
     let runtime_for_destination = runtime.clone();
-    contact_state.borrow_mut().destination = Some(Rc::new(move |account_id| {
+    contact_state.borrow_mut().destination = Some(Rc::new(move |new| {
         let core = inbox_for_destination.try_borrow().ok()?.core.clone()?;
         runtime_for_destination
-            .block_on(core.contact_destination(account_id))
+            .block_on(core.contact_destination(new))
             .ok()?
     }));
     contacts::install_name_form(&app, &contact_state);
@@ -3427,6 +3430,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contact_load_state = Rc::clone(&contact_state);
     let contact_load_loaded = Rc::clone(&contacts_loaded);
     let contact_load_loading = Rc::clone(&contacts_loading);
+    let contact_load_outdated = Rc::clone(&contacts_outdated);
     let contact_load_generation_for_result = Rc::clone(&contact_load_generation);
     app.on_drain_contact_load_updates(move || {
         while let Ok(update) = contact_load_rx.borrow_mut().try_recv() {
@@ -3451,6 +3455,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_contact_loading_more(false);
             match update.result {
                 Ok(page) => {
+                    if contact_load_state.borrow_mut().leaves_section(&page) {
+                        contact_load_loaded.set(false);
+                        app.invoke_load_contacts();
+                        continue;
+                    }
                     {
                         let mut directory = contact_load_state.borrow_mut();
                         if update.cursor.is_none() {
@@ -3484,6 +3493,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             app.get_contact_list_revision().wrapping_add(1),
                         );
                     }
+                    if contact_load_outdated.take() == Some(update.generation) {
+                        contact_load_loaded.set(false);
+                        if app.get_active_view() == "contacts" {
+                            app.invoke_load_contacts();
+                        }
+                    }
                 }
                 Err(error) => {
                     if update.cursor.is_none() {
@@ -3504,12 +3519,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let mut directory = contacts_for_select.borrow_mut();
-        directory.close_form();
-        directory.selected_id = Some(i64::from(id));
-        drop(directory);
-        app.set_contact_save_status(UiMessage::EMPTY);
-        apply_contact_directory(&app, &contacts_for_select);
+        if !contacts::select_contact(&app, &contacts_for_select, i64::from(id)) {
+            undo::tell(&app, UiMessage::plain("This contact no longer exists."));
+        }
     });
 
     // A message's menus open the contact of someone in it. Contacts reads
@@ -3664,7 +3676,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let scope = match scope.as_str() {
             "Favorites" => "Favorites".to_owned(),
             "Suggestions" => "Suggestions".to_owned(),
-            value if value.starts_with("Account:") => value.to_owned(),
+            value if contacts::contacts_of(value).is_some() => value.to_owned(),
             _ => "All contacts".to_owned(),
         };
         if !contacts_for_scope.borrow().using_core {
@@ -3761,11 +3773,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         {
             let mut directory = contacts_for_new.borrow_mut();
-            let account_id = directory
-                .scope
-                .strip_prefix("Account:")
-                .and_then(|id| id.parse().ok());
-            contacts::open_new_contact(&app, &mut directory, account_id.into_iter().collect());
+            let new = directory.section();
+            contacts::open_new_contact(&app, &mut directory, new);
             contacts::show_destination(&app, &directory);
         }
         app.set_contact_has_selection(true);
@@ -3931,7 +3940,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if let Some(core) = core {
             let (scope, query, generation) = {
                 let mut directory = contacts_for_save.borrow_mut();
-                if promoting_suggestion {
+                if promoting_suggestion || !directory.lists(&saved) {
                     directory.scope = "All contacts".to_owned();
                 }
                 directory.begin_core_query();
@@ -4076,7 +4085,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         let (scope, query, generation) = {
             let mut directory = contacts_for_load.borrow_mut();
-            directory.begin_core_query();
+            directory.begin_core_reload();
             let generation = contact_load_generation_for_load.get().wrapping_add(1);
             contact_load_generation_for_load.set(generation);
             (directory.scope.clone(), directory.query.clone(), generation)
@@ -5382,6 +5391,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let product_changed_unseen = Rc::clone(&open_changed_unseen);
     let contacts_loaded_for_core = Rc::clone(&contacts_loaded);
     let contacts_loading_for_core = Rc::clone(&contacts_loading);
+    let contacts_outdated_for_core = Rc::clone(&contacts_outdated);
+    let contact_load_generation_for_core = Rc::clone(&contact_load_generation);
     let device_sync_for_core_updates = Rc::clone(&device_sync);
     let ui_task_tx_for_device_sync = ui_task_tx.clone();
     let repair_state = Rc::clone(&state);
@@ -5627,7 +5638,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && let Some(app) = mail_update_app.upgrade()
         {
             contacts_loaded_for_core.set(false);
-            if app.get_active_view() == "contacts" && !contacts_loading_for_core.get() {
+            if contacts_loading_for_core.get() {
+                contacts_outdated_for_core.set(Some(contact_load_generation_for_core.get()));
+            } else if app.get_active_view() == "contacts" {
                 app.invoke_load_contacts();
             }
         }
@@ -6692,11 +6705,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 removal_contacts_loading.set(false);
                 {
                     let mut contacts = removal_contacts.borrow_mut();
-                    if contacts.scope == format!("Account:{account_id}") {
+                    // Its own section, or that of someone who shared theirs
+                    // with it.
+                    let shown = contacts.section();
+                    if shown.is_some_and(|shown| shown.account_id == account_id) {
                         contacts.scope = "All contacts".into();
                     }
                     contacts.begin_core_query();
                     contacts.account_counts.remove(&account_id);
+                    contacts
+                        .sharers
+                        .retain(|sharer| sharer.account_id != account_id);
                     contacts.total_count = 0;
                     contacts.favorite_count = 0;
                 }

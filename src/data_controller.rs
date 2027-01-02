@@ -1722,6 +1722,7 @@ pub(super) fn register_data_management_callbacks(
                         contacts.total_count = 0;
                         contacts.favorite_count = 0;
                         contacts.account_counts.clear();
+                        contacts.sharers.clear();
                         contacts.using_core = true;
                     }
                     data_reset_contact_generation

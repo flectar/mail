@@ -208,6 +208,21 @@ pub(crate) fn text(response: &Value, key: &str, method: &str) -> Result<String> 
         .ok_or_else(|| CoreError::Jmap(format!("{method} omitted its {key}")))
 }
 
+/// What a refusal of a change shows: the server's description of its
+/// SetError, or else its type.
+pub(crate) fn reason(error: &Value) -> String {
+    error["description"]
+        .as_str()
+        .filter(|description| !description.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            error["type"]
+                .as_str()
+                .map(|kind| format!("the server refused the change: {kind}"))
+        })
+        .unwrap_or_else(|| "the server didn't answer for the change".into())
+}
+
 /// Whether a /set's response has the change under `key` in `answered`: a
 /// map of those created or updated, or a list of those destroyed.
 pub(crate) fn took(response: &Value, answered: &str, key: &str) -> bool {

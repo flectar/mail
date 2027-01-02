@@ -798,8 +798,8 @@ address books, and a team's address book, turned off until you turn them on
 there. While the JMAP account syncs one of the mailbox's calendars over CalDAV,
 the mailbox syncs none of them itself, until you remove that CalDAV server or
 choose **Switch to JMAP** for it. The same goes for its address books and
-CardDAV. [Calendars shared without any mail](#calendar-contacts-and-files) show
-beside your own. Address books shared without any don't open yet.
+CardDAV. [Calendars and address books shared without any
+mail](#calendar-contacts-and-files) show beside your own.
 
 The server decides what you can change in a shared mailbox's calendars too, and
 their meetings belong to whoever the mailbox belongs to. When you invite people
@@ -1461,6 +1461,22 @@ rename and delete them. An account that already syncs its contacts over CardDAV
 keeps doing so until you choose **Switch to JMAP** there, which moves them
 without making copies.
 
+Address books that other people share with a JMAP account are in **Address
+books** too, under the name of whoever shares them. You don't need access to
+their mail for it. Someone whose contacts come with their own mailbox or
+account in Flectar Mail has them there instead. As with calendars, some servers,
+such as Cyrus, turn on what someone shares with you, and others, such as
+Stalwart, keep it turned off until you turn it on there. The contacts of the
+ones you sync show among yours, and in a section of their own under their
+owner's name. The server decides what you can change in them. A new contact goes
+to an owner's address book only when you add it while their contacts are open,
+and the form says where it goes.
+
+What another person changes comes when Flectar Mail checks your contacts, and
+what a team changes comes at once from a server that tells of it, such as
+Stalwart. Contacts no longer shared with you go from this device, but for new
+ones and changes that never reached the server.
+
 A contact's first and last name have a field each. **More name fields** adds a
 prefix such as "Dr.", a middle name, a suffix such as "Jr." and the full name,
 which follows the others until you type it yourself. Only what you change is
@@ -1474,8 +1490,8 @@ it and choose **Add to contacts**, or **Add sender to contacts** in the message'
 click on anyone in From, To or Cc has the same choice. The contact goes to the
 address book of the account the message came to, and stays on this device when
 the account has none or is a shared mailbox. Someone who is saved already, in
-any account's address book, has **Open in contacts** there instead. The same
-menus copy their address, with or without the name.
+any address book, has **Open in contacts** there instead. The same menus copy
+their address, with or without the name.
 
 Flectar Mail asks before unsaved changes are lost, when you open another
 contact, choose another list, go back on a phone, or close or quit the app. The
@@ -1490,8 +1506,11 @@ export them there as a vCard file and choose **Import contacts…** in the menu
 next to the contacts search. Flectar Mail reads vCard 2.1, 3.0 and 4.0 files,
 tells how many contacts are new and how many you already have, and lets you
 leave the ones you have as they are, add what's new to them, or import them
-again as copies. With an account's contacts open, new contacts go to its
-address book. **Export contacts…** saves every contact to one vCard file.
+again as copies. With the contacts of an account open, or of someone who shares
+theirs, new ones go to their address book. When that is someone else's, a shared
+mailbox's too, the file is compared with the contacts there alone, so people you
+have yourself count as new. **Export contacts…** saves every contact to one vCard
+file.
 
 To check for changes now on a phone, pull the calendar, your contacts or your
 files down from the top of the list. The calendar checks your calendars with

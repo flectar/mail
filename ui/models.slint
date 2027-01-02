@@ -928,11 +928,14 @@ export struct ContactRow {
     selected: bool,
 }
 
-// Account-aware contact navigation is projected separately from ContactRow so
-// list rows stay small and the sidebar can update counts independently.
+// Whose contacts a section of the sidebar has: an account's own, or those
+// that someone shares with it (#1294). Projected separately from ContactRow
+// so list rows stay small and the sidebar can update counts independently.
 export struct ContactAccountRow {
-    id: int,
+    // What the list shows for it: "Account:" or "Owner:" and a number.
+    scope: string,
     name: string,
+    // "" for someone known by name alone.
     email: string,
     initials: string,
     // The color of the avatar without a picture: Avatar's color-tone,

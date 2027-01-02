@@ -403,7 +403,7 @@
       "kind": "unified-heading",
       "key": "unified-heading",
       "account": {
-        "id": 0,
+        "scope": "",
         "name": "",
         "email": "",
         "initials": "",
@@ -418,7 +418,7 @@
       "kind": "all",
       "key": "all",
       "account": {
-        "id": 0,
+        "scope": "",
         "name": "",
         "email": "",
         "initials": "",
@@ -433,7 +433,7 @@
       "kind": "favorites",
       "key": "favorites",
       "account": {
-        "id": 0,
+        "scope": "",
         "name": "",
         "email": "",
         "initials": "",
@@ -448,7 +448,7 @@
       "kind": "accounts-heading",
       "key": "accounts-heading",
       "account": {
-        "id": 0,
+        "scope": "",
         "name": "",
         "email": "",
         "initials": "",
@@ -461,9 +461,9 @@
     },
     {
       "kind": "account",
-      "key": "account:1",
+      "key": "Account:1",
       "account": {
-        "id": 1,
+        "scope": "Account:1",
         "name": "Flectar",
         "email": "alex@flectar.com",
         "initials": "FL",
@@ -476,9 +476,9 @@
     },
     {
       "kind": "contacts",
-      "key": "contacts:account:1",
+      "key": "contacts:Account:1",
       "account": {
-        "id": 1,
+        "scope": "Account:1",
         "name": "Flectar",
         "email": "alex@flectar.com",
         "initials": "FL",
@@ -491,9 +491,9 @@
     },
     {
       "kind": "account",
-      "key": "account:2",
+      "key": "Account:2",
       "account": {
-        "id": 2,
+        "scope": "Account:2",
         "name": "Flectar Support",
         "email": "support@flectar.com",
         "initials": "FS",
@@ -506,9 +506,9 @@
     },
     {
       "kind": "contacts",
-      "key": "contacts:account:2",
+      "key": "contacts:Account:2",
       "account": {
-        "id": 2,
+        "scope": "Account:2",
         "name": "Flectar Support",
         "email": "support@flectar.com",
         "initials": "FS",

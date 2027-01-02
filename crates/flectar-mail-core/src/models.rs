@@ -1889,6 +1889,16 @@ pub struct ContactDetails {
     /// Address book name and account, or None for a contact stored only on
     /// this device.
     pub source: Option<String>,
+    /// Whoever shares it, by [`ContactSharer::id`], when it is in someone
+    /// else's address book. For a contact not saved yet, whoever's address
+    /// book it is to go to, if not to the account's own.
+    #[serde(default)]
+    pub shared_by: Option<i64>,
+    /// It is in an address book of someone else: one they share without
+    /// their mailbox, a shared mailbox's, or one that its CardDAV server says
+    /// is another's.
+    #[serde(default)]
+    pub shared_in: bool,
     pub read_only: bool,
     pub sync: ContactSync,
     pub photo_hash: Option<String>,
@@ -1977,6 +1987,36 @@ pub struct ContactRecordCursor {
     pub id: i64,
 }
 
+/// Whose contacts to list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactsOf {
+    /// An account's own, and those only on this device.
+    Account(i64),
+    /// Those that someone shares with an account, by [`ContactSharer::id`].
+    Sharer(i64),
+}
+
+/// Whose new contacts are to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewContactsFor {
+    pub account_id: i64,
+    /// Whoever shares contacts with the account, by [`ContactSharer::id`],
+    /// if they are to be theirs. The account gets those that no address book
+    /// there takes.
+    pub shared_by: Option<i64>,
+}
+
+/// Someone who shares contacts with an account and whose own aren't here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactSharer {
+    pub id: i64,
+    /// The account they share them with.
+    pub account_id: i64,
+    pub owner: ShareOwner,
+    /// How many contacts of theirs are here.
+    pub count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContactRecordPage {
     pub records: Vec<ContactRecord>,
@@ -1986,7 +2026,10 @@ pub struct ContactRecordPage {
     pub favorite_count: usize,
     /// Mail-derived people that have not been promoted to the address book.
     pub suggestion_count: usize,
+    /// How many contacts [`ContactsOf::Account`] lists of each account.
     pub account_counts: Vec<(i64, usize)>,
+    /// By the accounts they share with, then by name.
+    pub sharers: Vec<ContactSharer>,
 }
 
 /// A CardDAV address-book collection discovered for one mail account.
@@ -2070,6 +2113,21 @@ pub struct JmapAddressBooks {
     pub has_default: bool,
     /// By their `sortOrder`, then by name.
     pub books: Vec<JmapAddressBook>,
+    /// Those of anyone who shares some with the user, by whose they are, but
+    /// for anyone whose own contacts are on this device.
+    pub others: Vec<SharedAddressBooks>,
+}
+
+/// The address books that someone shares with the user of a JMAP account.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedAddressBooks {
+    /// The account on the server that holds them. An address book's id is
+    /// one of that account's, and those of two accounts may be the same.
+    pub remote_account_id: String,
+    pub owner: ShareOwner,
+    /// As [`JmapAddressBooks::books`].
+    pub books: Vec<JmapAddressBook>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2134,6 +2192,17 @@ pub struct JmapCalendars {
     pub others: Vec<SharedCalendars>,
 }
 
+/// Whoever shares something of theirs with an account, such as a calendar.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareOwner {
+    /// What their server calls them, a person or a team.
+    pub name: String,
+    /// The address their server sends and answers invitations from, if it
+    /// does for them. Whoever shares contacts may go by another of theirs.
+    pub address: Option<String>,
+}
+
 /// The calendars that someone shares with the user of a JMAP account.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -2141,7 +2210,7 @@ pub struct SharedCalendars {
     /// The account on the server that holds them. A calendar's id is one of
     /// that account's, and those of two accounts may be the same.
     pub remote_account_id: String,
-    pub owner: CalendarOwner,
+    pub owner: ShareOwner,
     /// As [`JmapCalendars::calendars`].
     pub calendars: Vec<JmapCalendar>,
 }
@@ -2226,7 +2295,7 @@ pub enum ContactFileProblem {
 }
 
 /// What importing a contacts file would do, or why it can't.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContactImportPreview {
     /// Contacts not saved yet.
     pub new: usize,
@@ -2235,6 +2304,14 @@ pub struct ContactImportPreview {
     pub duplicates: usize,
     /// Cards with nothing to call the contact by, or that are malformed.
     pub unreadable: usize,
+    /// The address book that takes the new ones, by name. `None` keeps them
+    /// on this device.
+    pub destination: Option<String>,
+    /// Whose that is, which the import is for.
+    pub new_contacts_for: Option<NewContactsFor>,
+    /// Whether the address book is someone else's, so that the contacts
+    /// already saved are those in it (see [`ContactDetails::shared_in`]).
+    pub shared_in: bool,
     pub problem: Option<ContactFileProblem>,
 }
 
@@ -5868,17 +5945,6 @@ impl CalendarConnectionKind {
     }
 }
 
-/// Who a calendar belongs to that someone else shares with an account.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarOwner {
-    /// What their server calls them, a person or a team.
-    pub name: String,
-    /// The address their server sends and answers invitations from, if it
-    /// does for them.
-    pub address: Option<String>,
-}
-
 /// A calendar collection synced through one connection.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -5902,7 +5968,7 @@ pub struct Calendar {
     pub shared_in: bool,
     /// Whose it is, on a JMAP server where someone shares it with the user
     /// whose mailbox isn't open here.
-    pub owner: Option<CalendarOwner>,
+    pub owner: Option<ShareOwner>,
     /// The user may write only events without guests there: in another's
     /// calendar on a JMAP server that lets them write their own events alone
     /// (`mayWriteOwn` without `mayWriteAll`, draft-ietf-jmap-calendars

@@ -26,7 +26,7 @@ def fixture(workspace, count):
             is_default=i % 5 == 0, last_synced="",
         ) for i in range(count)]
 
-    empty = dict(id=-1, name="", email="", initials="", avatar_tone=0, has_avatar=False,
+    empty = dict(scope="", name="", email="", initials="", avatar_tone=0, has_avatar=False,
                  count="", selected=False)
 
     def row(kind, key, account=None):
@@ -36,10 +36,10 @@ def fixture(workspace, count):
             row("all", "all"), row("favorites", "favorites"),
             row("accounts-heading", "accounts")]
     for i in range(count):
-        account = dict(empty, id=i, name=f"Account {i}",
+        account = dict(empty, scope=f"Account:{i}", name=f"Account {i}",
                        email=f"account{i}@example.com", initials="AC", count="12")
-        rows.extend([row("account", f"account:{i}", account),
-                     row("contacts", f"contacts:account:{i}", account)])
+        rows.extend([row("account", f"Account:{i}", account),
+                     row("contacts", f"contacts:Account:{i}", account)])
     return rows
 
 

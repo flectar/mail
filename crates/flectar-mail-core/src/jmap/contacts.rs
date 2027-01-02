@@ -4,29 +4,41 @@
 //! books and the cards in those the user subscribed to, with their photos,
 //! then uploads the changes made on this device and reads back what the
 //! server made of them. A shared mailbox has the contacts of its own
-//! account on the server, a team's or another person's.
+//! account on the server, a team's or another person's. Address books that
+//! others share without their mailbox being open here sync beside the
+//! account's own, each person's by themselves (see [`super::others`]).
 
-use super::calendars::{Opened, same_site};
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
-    self, Changes, Kind, SetAnswer, done, list, objects, page_size, read_changes, set_answer,
-    set_limits, state_after, strings, text, took,
+    self, Changes, Kind, SetAnswer, done, list, objects, page_size, read_changes, reason,
+    set_answer, set_limits, state_after, strings, text, took,
 };
+use super::others::{
+    ListedByOthers, OTHERS_REFRESH, OTHERS_RETRY, Opened, Sharer, Shares, by_name,
+    listed_by_others, opened_mailboxes, opener, present_in, same_site, session_name, sharers,
+    subscribe, subscribed,
+};
+use crate::caldav::discovery::belongs_to;
 use crate::carddav::vcard::Card;
+use crate::db::Db;
 use crate::db::repo::{
     self,
-    jmap_contacts::{Book, Upload},
+    jmap_contacts::{Book, Carried, ContactAccount, SharersAccount, ShownBooks, Upload},
 };
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::jscontact::{self, changes};
-use crate::models::{AddressBookChange, JmapAddressBook, JmapAddressBooks, now_ms};
+use crate::models::{
+    AddressBookChange, JmapAddressBook, JmapAddressBooks, SharedAddressBooks, now_ms,
+};
 use crate::sync::engine::SyncCtx;
 use futures::{StreamExt, TryStreamExt};
 use jmap_client::core::session::Capabilities;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::time::Instant;
 
 pub(crate) const CAPABILITY: &str = "urn:ietf:params:jmap:contacts";
 const USING: [&str; 2] = [CORE_CAPABILITY, CAPABILITY];
@@ -41,6 +53,14 @@ const PHOTO_DOWNLOADS: usize = 4;
 /// About how many bytes of cards a sync holds before storing them, as
 /// photos make them large.
 const STORE_BYTES: usize = 4 * 1024 * 1024;
+const BOOK_SET: &str = "AddressBook/set";
+
+const SHARES: Shares = Shares {
+    capability: CAPABILITY,
+    get: BOOKS.get,
+    set: BOOK_SET,
+    any_address: true,
+};
 
 const BOOKS: Kind = Kind {
     changes: "AddressBook/changes",
@@ -68,50 +88,271 @@ pub(crate) fn remote_account(connected: &ConnectedClient) -> Option<String> {
     connected.account_for(CAPABILITY)
 }
 
-/// Brings the account's contacts up to date with its server, unless CardDAV
-/// syncs them, as the same cards would show twice, or the user turned them
-/// off on this device. Mail syncs whatever happens here, so this records
-/// its own failures. Returns whether it succeeded.
-pub(crate) async fn sync(ctx: &SyncCtx, account_id: i64, connected: &ConnectedClient) -> bool {
-    let outcome = sync_contacts(ctx, account_id, connected).await;
-    if let Err(error) = &outcome {
-        tracing::warn!(account_id, %error, "JMAP contacts failed");
-    }
-    // Contacts that don't sync here have no sync to record.
-    if !matches!(outcome, Ok(Pass::Skipped { .. })) {
-        let error = outcome.as_ref().err().map(ToString::to_string);
-        if let Err(error) = ctx
-            .db
-            .write(move |conn| {
-                repo::jmap_contacts::finish(conn, account_id, error.as_deref(), now_ms())
-            })
-            .await
-        {
-            tracing::warn!(account_id, %error, "JMAP contacts sync unrecorded");
+/// Which of an account's contacts its worker has yet to bring up to date:
+/// the account's own, then those of each person who shares some with it. They
+/// take turns, so that mail, and whatever the user asks for, goes in between.
+/// Once the server asks to wait, or two in a row don't reach it, those left
+/// miss theirs, and come first the next time.
+pub(crate) struct ContactSync {
+    waiting: VecDeque<Turn>,
+    /// Those whose last turn failed or didn't come, in the order of their
+    /// next ones.
+    missed: VecDeque<Turn>,
+    /// Whoever shares some, by their [`ContactAccount::id`], in the order of
+    /// their next turns.
+    order: Vec<i64>,
+    /// How many of theirs in a row didn't reach the server.
+    unreached: usize,
+    /// When the server was asked who shares some, in this session.
+    asked: Option<Asked>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Own,
+    /// Finding out who shares some. All of them take a turn then.
+    Others,
+    /// Someone else's, by their [`ContactAccount::id`].
+    Theirs(i64),
+}
+
+impl ContactSync {
+    /// They all wait, as when the worker starts.
+    pub fn new() -> Self {
+        Self {
+            waiting: VecDeque::from([Turn::Own, Turn::Others]),
+            missed: VecDeque::new(),
+            order: Vec::new(),
+            unreached: 0,
+            asked: None,
         }
     }
-    let changed = match &outcome {
-        Ok(Pass::Synced { changed } | Pass::Skipped { changed }) => *changed,
-        // A sync that failed may have changed some contacts first.
-        Err(_) => true,
-    };
+
+    /// Has all of them take a turn, after those that wait for one already.
+    pub fn again(&mut self) {
+        self.missed.clear();
+        self.wait_for_turns([Turn::Own, Turn::Others]);
+    }
+
+    /// Has those who missed their last turn take one.
+    pub fn catch_up(&mut self) {
+        let missed = std::mem::take(&mut self.missed);
+        self.wait_for_turns(missed);
+    }
+
+    fn wait_for_turns(&mut self, turns: impl IntoIterator<Item = Turn>) {
+        for turn in turns {
+            if !self.waiting.contains(&turn) {
+                self.waiting.push_back(turn);
+            }
+        }
+    }
+
+    pub fn waits(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Whether someone missed their last turn.
+    #[cfg(test)]
+    pub fn failed(&self) -> bool {
+        !self.missed.is_empty()
+    }
+
+    /// The worker has a new session, which tells anew what others share.
+    pub fn reconnected(&mut self) {
+        self.asked = None;
+    }
+
+    /// Brings the next of them up to date with their server. Mail syncs
+    /// whatever happens here, so failures are recorded with the contacts. The
+    /// one returned is that the server asks to wait, which the worker has the
+    /// whole account do.
+    pub async fn take_turn(
+        &mut self,
+        ctx: &SyncCtx,
+        account_id: i64,
+        c: &ConnectedClient,
+    ) -> Result<()> {
+        let Some(turn) = self.waiting.pop_front() else {
+            return Ok(());
+        };
+        let (theirs, outcome) = match turn {
+            Turn::Own => (None, sync_contacts(ctx, account_id, c).await),
+            // Should the server ask to wait over this, the next turn hears
+            // it as well.
+            Turn::Others => {
+                self.ask_others(ctx, account_id, c).await;
+                return Ok(());
+            }
+            Turn::Theirs(id) => (Some(id), sync_shared(ctx, account_id, c, id).await),
+        };
+        record(ctx, account_id, theirs, &outcome).await;
+        self.missed.retain(|missed| *missed != turn);
+        let failed = match outcome {
+            Ok(pass) => {
+                self.unreached = 0;
+                // What others share syncs only beside the account's own.
+                if theirs.is_none() && matches!(pass, Pass::Skipped { .. }) {
+                    self.waiting.clear();
+                    self.missed.clear();
+                }
+                return Ok(());
+            }
+            Err(failed) => failed,
+        };
+        let (said, unreached) = (failed.is_said(), client::is_unreached(&failed.error));
+        let error = failed.error;
+        match theirs {
+            None => {
+                self.missed.push_back(turn);
+                // What the server says of one may not be so of another.
+                if !said || unreached {
+                    self.missed.append(&mut self.waiting);
+                }
+            }
+            Some(id) => {
+                self.unreached = if unreached { self.unreached + 1 } else { 0 };
+                let refused = matches!(
+                    error,
+                    CoreError::RateLimited { .. } | CoreError::Auth(_) | CoreError::NeedsReauth
+                );
+                if refused || self.unreached == 2 {
+                    self.leave_rest(id);
+                }
+                self.missed.push_back(turn);
+            }
+        }
+        match error {
+            CoreError::RateLimited { .. } => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Has those who still wait for a turn, after that of `last`, miss it,
+    /// and come first the next time.
+    fn leave_rest(&mut self, last: i64) {
+        self.waiting.append(&mut self.missed);
+        std::mem::swap(&mut self.waiting, &mut self.missed);
+        self.unreached = 0;
+        if let Some(at) = self.order.iter().position(|id| *id == last) {
+            self.order.rotate_left(at + 1);
+        }
+    }
+
+    /// Has everyone who shares some with the account take a turn.
+    async fn ask_others(&mut self, ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) {
+        match follow_others(ctx, account_id, c, &mut self.asked).await {
+            Ok(false) => {}
+            Ok(true) => ctx.bus.emit(CoreEvent::ContactsUpdated { account_id }),
+            Err(error) => {
+                tracing::warn!(account_id, %error, "JMAP contacts of others could not be offered");
+            }
+        }
+        let others = ctx
+            .db
+            .read(move |conn| repo::jmap_contacts::others(conn, account_id))
+            .await
+            .unwrap_or_default();
+        let mut others: Vec<i64> = others.iter().map(|theirs| theirs.id).collect();
+        // Whoever is new comes last.
+        others.sort_by_key(|id| {
+            let before = self.order.iter().position(|theirs| theirs == id);
+            before.unwrap_or(usize::MAX)
+        });
+        self.wait_for_turns(others.iter().map(|id| Turn::Theirs(*id)));
+        self.order = others;
+    }
+}
+
+/// Syncs the account's contacts and those that others share with it, as its
+/// worker does in its idle time. Returns whether all of them did.
+#[cfg(test)]
+pub(crate) async fn sync(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> bool {
+    let mut contacts = ContactSync::new();
+    while contacts.waits() {
+        // Those who miss theirs for it count as failed.
+        let _ = contacts.take_turn(ctx, account_id, c).await;
+    }
+    !contacts.failed()
+}
+
+/// Records how a sync went, of the contacts someone shares by `theirs`, or
+/// else of the account's own, and tells of what it changed: contacts, or why
+/// they don't sync.
+async fn record(ctx: &SyncCtx, account_id: i64, theirs: Option<i64>, outcome: &Passed) {
+    if let Err(Failed { error, .. }) = outcome {
+        tracing::warn!(account_id, theirs, %error, "JMAP contacts failed");
+    }
+    let (Ok(Pass::Synced { changed } | Pass::Skipped { changed }) | Err(Failed { changed, .. })) =
+        outcome;
+    let mut changed = *changed;
+    // Contacts that don't sync here have no sync to record.
+    if !matches!(outcome, Ok(Pass::Skipped { .. })) {
+        let error = outcome
+            .as_ref()
+            .err()
+            .map(|failed| failed.error.to_string());
+        let recorded = ctx.db.write(move |conn| {
+            let id = match theirs {
+                Some(id) => id,
+                None => match repo::jmap_contacts::of_account(conn, account_id)? {
+                    Some(own) => own.id,
+                    None => return Ok(false),
+                },
+            };
+            repo::jmap_contacts::finish(conn, id, error.as_deref(), now_ms())
+        });
+        match recorded.await {
+            Ok(news) => changed |= news,
+            Err(error) => {
+                tracing::warn!(account_id, %error, "JMAP contacts sync unrecorded");
+            }
+        }
+    }
     if changed {
         ctx.bus.emit(CoreEvent::ContactsUpdated { account_id });
     }
-    outcome.is_ok()
 }
 
-/// What a pass over an account's contacts came to.
+/// What a pass over contacts came to.
 enum Pass {
     /// They synced with the server, which `changed` them or not.
     Synced { changed: bool },
-    /// They don't sync here now: the server doesn't offer them, CardDAV
-    /// syncs them, or the user turned them off on this device. Leaving them
-    /// to CardDAV, or finding them gone, may have `changed` them.
+    /// They don't sync here now: the server doesn't offer them, whoever
+    /// shared them doesn't any more, CardDAV syncs them, or the user turned
+    /// them off on this device. Leaving them to CardDAV, or finding them
+    /// gone, may have `changed` them.
     Skipped { changed: bool },
 }
 
-async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<Pass> {
+/// Why a pass failed, which may have `changed` some contacts first.
+struct Failed {
+    error: CoreError,
+    changed: bool,
+}
+
+impl From<CoreError> for Failed {
+    fn from(error: CoreError) -> Self {
+        Self {
+            error,
+            changed: false,
+        }
+    }
+}
+
+impl Failed {
+    /// Whether the server said so of what it was asked.
+    fn is_said(&self) -> bool {
+        matches!(self.error, CoreError::Jmap(_) | CoreError::JmapRefused(_))
+    }
+}
+
+type Passed = std::result::Result<Pass, Failed>;
+
+/// Brings the account's own contacts up to date with its server, unless
+/// CardDAV syncs them, as the same cards would show twice, or the user turned
+/// them off on this device.
+async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Passed {
     let Some(remote) = remote_account(c) else {
         return not_here(ctx, account_id, c).await;
     };
@@ -132,7 +373,7 @@ async fn sync_contacts(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> R
     let unsure = match &outcome {
         Ok(Pass::Synced { .. }) => false,
         Ok(Pass::Skipped { .. }) => offered,
-        Err(error) => matches!(error, CoreError::Jmap(_) | CoreError::JmapRefused(_)),
+        Err(failed) => failed.is_said(),
     };
     if unsure && matches!(shares_books(c, &remote).await, Ok(false)) {
         return not_here(ctx, account_id, c).await;
@@ -157,18 +398,27 @@ async fn shares_books(c: &ConnectedClient, remote: &str) -> Result<bool> {
 }
 
 /// Records that the server has no contacts for the account. The user's own
-/// stay on this device, for when it has them again. Those someone shared
-/// with them go, but for changes that never reached the server (see
-/// [`repo::jmap_contacts::forget`]).
-async fn not_here(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Result<Pass> {
-    let shared = c.shared;
+/// stay on this device, for when it has them again. Those of a mailbox that
+/// someone shares with them go, but for changes that never reached the server
+/// (see [`repo::jmap_contacts::forget`]), and so do those shared beside the
+/// user's own. What a switch from CardDAV left of them waits while the session
+/// is outdated, as [`turn_on_again`] has it wait.
+async fn not_here(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient) -> Passed {
+    let (shared, name) = (c.shared, c.account_name());
+    let outdated = c.session_changed();
     let changed = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let changed = repo::jmap_contacts::set_available(&tx, account_id, false)?;
-            if changed && shared {
-                repo::jmap_contacts::forget(&tx, account_id)?;
+            let mut changed = repo::jmap_contacts::set_available(&tx, account_id, false)?;
+            if shared {
+                if changed {
+                    repo::jmap_contacts::forget(&tx, account_id)?;
+                }
+                if !outdated {
+                    let name = name.as_deref();
+                    changed |= repo::jmap_contacts::drop_left_over(&tx, account_id, name)?;
+                }
             }
             tx.commit()?;
             Ok(changed)
@@ -205,71 +455,362 @@ fn carddav_syncs(
 
 /// Brings the account's contacts up to date with those of the server's
 /// account `remote`.
-async fn sync_with(
-    ctx: &SyncCtx,
-    account_id: i64,
-    c: &ConnectedClient,
-    remote: &str,
-) -> Result<Pass> {
+async fn sync_with(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient, remote: &str) -> Passed {
     // The account's settings show that the server offers contacts also
     // while they don't sync here.
     let (opened, base_url, name) = (remote.to_owned(), c.base_url.clone(), c.account_name());
-    let stopped = ctx
+    let shared = c.shared;
+    let (id, came, stopped) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            let before = repo::jmap_contacts::of_account(&tx, account_id)?;
             let account = repo::jmap_contacts::open(&tx, account_id, &opened)?;
+            if let Some(owner) = name.as_deref().filter(|_| shared) {
+                repo::jmap_contacts::set_remote_name(&tx, account.id, owner)?;
+            }
             let stopped = if carddav_syncs(&tx, account_id, &base_url, name)? {
-                Some(repo::jmap_contacts::forget(&tx, account_id)?)
+                Some(repo::jmap_contacts::give_way(&tx, account_id)?)
             } else {
                 (!account.enabled).then_some(false)
             };
             tx.commit()?;
-            Ok(stopped)
+            // They may have been here as someone else's until now.
+            let came = before.is_none_or(|before| before.id != account.id);
+            Ok((account.id, came, stopped))
         })
         .await?;
     if let Some(changed) = stopped {
         return Ok(Pass::Skipped { changed });
     }
-    let source = Source {
-        ctx,
-        account_id,
-        c,
-        remote,
-        page: page_size(c),
-    };
-    let mut changed = source.pull().await?;
-    let mut tried = HashSet::new();
-    for _ in 0..MAX_UPLOADS {
-        match source.push(&mut tried).await? {
-            Pushed::Nothing => return Ok(Pass::Synced { changed }),
-            Pushed::Sent {
-                taken,
-                changed: recorded,
-            } => {
-                // The server may have stored the changes differently.
-                if taken {
-                    source.pull().await?;
-                }
-                return Ok(Pass::Synced {
-                    changed: changed || taken || recorded,
-                });
-            }
-            // Changes that went up before are read back with the others.
-            Pushed::Outdated => {
-                source.pull().await?;
-                changed = true;
-            }
-        }
+    let source = Source::new(ctx, account_id, c, id, remote, c.shared);
+    match source.sync().await {
+        Ok(changed) => Ok(Pass::Synced {
+            changed: changed || came,
+        }),
+        Err(failed) => Err(Failed {
+            changed: failed.changed || came,
+            ..failed
+        }),
     }
-    Err(CoreError::Jmap(
-        "ContactCard/set kept finding the cards changed; retrying later".into(),
-    ))
 }
 
-/// The address books of the account's contacts on its server, for the
-/// user to manage.
-pub(crate) async fn address_books(c: &ConnectedClient) -> Result<JmapAddressBooks> {
+/// Brings the contacts that someone shares with the account by `id` up to
+/// date with their server. Once they share no address book that the user
+/// subscribed to, theirs go from this device.
+async fn sync_shared(ctx: &SyncCtx, account_id: i64, c: &ConnectedClient, id: i64) -> Passed {
+    // Whoever's mailbox opened here meanwhile brings theirs itself.
+    let still = move |theirs: &ContactAccount| {
+        theirs.id == id && theirs.account_id == account_id && theirs.owner.is_some()
+    };
+    let theirs = ctx
+        .db
+        .read(move |conn| repo::jmap_contacts::get(conn, id))
+        .await?;
+    let Some(theirs) = theirs.filter(still).filter(|theirs| theirs.enabled) else {
+        return Ok(Pass::Skipped { changed: false });
+    };
+    let remote = &theirs.remote_account_id;
+    let source = Source::new(ctx, account_id, c, id, remote, true);
+    let outcome = source.sync().await;
+    let synced = outcome.is_ok();
+    let unshared = outcome.as_ref().is_err_and(Failed::is_said)
+        && matches!(shares_books(c, remote).await, Ok(false));
+    let ended = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            // They went while they synced, as when the user turned them off.
+            if !repo::jmap_contacts::get(&tx, id)?.is_some_and(|theirs| still(&theirs)) {
+                return Ok(Some(false));
+            }
+            let ended =
+                unshared || (synced && repo::jmap_contacts::subscribed_books(&tx, id)?.is_empty());
+            if ended {
+                repo::jmap_contacts::remove_other(&tx, id)?;
+                tx.commit()?;
+            }
+            Ok(ended.then_some(true))
+        })
+        .await?;
+    match ended {
+        Some(changed) => Ok(Pass::Skipped { changed }),
+        None => outcome.map(|changed| Pass::Synced { changed }),
+    }
+}
+
+/// When a server was asked for the address books that others share with an
+/// account (see [`follow_others`]), and what that left here.
+struct Asked {
+    here: Here,
+    /// The shared mailboxes open here then (see [`opened_mailboxes`]).
+    mailboxes: HashMap<String, i64>,
+    /// When to ask again.
+    again: Instant,
+}
+
+/// What this device has that decides whose contacts sync beside an account's
+/// own. What the server says of them is for this, and once it changes, the
+/// server is asked again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Here {
+    /// Those that do, by their [`ContactAccount::id`].
+    others: Vec<i64>,
+    /// What a switch from CardDAV left of them.
+    carried: Vec<Carried>,
+    /// Those whose own contacts are here.
+    present: Present,
+    /// How often the user changed others' address books on this device.
+    changed: i64,
+}
+
+impl Here {
+    fn of(conn: &Connection, account_id: i64) -> Result<Self> {
+        let others = repo::jmap_contacts::others(conn, account_id)?;
+        Ok(Self {
+            others: others.iter().map(|theirs| theirs.id).collect(),
+            carried: repo::jmap_contacts::others_carried(conn, account_id)?,
+            present: Present::of(conn, account_id)?,
+            changed: repo::jmap_contacts::others_changed(conn, account_id)?,
+        })
+    }
+}
+
+/// Those whose own contacts are on this device. What they share with an
+/// account here doesn't come with that a second time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Present {
+    /// The accounts that come with another one here (see
+    /// [`repo::jmap_contacts::present`]).
+    accounts: HashSet<String>,
+    /// The CardDAV servers here, which sync the contacts of whomever they are
+    /// signed in to as.
+    over_carddav: Vec<(String, String)>,
+}
+
+impl Present {
+    fn of(conn: &Connection, account_id: i64) -> Result<Self> {
+        Ok(Self {
+            accounts: repo::jmap_contacts::present(conn, account_id)?,
+            over_carddav: repo::carddav::sign_ins(conn)?,
+        })
+    }
+
+    /// Their accounts in the session `c`.
+    fn accounts_in(&self, c: &ConnectedClient) -> HashSet<String> {
+        present_in(c, &self.accounts, &self.over_carddav)
+    }
+}
+
+/// Has the contacts of everyone who shares address books with the account
+/// that the user subscribed to sync beside its own. Those of anyone whose
+/// mailbox or account is here come with that. `asked` holds when the server
+/// was asked for them in this session: it is asked again once that changes,
+/// as when someone shares an address book or stops, once what is here does,
+/// as when a mailbox opens or closes, and every few hours, as no server tells
+/// of an address book the user subscribed to on another device. The first
+/// time after a switch from CardDAV, the user is subscribed to those that
+/// showed here (see [`turn_on_again`]). Returns whether that changed what is
+/// here.
+async fn follow_others(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    asked: &mut Option<Asked>,
+) -> Result<bool> {
+    // What is shared with the user is in the session of a shared mailbox
+    // too, and the account that opens it has it.
+    if c.shared {
+        return Ok(false);
+    }
+    let (here, others) = ctx
+        .db
+        .read(move |conn| {
+            Ok((
+                Here::of(conn, account_id)?,
+                repo::jmap_contacts::others(conn, account_id)?,
+            ))
+        })
+        .await?;
+    let mailboxes = opened_mailboxes(&ctx.db, account_id).await?;
+    let fresh = asked.as_ref().is_some_and(|asked| {
+        asked.here == here && asked.mailboxes == mailboxes && Instant::now() < asked.again
+    });
+    if fresh && !c.session_changed() {
+        return Ok(false);
+    }
+    let present = here.present.accounts_in(c);
+    let mut left_out = present.clone();
+    if !here.carried.is_empty() {
+        // A switch from CardDAV left the address books of those mailboxes too.
+        left_out.retain(|account| !mailboxes.contains_key(account));
+    }
+    let properties = json!(["id", "name", "isSubscribed"]);
+    let mut listed = listed_by_others(c, &SHARES, &left_out, properties).await;
+    let waiting = turn_on_again(c, &mut listed, &here.carried).await;
+    // A mailbox opened here brings its contacts once its mail first synced,
+    // and those that sync here already stay until then.
+    let sync_here = |account: &String| {
+        let mut others = others.iter();
+        !present.contains(account)
+            && (!mailboxes.contains_key(account)
+                || others.any(|theirs| theirs.remote_account_id == *account))
+    };
+    listed.silent.retain(&sync_here);
+    let accounts = listed
+        .shared
+        .into_iter()
+        .filter(|(account, books)| sync_here(account) && books.iter().any(subscribed))
+        .map(|(account, _)| account)
+        .collect();
+    let known: Vec<Sharer> = others.iter().filter_map(ContactAccount::sharer).collect();
+    let (mut sharing, named) = sharers(c, &SHARES, accounts, &known).await;
+    // Whoever's account couldn't say shares what they did.
+    let all = named && listed.silent.is_empty() && waiting.is_empty();
+    sharing.extend(
+        known
+            .into_iter()
+            .filter(|theirs| listed.silent.contains(&theirs.remote_account_id)),
+    );
+    let sharing: Vec<SharersAccount> = sharing
+        .into_iter()
+        .map(|sharer| SharersAccount {
+            remote_name: session_name(c, &sharer.remote_account_id),
+            sharer,
+        })
+        .collect();
+    // A mailbox's contacts sync in a worker of its own, which settles what was
+    // kept of them.
+    let (mut settled, mut in_mailboxes) = (Vec::new(), HashSet::new());
+    let carried = here.carried.iter();
+    for chosen in carried.filter(|chosen| !waiting.contains(chosen)) {
+        let mut theirs = mailboxes.iter();
+        match theirs.find(|(account, _)| left_of(chosen, session_name(c, account).as_ref())) {
+            Some((_, mailbox)) => {
+                in_mailboxes.insert(*mailbox);
+            }
+            None => settled.push(chosen.url.clone()),
+        }
+    }
+    let before = here;
+    let left = ctx
+        .db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            // It changed meanwhile, as when the user turned one on or off,
+            // and the server may have answered without that.
+            if Here::of(&tx, account_id)? != before {
+                return Ok(None);
+            }
+            let mut changed = repo::jmap_contacts::keep_others(&tx, account_id, &sharing)?;
+            repo::jmap_contacts::keep_carried(&tx, account_id, &waiting)?;
+            for url in &settled {
+                changed |= repo::jmap_contacts::settle_carried(&tx, account_id, url)?;
+            }
+            let here = Here::of(&tx, account_id)?;
+            tx.commit()?;
+            Ok(Some((here, changed)))
+        })
+        .await?;
+    for mailbox in in_mailboxes {
+        ctx.sync_contacts(mailbox).await;
+    }
+    let Some((here, changed)) = left else {
+        *asked = None;
+        return Ok(false);
+    };
+    *asked = Some(Asked {
+        here,
+        mailboxes,
+        again: Instant::now() + if all { OTHERS_REFRESH } else { OTHERS_RETRY },
+    });
+    Ok(changed)
+}
+
+/// Whether what a switch from CardDAV left is of an address book in the
+/// account that its server calls `owner`.
+fn left_of(carried: &Carried, owner: Option<&String>) -> bool {
+    owner.is_some_and(|owner| belongs_to(&carried.url, std::slice::from_ref(owner)))
+}
+
+/// Subscribes the user of the session `c` to the address books of others
+/// that showed here over CardDAV before a switch to its server, as `carried`
+/// has them. They are found among those `listed`, which then has them so, by
+/// whose they are and their names. One that the server refuses, or no longer
+/// has, is given up. Returns those that wait for another time: whoever's
+/// account can't answer now, or while the session is outdated, isn't in it or
+/// is there without contacts.
+async fn turn_on_again(
+    c: &ConnectedClient,
+    listed: &mut ListedByOthers,
+    carried: &[Carried],
+) -> Vec<Carried> {
+    let of = |account: &str| -> Vec<Carried> {
+        let owner = session_name(c, account);
+        let left = carried
+            .iter()
+            .filter(|chosen| left_of(chosen, owner.as_ref()));
+        left.cloned().collect()
+    };
+    let silent = listed.silent.iter();
+    let mut waiting: Vec<Carried> = silent.flat_map(|account| of(account)).collect();
+    if c.session_changed() {
+        // Its owner may have begun to share it since. Cyrus lists an account
+        // that shares something else without contacts.
+        let own = remote_account(c);
+        let owners: Vec<String> = {
+            let session = c.client.session();
+            let has_contacts = |id: &String| {
+                let account = session.account(id);
+                account.is_some_and(|account| account.capability(CAPABILITY).is_some())
+            };
+            session
+                .accounts()
+                .filter(|id| Some(*id) != own.as_ref() && has_contacts(id))
+                .filter_map(|id| session_name(c, id))
+                .collect()
+        };
+        let unlisted = carried
+            .iter()
+            .filter(|chosen| !belongs_to(&chosen.url, &owners));
+        waiting.extend(unlisted.cloned());
+    }
+    for (account, books) in &mut listed.shared {
+        let chosen = of(account);
+        let found = by_name(
+            &chosen,
+            books,
+            |one| &one.name,
+            |book| book["name"].as_str(),
+        );
+        let off: Vec<(&Carried, &str)> = found
+            .into_iter()
+            .filter(|(_, book)| !subscribed(book))
+            .filter_map(|(chosen, book)| Some((chosen, book["id"].as_str()?)))
+            .collect();
+        let ids: Vec<&str> = off.iter().map(|(_, id)| *id).collect();
+        match subscribe(c, &SHARES, account, &ids).await {
+            Some(taken) => {
+                for book in books.iter_mut() {
+                    if book["id"].as_str().is_some_and(|id| taken.contains(id)) {
+                        book["isSubscribed"] = json!(true);
+                    }
+                }
+            }
+            None => waiting.extend(off.into_iter().map(|(chosen, _)| chosen.clone())),
+        }
+    }
+    waiting
+}
+
+/// The address books that the user of the account `account_id`, whose session
+/// is `c`, can manage on its server: the account's own, and those that others
+/// share with the user, whose own contacts aren't here.
+pub(crate) async fn address_books(
+    db: &Db,
+    account_id: i64,
+    c: &ConnectedClient,
+) -> Result<JmapAddressBooks> {
     let remote = remote_account(c).ok_or_else(not_offered)?;
     let get = json!({"accountId": remote, "ids": null});
     let answer = c
@@ -277,19 +818,110 @@ pub(crate) async fn address_books(c: &ConnectedClient) -> Result<JmapAddressBook
         .await
         .map_err(client::map_error)?
         .remove(0);
-    Ok(managed_books(c, &remote, objects(answer, BOOKS.get)?))
+    let own = objects(answer, BOOKS.get)?;
+    let others = shared_by_others(db, account_id, c).await?;
+    Ok(managed_books(c, &remote, own, others))
 }
 
-/// Makes `change` to the account's address books on its server, and lists
-/// them as they are then. Cards follow at the account's next sync, which
-/// sees the change as one made elsewhere: it lists the cards of an address
-/// book the user subscribes to again, and drops those that went with one.
+/// Makes `change` to the account's address books on its server, or to those
+/// of `sharer`, the account there of someone who shares them with the user,
+/// and lists them all as [`address_books`] does, as they are then. Cards
+/// follow at the account's next sync, which sees the change as one made
+/// elsewhere: it lists the cards of an address book the user subscribes to
+/// again, and drops those that went with one. Turning on the first of
+/// someone's address books, or turning off the last, has their contacts sync
+/// here or go. Returns whether what is here changed so.
 pub(crate) async fn change_address_books(
+    db: &Db,
+    account_id: i64,
     c: &ConnectedClient,
+    sharer: Option<&str>,
     change: &AddressBookChange,
-) -> Result<JmapAddressBooks> {
-    const SET: &str = "AddressBook/set";
+) -> Result<(bool, JmapAddressBooks)> {
     let remote = remote_account(c).ok_or_else(not_offered)?;
+    // Read first, so that nothing the server took ends in an error.
+    let mut others = shared_by_others(db, account_id, c).await?;
+    // A switch left a mailbox's with the account that opens it.
+    let switched = match sharer {
+        Some(sharer) => Some((account_id, sharer.to_owned())),
+        None if c.shared => opener(db, account_id).await?.zip(Some(remote.clone())),
+        None => None,
+    };
+    let (own, theirs) = match sharer {
+        None => (set_books(c, &remote, change).await?, None),
+        Some(sharer) => {
+            let theirs = others
+                .iter_mut()
+                .find(|(theirs, _)| theirs.remote_account_id == sharer)
+                .ok_or_else(|| CoreError::NotFound("address book".into()))?;
+            let get = json!({"accountId": remote, "ids": null});
+            let own = c
+                .calls(&USING, vec![(BOOKS.get, get)])
+                .await
+                .map_err(client::map_error)?
+                .remove(0);
+            let own = objects(own, BOOKS.get)?;
+            theirs.1 = set_books(c, sharer, change).await?;
+            (own, Some(theirs.clone()))
+        }
+    };
+    let changed_book = match change {
+        AddressBookChange::Create { .. } => None,
+        AddressBookChange::Rename { id, .. }
+        | AddressBookChange::Subscribe { id, .. }
+        | AddressBookChange::MakeDefault { id }
+        | AddressBookChange::Delete { id } => Some(id.as_str()),
+    };
+    let listed = theirs.as_ref().map_or(&own, |(_, books)| books);
+    // By its name, which a switch from CardDAV left too. One that was renamed
+    // now is another one there.
+    let name = listed
+        .iter()
+        .find(|book| book["id"].as_str() == changed_book)
+        .and_then(|book| book["name"].as_str())
+        .map(|name| name.trim().to_owned());
+    let syncs = listed.iter().any(subscribed);
+    let theirs = theirs.map(|(sharer, _)| SharersAccount {
+        remote_name: session_name(c, &sharer.remote_account_id),
+        sharer,
+    });
+    let switched = switched.map(|(by, account)| (by, session_name(c, &account)));
+    let in_mailbox = c.shared;
+    let changed = db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut changed = false;
+            if let Some(theirs) = &theirs {
+                changed = repo::jmap_contacts::keep_other(&tx, account_id, theirs, syncs)?;
+            }
+            // What a switch from CardDAV left of it no longer counts.
+            if let Some((by, owner)) = switched {
+                let (settled, waiting): (Vec<Carried>, Vec<Carried>) =
+                    repo::jmap_contacts::others_carried(&tx, by)?
+                        .into_iter()
+                        .partition(|chosen| {
+                            Some(&chosen.name) == name.as_ref() && left_of(chosen, owner.as_ref())
+                        });
+                repo::jmap_contacts::keep_carried(&tx, by, &waiting)?;
+                // A mailbox's next sync settles what was kept of its.
+                for chosen in settled.iter().filter(|_| !in_mailbox) {
+                    changed |= repo::jmap_contacts::settle_carried(&tx, by, &chosen.url)?;
+                }
+            }
+            tx.commit()?;
+            Ok(changed)
+        })
+        .await?;
+    Ok((changed, managed_books(c, &remote, own, others)))
+}
+
+/// Makes `change` to the address books in the server's account `remote`, and
+/// lists them as they are then.
+async fn set_books(
+    c: &ConnectedClient,
+    remote: &str,
+    change: &AddressBookChange,
+) -> Result<Vec<Value>> {
     let mut set = Map::new();
     set.insert("accountId".into(), json!(remote));
     // The key the server answers for the change under, and where.
@@ -324,12 +956,15 @@ pub(crate) async fn change_address_books(
     };
     let get = json!({"accountId": remote, "ids": null});
     let mut answers = c
-        .calls(&USING, vec![(SET, Value::Object(set)), (BOOKS.get, get)])
+        .calls(
+            &USING,
+            vec![(BOOK_SET, Value::Object(set)), (BOOKS.get, get)],
+        )
         .await
         .map_err(client::map_error)?
         .into_iter();
     let mut answer = || answers.next().expect("calls answers every call");
-    let response = done(answer(), SET)?;
+    let response = done(answer(), BOOK_SET)?;
     if !answered.is_empty() && !took(&response, answered, key) {
         let error = ["notCreated", "notUpdated", "notDestroyed"]
             .iter()
@@ -350,22 +985,114 @@ pub(crate) async fn change_address_books(
         }
         return Err(CoreError::Jmap(reason(error)));
     }
-    Ok(managed_books(c, &remote, objects(answer(), BOOKS.get)?))
+    objects(answer(), BOOKS.get)
+}
+
+/// The address books that others share with the user of the account
+/// `account_id`, whose session is `c`, but for those of anyone whose own
+/// contacts are here. Those of anyone whose account can't say now are as they
+/// last synced.
+async fn shared_by_others(
+    db: &Db,
+    account_id: i64,
+    c: &ConnectedClient,
+) -> Result<Vec<(Sharer, Vec<Value>)>> {
+    // What is shared with the user is the business of the account that opens
+    // a shared mailbox.
+    if c.shared {
+        return Ok(Vec::new());
+    }
+    let mut left_out = db
+        .read(move |conn| Present::of(conn, account_id))
+        .await?
+        .accounts_in(c);
+    left_out.extend(opened_mailboxes(db, account_id).await?.into_keys());
+    let ListedByOthers { shared, silent } =
+        listed_by_others(c, &SHARES, &left_out, Value::Null).await;
+    let (known, last) = db
+        .read(move |conn| {
+            let mut known = Vec::new();
+            let mut last = Vec::new();
+            for theirs in repo::jmap_contacts::others(conn, account_id)? {
+                let Some(sharer) = theirs.sharer() else {
+                    continue;
+                };
+                known.push(sharer.clone());
+                if silent.contains(&sharer.remote_account_id) {
+                    let books = repo::jmap_contacts::books(conn, theirs.id)?;
+                    last.push((sharer, books.iter().map(as_listed).collect()));
+                }
+            }
+            Ok((known, last))
+        })
+        .await?;
+    let (accounts, books): (Vec<_>, Vec<_>) = shared.into_iter().unzip();
+    let (sharers, _) = sharers(c, &SHARES, accounts, &known).await;
+    Ok(sharers.into_iter().zip(books).chain(last).collect())
 }
 
 fn not_offered() -> CoreError {
     CoreError::NotFound("the server no longer offers contacts".into())
 }
 
-/// Address books as the user manages them, in the order RFC 9610 section 2
-/// gives: by `sortOrder`, then by name.
-fn managed_books(c: &ConnectedClient, remote: &str, listed: Vec<Value>) -> JmapAddressBooks {
+fn no_longer_kept() -> CoreError {
+    CoreError::NotFound("contacts are no longer kept on this device".into())
+}
+
+/// The user's `own` address books as they manage them, in the server's
+/// account `remote`, and those of `others`, by whose they are.
+fn managed_books(
+    c: &ConnectedClient,
+    remote: &str,
+    own: Vec<Value>,
+    others: Vec<(Sharer, Vec<Value>)>,
+) -> JmapAddressBooks {
+    let may_create = may_create_books(c, remote);
+    let mut others: Vec<SharedAddressBooks> = others
+        .into_iter()
+        .filter(|(_, books)| !books.is_empty())
+        .map(|(sharer, books)| {
+            let mut books = in_order(&books, true);
+            // Their default is the one for their own new contacts.
+            for book in &mut books {
+                book.is_default = false;
+            }
+            SharedAddressBooks {
+                remote_account_id: sharer.remote_account_id,
+                owner: sharer.owner,
+                books,
+            }
+        })
+        .collect();
+    others.sort_by_cached_key(|theirs| {
+        (
+            theirs.owner.name.to_lowercase(),
+            theirs.remote_account_id.clone(),
+        )
+    });
+    JmapAddressBooks {
+        may_create,
+        // A server without `isDefault` doesn't know `onSuccessSetIsDefault`
+        // either, and refuses a set with it. The default of a shared mailbox
+        // is a team's to choose, whose members may create address books
+        // there too, and another person's alone.
+        has_default: (!c.shared || may_create)
+            && own.iter().any(|value| value["isDefault"].is_boolean()),
+        // Those of a shared mailbox are whoever's it is, too.
+        books: in_order(&own, c.shared),
+        others,
+    }
+}
+
+/// Address books in the order RFC 9610 section 2 gives: by `sortOrder`, then
+/// by name. Others have access to them when `shared`, or when they are shared
+/// with someone.
+fn in_order(listed: &[Value], shared: bool) -> Vec<JmapAddressBook> {
     let mut books = listed
         .iter()
         .filter_map(|value| {
             let book = book(value)?;
-            // Those of a shared mailbox are whoever's it is, too.
-            let shared = c.shared
+            let shared = shared
                 || value["shareWith"]
                     .as_object()
                     .is_some_and(|principals| !principals.is_empty());
@@ -384,17 +1111,7 @@ fn managed_books(c: &ConnectedClient, remote: &str, listed: Vec<Value>) -> JmapA
         })
         .collect::<Vec<_>>();
     books.sort_by_cached_key(|(order, book)| (*order, book.name.to_lowercase(), book.id.clone()));
-    let may_create = may_create_books(c, remote);
-    JmapAddressBooks {
-        may_create,
-        // A server without `isDefault` doesn't know `onSuccessSetIsDefault`
-        // either, and refuses a set with it. The default of a shared mailbox
-        // is a team's to choose, whose members may create address books
-        // there too, and another person's alone.
-        has_default: (!c.shared || may_create)
-            && listed.iter().any(|value| value["isDefault"].is_boolean()),
-        books: books.into_iter().map(|(_, book)| book).collect(),
-    }
+    books.into_iter().map(|(_, book)| book).collect()
 }
 
 /// Whether the user may create address books in the server's account
@@ -469,35 +1186,136 @@ enum Outcome {
     Refused(i64, String),
 }
 
-/// One account's contacts on its server.
+/// Contacts in one account on the server, `remote`: the user's own or those
+/// that someone shares with them, by their [`ContactAccount::id`].
 struct Source<'a> {
     ctx: &'a SyncCtx,
     account_id: i64,
     c: &'a ConnectedClient,
+    id: i64,
     remote: &'a str,
+    /// Whether the account is someone else's, who may share only some of its
+    /// address books, as a shared mailbox's is too.
+    shared: bool,
     page: usize,
+    /// Whether contacts here changed so far.
+    changed: AtomicBool,
 }
 
-impl Source<'_> {
+impl<'a> Source<'a> {
+    fn new(
+        ctx: &'a SyncCtx,
+        account_id: i64,
+        c: &'a ConnectedClient,
+        id: i64,
+        remote: &'a str,
+        shared: bool,
+    ) -> Self {
+        Self {
+            ctx,
+            account_id,
+            c,
+            id,
+            remote,
+            shared,
+            page: page_size(c),
+            changed: AtomicBool::new(false),
+        }
+    }
+
     async fn calls(&self, calls: Vec<(&str, Value)>) -> Result<Vec<Answer>> {
         self.c.calls(&USING, calls).await.map_err(client::map_error)
+    }
+
+    /// Makes `change` to what this device has of them, all or nothing, while
+    /// it keeps them for the account: someone else's may go as they sync.
+    async fn write<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (id, account_id) = (self.id, self.account_id);
+        self.ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let kept = repo::jmap_contacts::get(&tx, id)?;
+                if kept.is_none_or(|kept| kept.account_id != account_id) {
+                    return Err(no_longer_kept());
+                }
+                let result = change(&tx)?;
+                tx.commit()?;
+                Ok(result)
+            })
+            .await
+    }
+
+    /// As [`Self::write`], for a `change` that tells whether contacts
+    /// changed.
+    async fn change(
+        &self,
+        change: impl FnOnce(&Connection) -> Result<bool> + Send + 'static,
+    ) -> Result<bool> {
+        let changed = self.write(change).await?;
+        self.changed.fetch_or(changed, Ordering::Relaxed);
+        Ok(changed)
+    }
+
+    /// Brings them up to date with the server, and uploads the changes made
+    /// here. Returns whether contacts changed.
+    async fn sync(&self) -> std::result::Result<bool, Failed> {
+        self.exchange().await.map_err(|error| Failed {
+            error,
+            changed: self.changed.load(Ordering::Relaxed),
+        })
+    }
+
+    async fn exchange(&self) -> Result<bool> {
+        let mut changed = self.pull().await?;
+        let mut tried = HashSet::new();
+        for _ in 0..MAX_UPLOADS {
+            match self.push(&mut tried).await? {
+                Pushed::Nothing => return Ok(changed),
+                Pushed::Sent {
+                    taken,
+                    changed: recorded,
+                } => {
+                    // The server may have stored the changes differently.
+                    if taken {
+                        self.pull().await?;
+                    }
+                    return Ok(changed || taken || recorded);
+                }
+                // Changes that went up before are read back with the others.
+                Pushed::Outdated => {
+                    self.pull().await?;
+                    changed = true;
+                }
+            }
+        }
+        Err(CoreError::Jmap(
+            "ContactCard/set kept finding the cards changed; retrying later".into(),
+        ))
     }
 
     /// Brings the address books and cards up to date with the server.
     /// Returns whether contacts changed.
     async fn pull(&self) -> Result<bool> {
-        let account_id = self.account_id;
-        let state = self
+        let (id, account_id) = (self.id, self.account_id);
+        let (states, left) = self
             .ctx
             .db
-            .read(move |conn| repo::jmap_contacts::account(conn, account_id))
-            .await?
-            .ok_or_else(|| CoreError::Jmap("the account's contacts are no longer kept".into()))?;
-        let (Some(book_state), Some(card_state)) = (state.book_state, state.card_state) else {
-            // The first sync, or one after a listing that didn't finish,
-            // lists everything.
+            .read(move |conn| {
+                let theirs = repo::jmap_contacts::get(conn, id)?.ok_or_else(no_longer_kept)?;
+                let owner = theirs.remote_name.as_deref();
+                let left = repo::jmap_contacts::left_over(conn, account_id, owner)?;
+                Ok((theirs.book_state.zip(theirs.card_state), left))
+            })
+            .await?;
+        let Some((book_state, card_state)) = states.filter(|_| left.is_empty()) else {
+            // The first sync, one after a listing that didn't finish, or one
+            // that may have something left over lists everything.
             let (changed, _) = self.store_books(self.list_books().await?, true).await?;
-            return Ok(self.list_cards().await? || changed);
+            return Ok(self.list_cards(left).await? || changed);
         };
         // One request asks for the changes of both.
         let mut calls = self.change_calls(&BOOKS, &book_state, 0);
@@ -515,9 +1333,9 @@ impl Source<'_> {
             // came here with them (see `store_books`).
             Some(cards) if !widened => match self.follow_cards(card_state, cards).await? {
                 Some(changed) => changed,
-                None => self.list_cards().await?,
+                None => self.list_cards(left).await?,
             },
-            _ => self.list_cards().await?,
+            _ => self.list_cards(left).await?,
         };
         Ok(changed)
     }
@@ -528,42 +1346,49 @@ impl Source<'_> {
     /// (RFC 8620 section 5.3). A change it refused goes again next time;
     /// `tried` holds those this sync sent already.
     async fn push(&self, tried: &mut HashSet<i64>) -> Result<Pushed> {
-        let account_id = self.account_id;
+        let id = self.id;
         let state = self
             .ctx
             .db
-            .read(move |conn| repo::jmap_contacts::account(conn, account_id))
+            .read(move |conn| repo::jmap_contacts::get(conn, id))
             .await?
-            .and_then(|account| account.card_state);
+            .and_then(|contacts| contacts.card_state);
         let Some(state) = state else {
             return Ok(Pushed::Nothing);
         };
         let mut state = Some(state);
         let (limit, budget) = set_limits(self.c);
         let before_rfc = before_rfc_9610(self.c, self.remote);
-        let mut pushed = Pushed::Nothing;
+        let shared = self.shared;
+        let settled = self
+            .change(move |tx| repo::jmap_contacts::settle_refused(tx, id, shared))
+            .await?;
+        let mut pushed = if settled {
+            Pushed::Sent {
+                taken: false,
+                changed: true,
+            }
+        } else {
+            Pushed::Nothing
+        };
         loop {
             let skipped = tried.iter().copied().collect::<Vec<_>>();
             let (uploads, one_book) = self
-                .ctx
-                .db
-                .write(move |conn| {
-                    let tx = conn.transaction()?;
+                .write(move |tx| {
                     let mut uploads = Vec::new();
-                    for upload in repo::jmap_contacts::pending_uploads(
-                        &tx, account_id, &skipped, limit, budget,
-                    )? {
+                    for upload in
+                        repo::jmap_contacts::pending_uploads(tx, id, &skipped, limit, budget)?
+                    {
                         let book = match upload.remote_id {
                             Some(_) => None,
-                            None => repo::jmap_contacts::creation_book(&tx, account_id, upload.id)?,
+                            None => repo::jmap_contacts::creation_book(tx, id, upload.id)?,
                         };
                         uploads.push((upload, book));
                     }
                     // Its cards show how the server names their address
                     // book, and its capability tells before it has any.
                     let one_book =
-                        repo::jmap_contacts::names_one_book(&tx, account_id)?.unwrap_or(before_rfc);
-                    tx.commit()?;
+                        repo::jmap_contacts::names_one_book(tx, id)?.unwrap_or(before_rfc);
                     Ok((uploads, one_book))
                 })
                 .await?;
@@ -772,21 +1597,17 @@ impl Source<'_> {
             .iter()
             .map(|(sending, error)| refusal(sending, error))
             .collect::<Vec<_>>();
-        let account_id = self.account_id;
+        let contacts = self.id;
         let refused = self
-            .ctx
-            .db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
+            .change(move |tx| {
                 let mut refused = false;
                 for outcome in outcomes {
                     if let Outcome::Refused(id, reason) = outcome
-                        && repo::jmap_contacts::is_new(&tx, account_id, id)?
+                        && repo::jmap_contacts::is_new(tx, contacts, id)?
                     {
-                        refused |= repo::jmap_contacts::refused(&tx, id, &reason)?;
+                        refused |= repo::jmap_contacts::refused(tx, id, &reason)?;
                     }
                 }
-                tx.commit()?;
                 Ok(refused)
             })
             .await?;
@@ -799,45 +1620,39 @@ impl Source<'_> {
         if outcomes.is_empty() {
             return Ok(false);
         }
-        let account_id = self.account_id;
-        self.ctx
-            .db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                let mut changed = false;
-                for outcome in outcomes {
-                    changed |= match outcome {
-                        Outcome::Uploaded {
+        let contacts = self.id;
+        self.change(move |tx| {
+            let mut changed = false;
+            for outcome in outcomes {
+                changed |= match outcome {
+                    Outcome::Uploaded {
+                        id,
+                        revision,
+                        remote_id,
+                        card,
+                    } => {
+                        repo::jmap_contacts::uploaded(
+                            tx,
                             id,
                             revision,
-                            remote_id,
-                            card,
-                        } => {
-                            repo::jmap_contacts::uploaded(
-                                &tx,
-                                id,
-                                revision,
-                                &remote_id,
-                                &Value::Object(card).to_string(),
-                            )?;
-                            true
-                        }
-                        Outcome::Destroyed(id) => {
-                            repo::jmap_contacts::destroyed(&tx, id)?;
-                            true
-                        }
-                        Outcome::Gone(remote_id) => {
-                            repo::jmap_contacts::remove_card(&tx, account_id, &remote_id)?
-                        }
-                        Outcome::Refused(id, reason) => {
-                            repo::jmap_contacts::refused(&tx, id, &reason)?
-                        }
-                    };
-                }
-                tx.commit()?;
-                Ok(changed)
-            })
-            .await
+                            &remote_id,
+                            &Value::Object(card).to_string(),
+                        )?;
+                        true
+                    }
+                    Outcome::Destroyed(id) => {
+                        repo::jmap_contacts::destroyed(tx, id)?;
+                        true
+                    }
+                    Outcome::Gone(remote_id) => {
+                        repo::jmap_contacts::remove_card(tx, contacts, &remote_id)?
+                    }
+                    Outcome::Refused(id, reason) => repo::jmap_contacts::refused(tx, id, &reason)?,
+                };
+            }
+            Ok(changed)
+        })
+        .await
     }
 
     /// A /changes call of `kind` since `since` and gets of what it created
@@ -874,34 +1689,32 @@ impl Source<'_> {
             ..
         } = books;
         let books = objects.iter().filter_map(book).collect::<Vec<_>>();
-        let account_id = self.account_id;
-        self.ctx
-            .db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                let put = repo::jmap_contacts::put_books(&tx, account_id, &books)?;
-                let removed = if listed {
-                    let ids = books
-                        .iter()
-                        .map(|book| book.remote_id.clone())
-                        .collect::<Vec<_>>();
-                    repo::jmap_contacts::remove_books(&tx, account_id, &ids, true)?
-                } else {
-                    repo::jmap_contacts::remove_books(&tx, account_id, &destroyed, false)?
-                };
-                repo::jmap_contacts::relink_cards(&tx, account_id)?;
-                let hidden = repo::jmap_contacts::remove_unsubscribed(&tx, account_id)?;
-                repo::jmap_contacts::set_book_state(&tx, account_id, &state)?;
-                // A listing finds those cards, and until one finishes, the
-                // syncs after list them again.
-                let widened = !put.arrived.is_subset(&created);
-                if widened {
-                    repo::jmap_contacts::set_card_state(&tx, account_id, None)?;
-                }
-                tx.commit()?;
-                Ok((put.changed || removed || hidden, widened))
-            })
-            .await
+        let id = self.id;
+        let stored = self.write(move |tx| {
+            let put = repo::jmap_contacts::put_books(tx, id, &books)?;
+            let removed = if listed {
+                let ids = books
+                    .iter()
+                    .map(|book| book.remote_id.clone())
+                    .collect::<Vec<_>>();
+                repo::jmap_contacts::remove_books(tx, id, &ids, true)?
+            } else {
+                repo::jmap_contacts::remove_books(tx, id, &destroyed, false)?
+            };
+            repo::jmap_contacts::relink_cards(tx, id)?;
+            let hidden = repo::jmap_contacts::remove_unsubscribed(tx, id)?;
+            repo::jmap_contacts::set_book_state(tx, id, &state)?;
+            // A listing finds those cards, and until one finishes, the
+            // syncs after list them again.
+            let widened = !put.arrived.is_subset(&created);
+            if widened {
+                repo::jmap_contacts::set_card_state(tx, id, None)?;
+            }
+            Ok((put.changed || removed || hidden, widened))
+        });
+        let (changed, widened) = stored.await?;
+        self.changed.fetch_or(changed, Ordering::Relaxed);
+        Ok((changed, widened))
     }
 
     /// Applies changes of cards since `since`, and follows those after
@@ -941,9 +1754,11 @@ impl Source<'_> {
     }
 
     /// Lists every card in pages, starting over when the listing changes
-    /// underneath, and removes those the server no longer has. The state
+    /// underneath, and removes those the server no longer has. So goes what
+    /// none of them took over of the address books `left`, which were left
+    /// over when it began (see [`repo::jmap_contacts::left_over`]). The state
     /// is read first, so changes made while paging come next time.
-    async fn list_cards(&self) -> Result<bool> {
+    async fn list_cards(&self, left: Vec<String>) -> Result<bool> {
         let mut changed = false;
         'restart: for _ in 0..MAX_LISTING_RESTARTS {
             let mut listed: Vec<String> = Vec::new();
@@ -1004,21 +1819,18 @@ impl Source<'_> {
                 if listed.len() as u64 != total {
                     continue 'restart;
                 }
-                let account_id = self.account_id;
+                let (id, shared) = (self.id, self.shared);
                 let state = state.take().expect("read with the first page");
                 let pruned = self
-                    .ctx
-                    .db
-                    .write(move |conn| {
-                        let tx = conn.transaction()?;
-                        let mut pruned = false;
-                        for card in
-                            repo::jmap_contacts::card_ids(&tx, account_id)?.difference(&listed)
-                        {
-                            pruned |= repo::jmap_contacts::remove_card(&tx, account_id, card)?;
+                    .change(move |tx| {
+                        let mut pruned = repo::jmap_contacts::settle_refused(tx, id, shared)?;
+                        for url in &left {
+                            pruned |= repo::jmap_contacts::drop_kept_from(tx, url)?;
                         }
-                        repo::jmap_contacts::set_card_state(&tx, account_id, Some(&state))?;
-                        tx.commit()?;
+                        for card in repo::jmap_contacts::card_ids(tx, id)?.difference(&listed) {
+                            pruned |= repo::jmap_contacts::remove_card(tx, id, card)?;
+                        }
+                        repo::jmap_contacts::set_card_state(tx, id, Some(&state))?;
                         Ok(pruned)
                     })
                     .await?;
@@ -1078,8 +1890,9 @@ impl Source<'_> {
         let Some(id) = card.get("id").and_then(Value::as_str).map(str::to_owned) else {
             return Ok(None);
         };
+        let books = card_books(&card);
         let photo = match photo_blob(&card) {
-            Some(blob) => self.photo(&id, blob).await?,
+            Some(blob) => self.photo(&id, &books, blob).await?,
             None => None,
         };
         let converted = convert(&card, photo.as_ref());
@@ -1087,24 +1900,39 @@ impl Source<'_> {
             tracing::warn!(account_id, card = %id, %error, "JMAP contact card unreadable");
         }
         Ok(Some(Prepared {
-            books: card_books(&card),
+            books,
             card: Value::Object(card).to_string(),
             id,
             converted,
         }))
     }
 
-    /// The photo of card `id` as data, from the version this device keeps
-    /// when it has the same blob, or else downloaded. `None` when the
-    /// server no longer has it or it's too large to keep.
-    async fn photo(&self, id: &str, blob: PhotoBlob<'_>) -> Result<Option<Photo>> {
-        let account_id = self.account_id;
-        let remote_id = id.to_owned();
+    /// The photo of card `id`, which is in `books`, as data, from the version
+    /// this device keeps when it has the same blob, or else downloaded.
+    /// `None` when the card doesn't show here, the server no longer has the
+    /// photo, or it's too large to keep.
+    async fn photo(
+        &self,
+        id: &str,
+        books: &[String],
+        blob: PhotoBlob<'_>,
+    ) -> Result<Option<Photo>> {
+        let (contacts, shared) = (self.id, self.shared);
+        let (remote_id, books) = (id.to_owned(), books.to_owned());
         let versions = self
             .ctx
             .db
-            .read(move |conn| repo::jmap_contacts::shown_versions(conn, account_id, &remote_id))
+            .read(move |conn| {
+                let shown = ShownBooks::of(conn, contacts, shared)?.show(&books)
+                    || repo::jmap_contacts::has_change(conn, contacts, &remote_id)?;
+                shown
+                    .then(|| repo::jmap_contacts::shown_versions(conn, contacts, &remote_id))
+                    .transpose()
+            })
             .await?;
+        let Some(versions) = versions else {
+            return Ok(None);
+        };
         let kept = versions.iter().find_map(|(card, document)| {
             let card = serde_json::from_str::<Value>(card).ok()?;
             (card["media"][blob.key]["blobId"].as_str() == Some(blob.id))
@@ -1148,51 +1976,41 @@ impl Source<'_> {
         if cards.is_empty() && destroyed.is_empty() && state.is_none() {
             return Ok(false);
         }
-        let account_id = self.account_id;
-        self.ctx
-            .db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                let subscribed = repo::jmap_contacts::subscribed_books(&tx, account_id)?;
-                let known = repo::jmap_contacts::known_books(&tx, account_id)?;
-                let mut changed = false;
-                for id in &destroyed {
-                    changed |= repo::jmap_contacts::remove_card(&tx, account_id, id)?;
-                }
-                for Prepared {
-                    id,
-                    books,
-                    card,
-                    converted,
-                } in &cards
-                {
-                    // An address book this device doesn't know yet is new,
-                    // and the user's own new ones are subscribed to. A
-                    // change still goes to a card the user doesn't see.
-                    let shown = books
-                        .iter()
-                        .any(|book| subscribed.contains(book) || !known.contains(book))
-                        || repo::jmap_contacts::has_change(&tx, account_id, id)?;
-                    changed |= if shown {
-                        repo::jmap_contacts::put_card(
-                            &tx,
-                            account_id,
-                            id,
-                            card,
-                            books,
-                            converted.as_ref().map_err(String::as_str),
-                        )?
-                    } else {
-                        repo::jmap_contacts::remove_card(&tx, account_id, id)?
-                    };
-                }
-                if let Some(state) = &state {
-                    repo::jmap_contacts::set_card_state(&tx, account_id, Some(state))?;
-                }
-                tx.commit()?;
-                Ok(changed)
-            })
-            .await
+        let (contacts, shared) = (self.id, self.shared);
+        self.change(move |tx| {
+            let here = ShownBooks::of(tx, contacts, shared)?;
+            let mut changed = false;
+            for id in &destroyed {
+                changed |= repo::jmap_contacts::remove_card(tx, contacts, id)?;
+            }
+            for Prepared {
+                id,
+                books,
+                card,
+                converted,
+            } in &cards
+            {
+                // A change still goes to a card the user doesn't see.
+                let shown = here.show(books) || repo::jmap_contacts::has_change(tx, contacts, id)?;
+                changed |= if shown {
+                    repo::jmap_contacts::put_card(
+                        tx,
+                        contacts,
+                        id,
+                        card,
+                        books,
+                        converted.as_ref().map_err(String::as_str),
+                    )?
+                } else {
+                    repo::jmap_contacts::remove_card(tx, contacts, id)?
+                };
+            }
+            if let Some(state) = &state {
+                repo::jmap_contacts::set_card_state(tx, contacts, Some(state))?;
+            }
+            Ok(changed)
+        })
+        .await
     }
 }
 
@@ -1508,21 +2326,6 @@ fn refusal(sending: &Sending, error: &Value) -> Outcome {
     }
 }
 
-/// What a refusal of a change shows: the server's description of its
-/// SetError, or else its type.
-fn reason(error: &Value) -> String {
-    error["description"]
-        .as_str()
-        .filter(|description| !description.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            error["type"]
-                .as_str()
-                .map(|kind| format!("the server refused the change: {kind}"))
-        })
-        .unwrap_or_else(|| "the server didn't answer for the change".into())
-}
-
 fn book(value: &Value) -> Option<Book> {
     let rights = &value["myRights"];
     Some(Book {
@@ -1533,5 +2336,18 @@ fn book(value: &Value) -> Option<Book> {
         // Older servers don't have subscriptions, and show every book.
         is_subscribed: value["isSubscribed"].as_bool().unwrap_or(true),
         may_write: rights["mayWrite"].as_bool().unwrap_or(false),
+    })
+}
+
+/// An address book as a server lists it, from what this device keeps of it
+/// (see [`book`]).
+fn as_listed(book: &Book) -> Value {
+    json!({
+        "id": book.remote_id,
+        "name": book.name,
+        "sortOrder": book.sort_order,
+        "isDefault": book.is_default,
+        "isSubscribed": book.is_subscribed,
+        "myRights": {"mayWrite": book.may_write},
     })
 }
