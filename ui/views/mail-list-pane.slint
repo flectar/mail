@@ -27,6 +27,7 @@ import { ReaderUi, ReaderWindows } from "../reader-ui.slint";
 import { MessageSource } from "../message-source.slint";
 import { AfterRemoval } from "../after-removal.slint";
 import { MessageFiles } from "../message-files.slint";
+import { FormFocus } from "../form-focus.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { MailLimits, MailLimitsUi } from "../mail-limits.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
@@ -335,7 +336,11 @@ component MailGroupHeader inherits PressSurface {
     }
     header-hit := TouchArea {
         mouse-cursor: ControlMetrics.press-cursor;
-        clicked => { header-keyboard.focus(); header-keyboard.pointer-activated(); root.toggled(root.group-key); }
+        clicked => {
+            if !FormFocus.leave-keys() { header-keyboard.focus(); }
+            header-keyboard.pointer-activated();
+            root.toggled(root.group-key);
+        }
     }
 }
 
@@ -480,7 +485,20 @@ component EarlierMailRow inherits Rectangle {
 
 // A focus scope only so message shortcuts work from anywhere in the pane.
 export component MailListPane inherits FocusScope {
-    enabled: false;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    // A control of the pane went away with the focus (src/form_focus.rs).
+    callback got-keys();
+    changed has-focus => {
+        if self.has-focus { root.got-keys(); }
+        // Something lies over it.
+        if self.has-focus { self.clear-focus(); }
+    }
+    // A key still held from pressing a button, whose message went, opens and
+    // checks nothing once the list has the keys.
+    capture-key-pressed(event) => {
+        event.repeat && list-keyboard.has-focus && (event.text == Key.Return || event.text == Key.Space) ? accept : reject
+    }
     in property <bool> compact: false;
     // Phones check mail by pulling the list down.
     private property <bool> pull-refreshes: root.compact && PullRefresh.native;
@@ -771,6 +789,20 @@ export component MailListPane inherits FocusScope {
         let row = movement == "previous" ? root.row-above
             : movement == "next" || movement == "current" ? root.row-below : -1;
         return root.listed(row) ? row : -1;
+    }
+
+    // A click on a button of a row acts on that row, and the keys go on from
+    // there. The cursor may be on a row that is out of view, with its ring or
+    // without, which Delete would take.
+    function press-in-row(email: EmailRow, action: string) {
+        let goes = action == "archive" || action == "trash" || action == "delete_permanently";
+        if root.open-message-id() < 0 && (!list-keyboard.focus-visible || !root.cursor-in-view) && (goes || root.keyboard-email-id != email.id) {
+            let below = goes ? MailListNavigation.target(root.list_entries, email.id, "after:next", 1).id : email.id;
+            let above = goes ? MailListNavigation.target(root.list_entries, email.id, "after:previous", 1).id : email.id;
+            root.keyboard-email-id = -1;
+            root.go-on-from(below, above);
+        }
+        root.message_action_for_email(email.id, action);
     }
 
     // Puts the cursor where another list had it, with or without its ring.
@@ -2730,7 +2762,7 @@ export component MailListPane inherits FocusScope {
                                                 count-width: root.count-width;
                                                 mail: mail-data;
                                                 account: mail-row.account-name;
-                                                star => { root.message_action_for_email(mail-data.id, mail-data.starred ? "unstar" : "star"); }
+                                                star => { root.press-in-row(mail-data, mail-data.starred ? "unstar" : "star"); }
                                                 on-accent: MailListMetrics.accent-selection && !root.compact && mail-data.selected && !mail-data.checked;
                                             }
 
@@ -2766,6 +2798,7 @@ export component MailListPane inherits FocusScope {
                                                         height: LayoutMetrics.small-control-height;
 
                                                         if !mail-data.limits.no_starring : IconButton {
+                                                            leaves-keys: true;
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: mail-data.starred
@@ -2777,9 +2810,10 @@ export component MailListPane inherits FocusScope {
                                                             // The text color at the hover step, over the row's own fill.
                                                             hover-background: AppTheme.title.with-alpha(0.075);
                                                             tooltip-text: mail-data.starred ? @tr("Remove star") : @tr("Star message");
-                                                            clicked => { root.message_action_for_email(mail-data.id, mail-data.starred ? "unstar" : "star"); }
+                                                            clicked => { root.press-in-row(mail-data, mail-data.starred ? "unstar" : "star"); }
                                                         }
                                                         if !mail-data.limits.no_marking : IconButton {
+                                                            leaves-keys: true;
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: mail-data.unread
@@ -2790,10 +2824,11 @@ export component MailListPane inherits FocusScope {
                                                             hover-background: AppTheme.title.with-alpha(0.075);
                                                             tooltip-text: mail-data.unread ? @tr("Mark as read") : @tr("Mark as unread");
                                                             clicked => {
-                                                                root.message_action_for_email(mail-data.id, mail-data.unread ? "mark_read" : "mark_unread");
+                                                                root.press-in-row(mail-data, mail-data.unread ? "mark_read" : "mark_unread");
                                                             }
                                                         }
                                                         if mail-row.can-archive : IconButton {
+                                                            leaves-keys: true;
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: Icons.archive;
@@ -2801,9 +2836,10 @@ export component MailListPane inherits FocusScope {
                                                                 ? MailListMetrics.selected-ink : root.secondary-text;
                                                             hover-background: AppTheme.title.with-alpha(0.075);
                                                             tooltip-text: @tr("Archive");
-                                                            clicked => { root.message_action_for_email(mail-data.id, "archive"); }
+                                                            clicked => { root.press-in-row(mail-data, "archive"); }
                                                         }
                                                         if mail-row.can-delete : IconButton {
+                                                            leaves-keys: true;
                                                             ghost: true;
                                                             icon-size: LayoutMetrics.small-icon-size;
                                                             icon: Icons.trash;
@@ -2812,7 +2848,7 @@ export component MailListPane inherits FocusScope {
                                                             hover-background: AppTheme.title.with-alpha(0.075);
                                                             tooltip-text: mail-data.limits.deletes_for_good ? @tr("Delete permanently…") : @tr("Move to trash");
                                                             clicked => {
-                                                                root.message_action_for_email(mail-data.id, MailLimitsUi.delete-action(mail-data.limits));
+                                                                root.press-in-row(mail-data, MailLimitsUi.delete-action(mail-data.limits));
                                                             }
                                                         }
                                                     }

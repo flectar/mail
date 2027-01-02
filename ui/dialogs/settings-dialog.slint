@@ -2028,6 +2028,8 @@ export component SettingsDialog inherits Rectangle {
     changed forms-closed => {
         if !root.overlay-open { root.return-focus(true); }
     }
+    private property <int> keys-lost: FormFocus.keys-lost;
+    changed keys-lost => { if !root.overlay-open { settings-keys.focus(); } }
     function return-focus(to-opener: bool) {
         if !FormFocus.page-returned(to-opener) && to-opener { settings-keys.focus(); }
         returned-check.running = true;

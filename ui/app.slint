@@ -2990,6 +2990,8 @@ export component AppWindow inherits Window {
     // Follows only once a message is up, so not in one go with its opening.
     private property <bool> composer-covers: ComposerUi.open && !ComposerUi.minimized;
     changed composer-covers => { FormFocus.composer-covers = root.composer-covers; }
+    private property <bool> page-has-keys: root.active_view == "mail";
+    changed page-has-keys => { FormFocus.page-has-keys = root.page-has-keys; }
 
     changed theme-mode => {
         Palette.color-scheme = root.theme-mode == "dark" ? ColorScheme.dark

@@ -1,3 +1,4 @@
+import { FormFocus } from "../form-focus.slint";
 import { FormSurface } from "../components/form-surface.slint";
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
@@ -652,6 +653,9 @@ export component FilesView inherits Rectangle {
     // Its forms give the focus back.
     private property <bool> form-open: FilesUi.dialog != "" || root.setup;
     changed form-open => { if !root.form-open { files-focus.focus(); } }
+    // What had the focus is gone, as after a notice.
+    private property <int> keys-lost: FormFocus.keys-lost;
+    changed keys-lost => { if !root.form-open { files-focus.focus(); } }
     files-focus := FocusScope {
         width: parent.width; height: parent.height;
         key-pressed(event) => {

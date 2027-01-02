@@ -2,6 +2,7 @@ import { EmailReader, MailAttachment, MailAttachments } from "../models.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
+import { FormFocus } from "../form-focus.slint";
 import { Button } from "button.slint";
 import { IconButton } from "controls.slint";
 import { FileTypeIcon } from "file-type-icon.slint";
@@ -58,7 +59,7 @@ component AttachmentCard inherits FocusVisibleScope {
     hit := TouchArea {
         mouse-cursor: ControlMetrics.press-cursor;
         clicked => {
-            root.focus();
+            if !FormFocus.leave-keys() { root.focus(); }
             root.pointer-activated();
             root.activate();
         }
@@ -130,6 +131,7 @@ component AttachmentCard inherits FocusVisibleScope {
         width: root.button;
         height: root.button;
         ghost: true;
+        leaves-keys: true;
         icon: Icons.download;
         icon-color: root.secondary-text;
         tooltip-text: @tr("Download");
@@ -225,6 +227,7 @@ export component AttachmentCards inherits Rectangle {
         y: root.open ? floor(root.count / root.per-line) * (root.card-height + root.gap) : 0px;
         width: root.open ? self.content-width : root.more-width;
         height: root.card-height;
+        focus-on-click: false;
         text: root.open ? @tr("Less") : root.more-text(root.count - root.shown);
         accessible-label: root.open ? self.text : @tr("{n} more file" | "{n} more files" % root.count - root.shown);
         clicked => { root.open = !root.open; }

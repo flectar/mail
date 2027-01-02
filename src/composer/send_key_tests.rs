@@ -2,7 +2,7 @@
 //! message's own (#2098). tests/composer_send_key.rs has every field and button.
 
 use super::kept_drafts_tests::setup_with_core;
-use super::tests::{Setup, find_item, on_screen, press_key, settle};
+use super::tests::{Setup, click_button, find_item, on_screen, press_key, settle};
 use super::*;
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::FocusReason;
@@ -120,6 +120,32 @@ fn the_key_sends_from_the_subject() {
 #[test]
 fn the_key_sends_from_the_subject_in_a_window_of_its_own() {
     sends_from(true, "Subject", "");
+}
+
+/// A click on a button above the message takes the cursor from the field, which
+/// makes the address typed there a recipient.
+#[test]
+fn a_click_above_the_message_finishes_a_typed_address() {
+    let writing = Writing::new(false);
+    crate::form_focus::connect(&writing.setup.app);
+    let typed = "dora@example.test";
+    writing.type_in("To", typed);
+    let host = writing.session.host().unwrap();
+    let chip = || {
+        find_item(host.window(), |item| {
+            item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(typed)
+        })
+        .is_some()
+    };
+    assert!(!chip(), "still typed");
+    click_button(host.window(), "Maximize");
+    settle(host.window());
+    assert!(host.ui().get_maximized());
+    assert!(chip(), "a recipient");
 }
 
 #[test]

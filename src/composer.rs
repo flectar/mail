@@ -1128,6 +1128,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     copy_appearance(app, &window);
     crate::motion::blink_as_the_system_does(&window);
     crate::form_focus::connect(&window);
+    window.global::<crate::FormFocus>().set_page_has_keys(false);
     // Menus show their keys as this platform names them.
     window
         .global::<crate::KeyboardKeys>()
@@ -9164,7 +9165,13 @@ mod tests {
         assert!(!main.get_open(), "the main window's composer is free again");
         assert_eq!(main.get_to(), "");
         let popped = first.host().unwrap();
-        assert!(matches!(popped, HostRef::Window(_)));
+        let HostRef::Window(window) = &popped else {
+            panic!("it has no window of its own");
+        };
+        assert!(
+            !window.global::<crate::FormFocus>().get_page_has_keys(),
+            "its buttons take the keyboard"
+        );
         assert!(popped.ui().get_open());
         assert_eq!(
             popped.ui().get_openings(),

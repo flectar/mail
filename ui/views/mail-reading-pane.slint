@@ -578,6 +578,7 @@ component SourceBar {
         // rounding error mustn't drop the last one onto a line of its own.
         flex-wrap: root.inline ? no-wrap : wrap;
         for button in root.buttons : Button {
+            focus-on-click: false;
             height: root.button-height;
             preferred-width: self.content-width;
             // Only a label wider than the whole bar, which no translation
@@ -1157,7 +1158,15 @@ component ThreadMessageHeader inherits Rectangle {
 
 // A focus scope only so message shortcuts work from anywhere in the reader.
 export component MailReadingPane inherits FocusScope {
-    enabled: false;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    // A control of the pane went away with the focus (src/form_focus.rs).
+    callback got-keys();
+    changed has-focus => {
+        if self.has-focus { root.got-keys(); }
+        // Something lies over it.
+        if self.has-focus { self.clear-focus(); }
+    }
     in property <bool> compact: false;
     in property <bool> full-width: false;
     // Whether this pane is on screen, not behind the list of a single pane.
@@ -3172,7 +3181,8 @@ export component MailReadingPane inherits FocusScope {
                                                         // Asking again takes the bar away at once.
                                                         // The button's focus goes to the message,
                                                         // not nowhere, with a ring only if the
-                                                        // button showed one.
+                                                        // button showed one. A click leaves the
+                                                        // focus where it is.
                                                         activated(id) => {
                                                             if self.activated-with-focus { root.focus-content-showing(self.activated-by-keyboard); }
                                                             EmailReader.retry-body(EmailReader.message-id);
@@ -3550,6 +3560,7 @@ export component MailReadingPane inherits FocusScope {
                                                 // Shown and hidden rather than built when needed, so
                                                 // the plain text can start below it.
                                                 rendered-button := Button {
+                                                    focus-on-click: false;
                                                     visible: root.text-shown && !EmailReader.unshown;
                                                     x: 16px;
                                                     y: 16px;
@@ -3827,6 +3838,7 @@ export component MailReadingPane inherits FocusScope {
                                                         width: reader-list.visible-width;
                                                         padding: 16px; spacing: 0px;
                                                         if item.kind == "section" : Button {
+                                                            focus-on-click: false;
                                                             text: item.name;
                                                             has-icon: true;
                                                             icon: item.open ? Icons.chevron-down : Icons.chevron-right;
@@ -3837,6 +3849,7 @@ export component MailReadingPane inherits FocusScope {
                                                             clicked => { EmailReader.toggle-section(item.section); }
                                                         }
                                                         if item.url != "" : Button {
+                                                            focus-on-click: false;
                                                             text: item.name; accessible-label: item.name;
                                                             clicked => { EmailReader.open-link(item.url, item.name); }
                                                         }
@@ -3944,6 +3957,7 @@ export component MailReadingPane inherits FocusScope {
                                                     // Spelled out, as in Gmail: an x alone reads as
                                                     // closing the message.
                                                     if root.scheduled : Button {
+                                                        focus-on-click: false;
                                                         width: self.content-width;
                                                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                                         text: @tr("Cancel send");
@@ -3961,6 +3975,7 @@ export component MailReadingPane inherits FocusScope {
                                                     // "Remind me if no reply": waiting for its time,
                                                     // or back because nobody replied.
                                                     if root.reminding : Button {
+                                                        focus-on-click: false;
                                                         width: self.content-width;
                                                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                                         text: ReminderUi.open-due ? @tr("Dismiss") : @tr("Cancel reminder");
@@ -3982,6 +3997,7 @@ export component MailReadingPane inherits FocusScope {
                                                     // RFC 2369 list mail: a way out where the
                                                     // message ends, as newsletters put theirs.
                                                     if Unsubscribe.available && !LocalMailUi.selected : Button {
+                                                        focus-on-click: false;
                                                         width: self.content-width;
                                                         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                                         text: @tr("Unsubscribe");

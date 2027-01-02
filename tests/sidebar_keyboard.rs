@@ -1,5 +1,6 @@
 //! The folders of the mail sidebar from the keyboard (#1902).
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::FocusReason;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
@@ -1013,4 +1014,34 @@ fn a_double_tap_folds_nothing_in_the_drawer() {
     }
     assert_eq!(app.done(), ["open Folder:2", "open Folder:2"]);
     assert!(!app.ui.get_folders_open());
+}
+
+/// A click on a folder brings the keys to its list, also when nothing had them
+/// or the message did (#1476).
+#[test]
+fn a_clicked_folder_brings_the_keys_to_its_list() {
+    let app = App::new();
+    let click = |index| {
+        let (top, bottom) = app.shown(index).expect("the row shows");
+        let position = LogicalPosition::new(100., (top + bottom) / 2.);
+        let button = PointerEventButton::Left;
+        let window = app.ui.window();
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        app.draw();
+    };
+    app.press(Key::F6);
+    assert_eq!(app.ui.get_keys_place(), "message");
+    click(6);
+    assert_eq!(app.done(), ["open Folder:1"]);
+    assert_eq!(app.ui.get_keys_place(), "list");
+    // The window starts without the focus anywhere.
+    let window = WindowInner::from_pub(app.ui.window());
+    let focused = app.focused();
+    window.set_focus_item(&focused, false, FocusReason::Programmatic);
+    click(9);
+    assert_eq!(app.done(), ["open Folder:4"]);
+    app.focused();
+    app.press("c");
+    assert_eq!(app.ui.get_keys_place(), "list");
 }

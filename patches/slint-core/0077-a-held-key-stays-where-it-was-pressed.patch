@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
-index 9835fd41f7..1b892f11f2 100644
+index 268db54207..1dd704df53 100644
 --- a/crates/i-slint-core/window.rs
 +++ b/crates/i-slint-core/window.rs
-@@ -731,6 +731,8 @@ pub struct WindowInner {
+@@ -734,6 +734,8 @@ pub struct WindowInner {
  
      /// ItemRC that currently have the focus (possibly an instance of TextInput)
      pub focus_item: RefCell<crate::item_tree::ItemWeak>,
@@ -10,16 +10,16 @@ index 9835fd41f7..1b892f11f2 100644
 +    key_press_item: RefCell<crate::item_tree::ItemWeak>,
      focus_item_visibility_tracker: ChangeTracker,
      focus_item_position_tracker: ChangeTracker,
-     /// The last text that was sent to the input method
-@@ -831,6 +833,7 @@ impl WindowInner {
+     /// The items around the one that had the focus last, the closest first
+@@ -839,6 +841,7 @@ impl WindowInner {
                  ),
              }),
              focus_item: Default::default(),
 +            key_press_item: Default::default(),
              focus_item_visibility_tracker: Default::default(),
              focus_item_position_tracker: Default::default(),
-             last_ime_text: Default::default(),
-@@ -1640,6 +1643,16 @@ impl WindowInner {
+             around_focus_item: Default::default(),
+@@ -1675,6 +1678,16 @@ impl WindowInner {
          internal_key_event.key_event.modifiers =
              self.context().modifiers().get().modifiers_for(&internal_key_event);
  
@@ -36,8 +36,17 @@ index 9835fd41f7..1b892f11f2 100644
          // Emulate macOS menubar behavior: The OS consumes the event before it reaches any
          // Slint widgets. Therefore we process the menubar shortcuts here first and abort event
          // propagation if a shortcut matches.
-@@ -1657,6 +1670,19 @@ impl WindowInner {
-             item = None;
+@@ -1699,10 +1712,28 @@ impl WindowInner {
+                 let around = self.around_focus_item.borrow().clone();
+                 handler(&internal_key_event.key_event, &around);
+                 self.ensure_tree_instantiated();
++                // Whoever got the focus has the key too, also while it is held. A key held from
++                // before stays where it was pressed.
++                if types_or_presses && !repeat {
++                    self.key_press_item.replace(self.focus_item.borrow().clone());
++                }
+                 item = self.focus_item.borrow().upgrade();
+             }
          }
  
 +        // What gets the focus while a key is held, such as the first field of a dialog the key

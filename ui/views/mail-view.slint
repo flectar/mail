@@ -78,7 +78,10 @@ export component MailView inherits FocusScope {
     private property <bool> reply-has-keys: reading-pane.reply-focused;
     private property <bool> columns-have-keys: list-pane.columns-focused;
     private property <int> list-cursor: list-pane.keyboard-email-id;
-    changed list-has-keys => { root.note-keys(); }
+    changed list-has-keys => {
+        root.note-keys();
+        if root.list-has-keys { root.reader-had-keys = false; }
+    }
     changed message-has-keys => { root.note-keys(); }
     changed search-has-keys => { root.note-keys(); }
     changed reply-has-keys => { root.note-keys(); }
@@ -369,6 +372,24 @@ export component MailView inherits FocusScope {
     private property <int> keys-back: Notice.keys-back;
     changed keys-back => { root.return-keys(); }
 
+    // The control that had the focus is gone. The keys go to the pane it was
+    // in, or to the one that had them last, as after a notice.
+    private property <bool> reader-had-keys;
+    private property <bool> reader-has-keys: reading-pane.content-focused || reading-pane.reply-focused;
+    changed reader-has-keys => { if root.reader-has-keys { root.reader-had-keys = true; } }
+    function give-keys(to-reader: bool) {
+        if !root.may-have-keys() { root.keys-go-to = to-reader ? "reader" : "list"; }
+        else if to-reader && root.has_selected && root.reader-shown { root.focus-reader(); }
+        else if !to-reader && root.list-page-shown { root.focus-list(false); }
+        else { root.focus-page(); }
+    }
+    changed has-focus => {
+        if self.has-focus { root.give-keys(root.reader-had-keys); }
+        if self.has-focus { self.clear-focus(); }
+    }
+    private property <int> keys-lost: FormFocus.keys-lost;
+    changed keys-lost => { root.give-keys(root.reader-had-keys); }
+
     // A single pane shows the message instead of the list.
     function show-message-page() {
         if root.single-pane {
@@ -414,6 +435,11 @@ export component MailView inherits FocusScope {
             root.folders-focused = false;
             root.focus-list(true);
         }
+    }
+
+    // A click opened a mailbox, whose list gets the keys if it hasn't got them.
+    function go-to-list() {
+        if root.list-page-shown && !root.list-has-keys { root.focus-list(false); }
     }
 
     // The folders opened a mailbox from the keyboard, which goes on in its list.
@@ -631,6 +657,7 @@ export component MailView inherits FocusScope {
                 rows-focused <=> root.folders-focused;
                 focus-asked: root.folders-asked;
                 opened-by-keyboard => { root.show-list(); }
+                opened-by-click => { root.go-to-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;
@@ -677,6 +704,7 @@ export component MailView inherits FocusScope {
                 spans-accounts: root.spans_accounts;
                 loading: root.loading;
                 profile-id: root.active_mail_profile.id;
+                got-keys => { root.give-keys(false); }
                 visible: root.list-page-shown;
                 x: root.content-x + (root.single-pane ? root.list-page-offset : 0px);
                 y: 0px;
@@ -783,6 +811,7 @@ export component MailView inherits FocusScope {
             // Beside the list, the message takes the rest of the window, so
             // every pixel reclaimed from a collapsing sidebar belongs to it.
             reading-pane := BoundReadingPane {
+                got-keys => { root.give-keys(true); }
                 print_supported: root.print_supported;
                 browser_supported: root.browser_supported;
                 full-width: root.single-pane;
@@ -903,6 +932,7 @@ export component MailView inherits FocusScope {
                 collapsed: false;
                 rows-focused <=> root.folders-focused;
                 opened-by-keyboard => { root.show-list(); }
+                opened-by-click => { root.go-to-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;
