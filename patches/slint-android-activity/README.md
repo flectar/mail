@@ -54,10 +54,14 @@ screen once their line had scrolled away. The cursor's showed in an empty field
 too, came back with every swipe over the text, stayed until the next letter and
 did nothing when it was tapped.
 
+Some phones with a fast display kept it at 60 Hz while a list scrolled. Android
+raises the rate for a touch and for views that draw, but a native activity takes
+the touches before the views, and Slint draws without any.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-android-activity` is the published 1.19.1 archive,
-revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus twelve local patches
+revision `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirteen local patches
 and three adapted backports. `0001-back-as-close-request.patch` sends a Back that no
 element takes to the app as a close request, whether it comes as
 `KEYCODE_BACK` or through `OnBackInvokedCallback`, and the activity finishes
@@ -230,6 +234,23 @@ the right, and both handles hung under the word that was marked, one over the
 other where it is short. As in Android, a handle goes by the letter at its end
 of the selection and doesn't turn under a finger.
 
+`0023-high-rate-while-something-moves.patch` asks for the high rate from the
+first touch or turn of a wheel until a second after the last movement. An
+animation counts for three seconds after the last touch, the time for which
+Android's
+[`ViewRootImpl`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/view/ViewRootImpl.java)
+raises the rate (`FRAME_RATE_TOUCH_BOOST_TIME`), so a loading ring doesn't hold
+it. Keys ask for nothing, and at rest nothing runs. The surface asks, as the
+[frame rate guide](https://developer.android.com/media/optimize/performance/frame-rate)
+advises, and each new surface again. It asks for 120 Hz, and Android chooses
+among the rates that the display has. Android 16 has
+[`FRAME_RATE_COMPATIBILITY_AT_LEAST`](https://developer.android.com/reference/android/view/Surface#FRAME_RATE_COMPATIBILITY_AT_LEAST)
+for scrolling, and a rate that it suggests, which counts only above 120. In
+Android's source it is always 90
+([`RefreshRateSelector.h`](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/surfaceflinger/Scheduler/RefreshRateSelector.h)).
+Before Android 11 nothing is asked. The system's own limits still win, and a
+request that fails only goes to the log.
+
 ## Verification and removal
 
 ```sh
@@ -269,7 +290,8 @@ first and a long press goes by the text that was pressed,
 `0014-handles-at-the-text-that-shows.patch` together with the core's
 `0030-a-text-the-application-draws.patch`. Drop
 `0015-handles-beside-right-to-left-text.patch` when one turns the handles for
-such text. When no patch is left, because Flectar Mail also takes Back as a key
+such text, and `0023-high-rate-while-something-moves.patch` when one asks for
+the rate itself. When no patch is left, because Flectar Mail also takes Back as a key
 itself, remove the vendored crate, this directory, the manifest patch, the root
 workspace exclusion, the `.gitignore` and `.gitattributes` entries, the
 verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then

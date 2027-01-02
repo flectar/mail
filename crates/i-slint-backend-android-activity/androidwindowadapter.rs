@@ -80,6 +80,9 @@ pub struct AndroidWindowAdapter {
     /// A touch held back from the window until it ends. See `press_closes_popup`.
     held_touch: Cell<Option<HeldTouch>>,
 
+    /// Nothing before Android 11, where a surface can't ask for a rate.
+    frame_rate: Option<RefCell<crate::frame_rate::FrameRate>>,
+
     /// Pending dead-key accent from `KeyMapChar::CombiningAccent`, composed with
     /// the next Unicode key.
     pending_dead_key: Cell<Option<char>>,
@@ -391,6 +394,7 @@ impl AndroidWindowAdapter {
             last_pressed_state: Cell::new(ButtonState(0)),
             pressed_mouse: Cell::new(None),
             held_touch: Cell::new(None),
+            frame_rate: (AndroidApp::sdk_version() >= 30).then(Default::default),
             pending_dead_key: Cell::new(None),
             #[cfg(feature = "native-activity")]
             ime_client: Default::default(),
@@ -436,6 +440,9 @@ impl AndroidWindowAdapter {
                         self.requested_graphics_api.borrow().clone(),
                         false,
                     )?;
+                    if let Some(frame_rate) = &self.frame_rate {
+                        frame_rate.borrow_mut().new_surface();
+                    }
                     self.resize()?;
                     self.request_redraw();
 
@@ -546,6 +553,17 @@ impl AndroidWindowAdapter {
                         |p: &android_activity::input::HistoricalPointer<'_>| {
                             touch_pos(p.x(), p.y())
                         };
+
+                    if let Some(frame_rate) = &self.frame_rate
+                        && !matches!(
+                            motion_event.action(),
+                            MotionAction::HoverEnter
+                                | MotionAction::HoverMove
+                                | MotionAction::HoverExit
+                        )
+                    {
+                        frame_rate.borrow_mut().touched(std::time::Instant::now());
+                    }
 
                     let from_pressed_mouse =
                         self.pressed_mouse.get() == Some(motion_event.device_id());
@@ -911,6 +929,25 @@ impl AndroidWindowAdapter {
         );
         self.offset.set(Default::default());
         Ok(())
+    }
+
+    /// Asks for the display's high rate while something moves. Returns when to look again.
+    pub(crate) fn update_frame_rate(&self, animating: bool) -> Option<Duration> {
+        let mut frame_rate = self.frame_rate.as_ref()?.borrow_mut();
+        let surface = self.app.native_window()?;
+        let now = std::time::Instant::now();
+        if animating {
+            frame_rate.animated(now);
+        }
+        if let Some(high) = frame_rate.change(now)
+            && let Err(e) = self.java_helper.set_high_frame_rate(&surface, high)
+        {
+            // Everything works at the normal rate too, so this doesn't end the app. It goes to
+            // Android's log.
+            eprintln!("The refresh rate can't be changed: {e}");
+        }
+        // The looper counts whole milliseconds and would wake up too early.
+        frame_rate.time_left(now).map(|left| left + Duration::from_millis(1))
     }
 
     pub fn do_render(&self) -> Result<(), PlatformError> {

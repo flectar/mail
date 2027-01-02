@@ -1208,6 +1208,30 @@ public class SlintAndroidJavaHelper {
         });
     }
 
+    // Asks for a high refresh rate, or takes that back. Android raises the rate by itself for a
+    // touch and for views that draw, but Slint takes the touches and draws without views.
+    // Needs Android 11.
+    public void set_high_frame_rate(android.view.Surface surface, boolean high) {
+        if (surface == null) {
+            return;
+        }
+        try {
+            // Android chooses among the rates that the display has.
+            float rate = high ? 120 : 0;
+            int compatibility = android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT;
+            if (high && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                // The suggested rate is a fixed 90 in Android's own source, also where the
+                // display has 120, and one with an adaptive rate would then stay at 90.
+                rate = Math.max(rate, mActivity.getDisplay().getSuggestedFrameRate(
+                        android.view.Display.FRAME_RATE_CATEGORY_HIGH));
+                compatibility = android.view.Surface.FRAME_RATE_COMPATIBILITY_AT_LEAST;
+            }
+            surface.setFrameRate(rate, compatibility);
+        } finally {
+            surface.release();
+        }
+    }
+
     public int color_scheme() {
         return mActivity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
     }
