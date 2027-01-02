@@ -14603,6 +14603,8 @@ impl Core {
                 .rrule
                 .filter(|_| changes.any(repo::calendar::EditedFields::RECURRENCE)),
             reminders: details.reminders,
+            class: details.class,
+            free: details.free,
         };
         // Guests told by mail need an account that sends it, and nothing
         // changes without them hearing of it (#252): those the meeting has

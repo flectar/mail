@@ -26,6 +26,14 @@ pub struct EventEditorPatch {
     pub rrule: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminders: Option<Vec<i64>>,
+    /// Who may see it (CLASS, RFC 5545 section 3.8.1.3). The editor shows
+    /// neither this nor `free`, so only a new event takes them, from the
+    /// one it copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// Its time stays free (TRANSP, RFC 5545 section 3.8.2.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,6 +43,10 @@ pub struct EventEditorDetails {
     pub rrule: Option<String>,
     pub has_overrides: bool,
     pub floating: bool,
+    /// Its CLASS, unless everyone may see it.
+    pub class: Option<String>,
+    /// Its time stays free.
+    pub free: bool,
 }
 
 impl EventEditorPatch {
@@ -43,6 +55,12 @@ impl EventEditorPatch {
             && self.html.is_none()
             && self.rrule.is_none()
             && self.reminders.is_none()
+            && !self.has_marks()
+    }
+
+    /// It says who may see the event or that its time stays free.
+    pub(crate) fn has_marks(&self) -> bool {
+        self.class.is_some() || self.free.is_some()
     }
 
     pub(crate) fn then(self, later: Self) -> Self {
@@ -51,6 +69,8 @@ impl EventEditorPatch {
             html: later.html.or(self.html),
             rrule: later.rrule.or(self.rrule),
             reminders: later.reminders.or(self.reminders),
+            class: later.class.or(self.class),
+            free: later.free.or(self.free),
         }
     }
 
@@ -97,6 +117,14 @@ impl EventEditorPatch {
             }
             reminders.sort_unstable();
             reminders.dedup();
+        }
+        if let Some(class) = &mut self.class {
+            // What isn't one of its words counts as private (RFC 5545
+            // section 3.8.1.3).
+            let word = |c: char| c.is_ascii_alphanumeric() || c == '-';
+            if class.is_empty() || !class.chars().all(word) {
+                *class = "PRIVATE".into();
+            }
         }
         Ok(self)
     }
@@ -735,6 +763,10 @@ fn values(component: &Component, google: bool) -> EventEditorDetails {
                 }
             }
             "RRULE" => result.rrule = Some(value.to_owned()),
+            "CLASS" if !value.trim().eq_ignore_ascii_case("PUBLIC") => {
+                result.class = Some(value.trim().to_ascii_uppercase());
+            }
+            "TRANSP" => result.free = value.trim().eq_ignore_ascii_case("TRANSPARENT"),
             "DTSTART" => {
                 result.floating = value.contains('T')
                     && !value.ends_with('Z')
@@ -962,7 +994,11 @@ fn apply_in_form(
     if patch.rrule.is_some() {
         validate_until(&parts.components[master], patch.rrule.as_deref())?;
     }
-    if patch.categories.is_none() && patch.html.is_none() && patch.rrule.is_none() {
+    if patch.categories.is_none()
+        && patch.html.is_none()
+        && patch.rrule.is_none()
+        && !patch.has_marks()
+    {
         return Ok(raw.to_owned());
     }
     let zones = parts.zones();
@@ -1121,6 +1157,12 @@ fn apply_in_form(
     {
         additions.push(format!("RRULE:{rule}"));
     }
+    if let Some(class) = &patch.class {
+        additions.push(format!("CLASS:{class}"));
+    }
+    if patch.free == Some(true) {
+        additions.push("TRANSP:TRANSPARENT".into());
+    }
     // A named clock keeps the appointment at the chosen wall time across DST
     // and when another device reads this calendar. Never rewrite a server's
     // existing zone. An unavailable local zone is an actionable failure,
@@ -1170,6 +1212,8 @@ fn apply_in_form(
                 || (patch.html.is_some()
                     && property_is(line, &["X-ALT-DESC", "STYLED-DESCRIPTION"]))
                 || (patch.rrule.is_some() && property_is(line, &["RRULE"]))
+                || (patch.class.is_some() && property_is(line, &["CLASS"]))
+                || (patch.free.is_some() && property_is(line, &["TRANSP"]))
                 || (patch.rrule.as_deref() == Some("") && property_is(line, &["EXDATE", "RDATE"])))
         {
             continue;

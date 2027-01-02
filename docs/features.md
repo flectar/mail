@@ -1343,7 +1343,10 @@ events. Nothing is saved until you choose **Create** or **Send**. A copy of a
 meeting you organize has its guests in the attendees field, without their old
 answers, and a copy of someone else's meeting has none. A copy of one event of a
 repeating series doesn't repeat. The copy doesn't keep the event's own meeting
-link, but a link in the place or the description stays there.
+link, but a link in the place or the description stays there. The copy of a
+private event is private too, and the copy of one that leaves your time free does
+the same. Flectar Mail doesn't read these two from Outlook calendars, so the copy
+of an Outlook event has neither.
 
 The filter button beside **Today**, or below it on a phone held upright, chooses
 which calendars every view shows. The button stays marked while any are hidden.

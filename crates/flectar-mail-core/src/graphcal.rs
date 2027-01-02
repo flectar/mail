@@ -417,6 +417,15 @@ fn editor_fields_at(
     if fields.any(EditedFields::CATEGORIES) {
         ev.categories = Some(details.categories);
     }
+    // Only a new event made here as the copy of another says them. Outlook's
+    // own aren't read, so an edit leaves them as they are there.
+    if row.caldav_href.is_none() {
+        ev.sensitivity = details.class.map(|class| match class.as_str() {
+            "CONFIDENTIAL" => "confidential",
+            _ => "private",
+        });
+        ev.free = details.free;
+    }
     let zone = time_zone(row);
     // Outlook may still have a series in the zone that Windows had for this
     // place before (see [`zone_there`]). It takes another one only along with

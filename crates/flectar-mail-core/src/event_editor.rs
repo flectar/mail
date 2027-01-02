@@ -268,7 +268,11 @@ pub(crate) fn apply_in(
             repo::event_reminders::send_choice(conn, row.event.account_id, event_id)?;
         }
     }
-    if patch.categories.is_none() && patch.html.is_none() && patch.rrule.is_none() {
+    if patch.categories.is_none()
+        && patch.html.is_none()
+        && patch.rrule.is_none()
+        && !patch.has_marks()
+    {
         return Ok(());
     }
     let mut fields = EditedFields::default();

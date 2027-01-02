@@ -31,6 +31,8 @@ pub(crate) fn prefill(
         details: EventEditorDetails {
             categories: details.categories,
             html: details.html,
+            class: details.class,
+            free: details.free,
             ..EventEditorDetails::default()
         },
         reminders: Some(reminders),

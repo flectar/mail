@@ -444,6 +444,10 @@ pub(crate) struct CalendarForm {
     choices: Vec<i64>,
     creating: bool,
     opened_attendees: String,
+    // Who may see a new event, and whether its time stays free, as the event
+    // it copies has it. The form doesn't show them.
+    class: Option<String>,
+    free: bool,
     // The message a new event was made from, as its `mid:` address, which
     // the event keeps.
     link: Option<String>,
@@ -471,6 +475,8 @@ impl CalendarForm {
             .set_link_editor_open(false);
         self.opened_categories = details.categories.join("; ");
         self.creating = creating;
+        self.class = details.class.filter(|_| creating);
+        self.free = details.free && creating;
         self.floating = details.floating;
         reminders.sort_unstable();
         reminders.dedup();
@@ -723,6 +729,8 @@ impl CalendarForm {
             html,
             rrule,
             reminders: reminders_chosen.then_some(reminders),
+            class: self.class.clone(),
+            free: self.free.then_some(true),
         })
     }
 
@@ -2182,6 +2190,8 @@ mod tests {
             details: EventEditorDetails {
                 categories: vec!["Work".into(), "Team".into()],
                 html: Some(html.into()),
+                class: Some("PRIVATE".into()),
+                free: true,
                 ..Default::default()
             },
             reminders,
@@ -2197,6 +2207,8 @@ mod tests {
         assert_eq!(patch.categories, Some(vec!["Work".into(), "Team".into()]));
         assert!(patch.html.unwrap().contains("Agenda"));
         assert_eq!(patch.rrule, None);
+        assert_eq!(patch.class.as_deref(), Some("PRIVATE"));
+        assert_eq!(patch.free, Some(true));
         assert_eq!(
             form.borrow().changed_description().as_deref(),
             Some("Agenda")

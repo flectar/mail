@@ -2378,6 +2378,8 @@ mod tests {
             rrule: Some("FREQ=DAILY".into()),
             has_overrides: true,
             floating: true,
+            class: Some("PRIVATE".into()),
+            free: true,
         };
         let copy = crate::event_copy::prefill(
             &meeting,
@@ -2398,6 +2400,9 @@ mod tests {
             EventEditorDetails {
                 categories: details.categories.clone(),
                 html: details.html.clone(),
+                // A private event's copy is private too.
+                class: Some("PRIVATE".into()),
+                free: true,
                 ..Default::default()
             }
         );

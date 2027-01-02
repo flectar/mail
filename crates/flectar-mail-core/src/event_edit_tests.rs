@@ -9,7 +9,7 @@ use crate::models::{
     Address, Calendar, CalendarConnectionKind, CalendarEvent, CancellationNotice, CreateEventArgs,
     EventAttendee, UpdateEventArgs,
 };
-use crate::{Core, caldav, calendar};
+use crate::{Core, caldav, calendar, graphcal, jscalendar};
 
 const EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
     UID:appointment@calendar.example\r\nSUMMARY:Appointment\r\n\
@@ -338,6 +338,7 @@ async fn supplied_unchanged_occurrence_metadata_keeps_reminder_saves_private() {
             html: shown.html,
             rrule: shown.rrule,
             reminders: Some(vec![30]),
+            ..Default::default()
         },
     )
     .await
@@ -541,6 +542,7 @@ async fn reminder_only_editor_saves_are_private_for_events_and_occurrences() {
                 categories: Some(unchanged.categories),
                 html: unchanged.html,
                 rrule: Some(unchanged.rrule.unwrap_or_default()),
+                ..Default::default()
             },
         )
         .await
@@ -1968,6 +1970,7 @@ async fn full_editor_metadata_round_trips_and_can_be_cleared() {
         html: Some("<p><b>Agenda</b> <span style=\"color:#b91c1c\">red</span></p>".into()),
         rrule: Some("FREQ=WEEKLY;COUNT=4".into()),
         reminders: Some(vec![5, 60]),
+        ..Default::default()
     };
     core.update_event_with_details(edit(&before), patch.clone())
         .await
@@ -2013,6 +2016,7 @@ async fn full_editor_metadata_round_trips_and_can_be_cleared() {
             html: Some(String::new()),
             rrule: Some(String::new()),
             reminders: Some(vec![]),
+            ..Default::default()
         },
     )
     .await
@@ -2151,6 +2155,7 @@ async fn local_creation_keeps_all_editor_fields_and_expands_the_rule() {
                 html: Some("<p><b>Agenda</b></p>".into()),
                 rrule: Some("FREQ=DAILY;COUNT=3".into()),
                 reminders: Some(vec![5, 15]),
+                ..Default::default()
             },
         )
         .await
@@ -2175,6 +2180,95 @@ async fn local_creation_keeps_all_editor_fields_and_expands_the_rule() {
         .await
         .unwrap();
     assert_eq!(events.iter().filter(|e| e.id == event.id).count(), 3);
+}
+
+/// The copy of an event that is private, or whose time stays free, says so
+/// itself, to each kind of calendar.
+#[tokio::test]
+async fn a_new_event_says_that_it_is_private_and_free() {
+    use calendar::editor::EventEditorPatch;
+    let temp = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+        .await
+        .unwrap();
+    let create = |class: Option<&str>, free| {
+        let marks = EventEditorPatch {
+            class: class.map(str::to_owned),
+            free,
+            ..Default::default()
+        };
+        let args = CreateEventArgs {
+            account_id: 0,
+            calendar_id: None,
+            summary: "Checkup".into(),
+            description: None,
+            location: None,
+            join_url: None,
+            starts_at: 1_797_000_000_000,
+            ends_at: 1_797_003_600_000,
+            all_day: false,
+            attendees: vec![],
+            url: None,
+        };
+        let core = core.clone();
+        async move {
+            let id = core
+                .create_event_with_details(args, marks)
+                .await
+                .unwrap()
+                .id;
+            let details = core.event_editor_details(id, None).await.unwrap();
+            let row = core
+                .calendar_db
+                .read(move |conn| repo::calendar::sync_row_for(conn, id))
+                .await
+                .unwrap()
+                .unwrap();
+            (details, row)
+        }
+    };
+    let all = repo::calendar::EditedFields::ALL;
+
+    let (details, mut row) = create(Some("CONFIDENTIAL"), Some(true)).await;
+    assert_eq!(details.class.as_deref(), Some("CONFIDENTIAL"));
+    assert!(details.free);
+    let ical = caldav::push::build_put_body(&row, None);
+    assert!(ical.contains("\r\nCLASS:CONFIDENTIAL\r\n"), "{ical}");
+    assert!(ical.contains("\r\nTRANSP:TRANSPARENT\r\n"), "{ical}");
+    let jmap = serde_json::to_value(&jscalendar::from_icalendar(&ical).unwrap()[0]).unwrap();
+    assert_eq!(jmap["privacy"], "secret");
+    assert_eq!(jmap["freeBusyStatus"], "free");
+    let mut outlook = graphcal::graph_event(&row.event, all);
+    graphcal::editor_fields(&mut outlook, &row, all).unwrap();
+    assert_eq!(outlook.sensitivity, Some("confidential"));
+    assert!(outlook.free);
+    // Once it is there, an edit leaves both to Outlook.
+    row.caldav_href = Some("event".into());
+    let title = repo::calendar::EditedFields::SUMMARY;
+    let mut edited = graphcal::graph_event(&row.event, title);
+    graphcal::editor_fields(&mut edited, &row, title).unwrap();
+    assert_eq!((edited.sensitivity, edited.free), (None, false));
+
+    // A word we don't know counts as private, and isn't lost.
+    let (_, row) = create(Some("FAMILY"), None).await;
+    assert!(caldav::push::build_put_body(&row, None).contains("\r\nCLASS:FAMILY\r\n"));
+    let mut outlook = graphcal::graph_event(&row.event, all);
+    graphcal::editor_fields(&mut outlook, &row, all).unwrap();
+    assert_eq!(
+        (outlook.sensitivity, outlook.free),
+        (Some("private"), false)
+    );
+    let (details, _) = create(Some("PUBLIC\r\nSUMMARY:Other"), None).await;
+    assert_eq!(details.class.as_deref(), Some("PRIVATE"));
+
+    // Any other event says nothing of either.
+    let (details, row) = create(None, None).await;
+    assert_eq!((details.class, details.free), (None, false));
+    let ical = caldav::push::build_put_body(&row, None);
+    assert!(
+        !ical.contains("CLASS") && !ical.contains("TRANSP"),
+        "{ical}"
+    );
 }
 
 #[tokio::test]
@@ -3236,6 +3330,7 @@ async fn a_new_meetings_guests_are_invited_by_its_server_or_from_here() {
             html: Some("<p><b>Agenda</b></p>".into()),
             rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
             reminders: Some(vec![15]),
+            ..Default::default()
         },
     )
     .await

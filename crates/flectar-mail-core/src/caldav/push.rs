@@ -1967,6 +1967,7 @@ mod tests {
                     html: Some("<p><b>My agenda</b></p>".into()),
                     rrule: Some("FREQ=WEEKLY;COUNT=4".into()),
                     reminders: Some(vec![5, 60]),
+                    ..Default::default()
                 },
             )
         })

@@ -88,6 +88,10 @@ pub struct GraphEvent<'a> {
     pub reminder: Option<Option<i64>>,
     pub html: bool,
     pub categories: Option<Vec<String>>,
+    /// Who may see a new event, if not everyone.
+    pub sensitivity: Option<&'static str>,
+    /// A new event's time stays free.
+    pub free: bool,
     /// Omitted keeps the existing pattern; JSON null removes it.
     pub recurrence: Option<serde_json::Value>,
     pub time_zone: Option<String>,
@@ -473,6 +477,12 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
     }
     if let Some(categories) = &ev.categories {
         payload.insert("categories".into(), serde_json::json!(categories));
+    }
+    if let Some(sensitivity) = ev.sensitivity {
+        payload.insert("sensitivity".into(), sensitivity.into());
+    }
+    if ev.free {
+        payload.insert("showAs".into(), "free".into());
     }
     if let Some(recurrence) = &ev.recurrence {
         payload.insert("recurrence".into(), recurrence.clone());
