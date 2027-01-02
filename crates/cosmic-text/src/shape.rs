@@ -617,7 +617,7 @@ fn override_cache_key_flags(
     }
     // This also thickens a font whose weight axis ends below 500. The reader never thickens one
     // with such an axis.
-    if attrs.weight.0 > font.max_weight.saturating_add(200) {
+    if attrs.weight.0 > font.max_weight.saturating_add(200) && !crate::font::fallback::letters("before") {
         cache_key_flags |= CacheKeyFlags::FAKE_BOLD;
     }
     cache_key_flags

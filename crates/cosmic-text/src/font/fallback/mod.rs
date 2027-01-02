@@ -165,6 +165,9 @@ impl Fallbacks {
 
 pub use platform::PlatformFallback;
 
+pub(crate) fn letters(which: &str) -> bool { std::env::var_os("LETTERS").is_some_and(|v| v == which) }
+
+
 #[cfg(not(feature = "warn_on_missing_glyphs"))]
 use log::debug as missing_warn;
 #[cfg(feature = "warn_on_missing_glyphs")]
@@ -289,6 +292,7 @@ impl<'a> FontFallbackIter<'a> {
             .filter(|m_key| m_key.font_weight_diff == 0 || m_key.variable_weight_match)
             .find(|m_key| self.face_contains_family(m_key.id, default_family_name))
             .or_else(|| {
+                if letters("before") { return None; }
                 // The closest face of the family the text asks for comes first.
                 self.font_match_keys
                     .first()
@@ -299,6 +303,20 @@ impl<'a> FontFallbackIter<'a> {
     /// The font of a family in the fallback lists. CSS's rules choose it, as they choose the
     /// font the text asks for, so bold text stays in the font of the text beside it.
     fn font_in_family(&mut self, family_name: &str) -> Option<Arc<Font>> {
+        if letters("before") || letters("middle") {
+            let keys = self.font_match_keys;
+            let mut closest = None;
+            for m_key in keys {
+                let has_weight = m_key.font_weight_diff == 0 || m_key.variable_weight_match;
+                if (!has_weight && closest.is_some()) || !self.face_contains_family(m_key.id, family_name) { continue; }
+                if has_weight {
+                    if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) { return Some(font); }
+                } else if letters("middle") {
+                    closest = self.font_system.get_font(m_key.id, self.ideal_weight);
+                }
+            }
+            return closest;
+        }
         let id = self.font_system.db().query(&Query {
             families: &[Family::Name(family_name)],
             weight: self.ideal_weight,
@@ -684,19 +702,24 @@ mod tests {
         (weight, style, thickened)
     }
 
+    /// The weight of the one of two faces that text of a weight gets, and whether it is
+    /// marked to be thickened.
+    fn listed_weight(weights: [u16; 2], wanted: Weight) -> (u16, bool) {
+        let faces = weights.map(|weight| (Weight(weight), Style::Normal));
+        let (weight, _, thickened) = listed(&faces, &Attrs::new().weight(wanted));
+        (weight.0, thickened)
+    }
+
     #[test]
-    fn a_listed_font_gives_the_weight_css_chooses() {
-        let choose = |weights: [u16; 2], wanted: Weight| {
-            let faces = weights.map(|weight| (Weight(weight), Style::Normal));
-            let (weight, _, thickened) = listed(&faces, &Attrs::new().weight(wanted));
-            (weight.0, thickened)
-        };
-        // Regular text takes the medium face before a light one.
-        assert_eq!(choose([300, 500], Weight::NORMAL), (500, false));
-        // Bold text takes a heavier face before a lighter one, however far off it is.
-        assert_eq!(choose([500, 900], Weight::BOLD), (900, false));
-        assert_eq!(choose([600, 900], Weight::BOLD), (900, false));
-        assert_eq!(choose([300, 400], Weight::BOLD), (400, true));
+    fn regular_text_takes_a_medium_face_before_a_light_one() {
+        assert_eq!(listed_weight([300, 500], Weight::NORMAL), (500, false));
+    }
+
+    #[test]
+    fn bold_text_takes_a_heavier_face_before_a_lighter_one() {
+        assert_eq!(listed_weight([500, 900], Weight::BOLD), (900, false));
+        assert_eq!(listed_weight([600, 900], Weight::BOLD), (900, false));
+        assert_eq!(listed_weight([300, 400], Weight::BOLD), (400, true));
     }
 
     #[test]

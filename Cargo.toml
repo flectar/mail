@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/flectar-mail-ui", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/flectar-mail-ui", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/slint-interpreter", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -35,6 +35,7 @@ i-slint-core = { path = "crates/i-slint-core" }
 # relocates into private memory; see patches/slint-compiler/README.md.
 i-slint-compiler = { path = "crates/i-slint-compiler" }
 slint = { path = "crates/slint" }
+slint-interpreter = { path = "crates/slint-interpreter" }
 vtable = { path = "crates/vtable" }
 # Fontique 0.12 slants italics from a font's `slnt` axis the wrong way, so
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
@@ -257,6 +258,7 @@ tempfile = "3"
 # integrations. Android supplies its dedicated activity backend separately.
 # The `gpu-renderer` feature adds WGPU and exposes its device/queue to Vello.
 slint = { version = "1.19.1", default-features = false, features = [
+  "live-preview",
     "std",
     "renderer-software",
     "system-tray",
@@ -536,6 +538,10 @@ strip = "symbols"
 # `--profile debugging`. It inherits the dependency override too, and a package
 # override wins over the profile's own setting, so it sets both to full.
 [profile.dev]
+debug = "line-tables-only"
+
+# The interface as thin wrappers gets a folder of its own beside the usual one.
+[profile.dev.package.flectar-mail-ui]
 debug = "line-tables-only"
 
 [profile.dev.package."*"]

@@ -1,0 +1,66 @@
+name: Chinese in the composer on a Mac
+on:
+  push:
+    branches: [ci/pr-2257-mac, ci/pr-2257-tests]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  SLINT_LIVE_PREVIEW: 1
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  tests:
+    if: github.ref_name == 'ci/pr-2257-tests'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/linux-build-setup
+      - run: cargo test --locked -p cosmic-text --lib
+      - name: Red with the order of the keys
+        if: always()
+        run: |
+          LETTERS=middle cargo test --locked -p cosmic-text --lib && exit 1 || true
+  build:
+    if: github.ref_name == 'ci/pr-2257-mac'
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 3
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {persist-credentials: false}
+      - run: |
+          cargo test --locked -p flectar-mail --lib --no-run 2>&1 | tail -40
+          mkdir -p prog
+          cp "$(find target/debug -name 'flectar_mail-*' -type f -perm +111 ! -name '*.dylib' ! -name '*.so' | head -1)" prog/t
+          ls -la prog; file prog/t
+      - &draw
+        name: Draw
+        run: |
+          chmod +x prog/t; mkdir -p out; sw_vers | tee out/system.txt
+          export CARGO_MANIFEST_DIR="$PWD" LETTERS_OUT="$PWD/out"
+          for l in en zh_Hant ja ko; do
+            for v in before middle after; do LETTERS_UI=$l LETTERS=$v ./prog/t --ignored --exact --nocapture compose_editor::tests::letters_mac > out/draw-$l-$v.txt 2>&1 & done; wait
+          done
+          cat out/draw-*.txt | grep -E "LIST|READER|USED|test result|panicked" | sort | uniq
+          test "$(cat out/draw-*.txt | grep -c "test result: ok. 1 passed")" = 12
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: {name: draw-15, path: out, retention-days: 5}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: {name: prog, path: prog, retention-days: 1}
+  other:
+    needs: build
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: {name: prog, path: prog}
+      - *draw
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: {name: draw-26, path: out, retention-days: 5}

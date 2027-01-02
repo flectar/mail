@@ -874,3 +874,18 @@ mod tests {
         assert!(fallbacks(&mut collection, Some("ja")).is_empty());
     }
 }
+
+#[cfg(test)]
+pub(crate) fn letters_ui(language: &str) -> Vec<&'static str> {
+    use parley::fontique::CollectionOptions;
+    set_ui_language(language, || unreachable!());
+    let mut collection = Collection::new(CollectionOptions { shared: false, system_fonts: true });
+    install_ui(&mut collection);
+    for name in ["Heiti SC", "Heiti TC", "PingFang SC", "PingFang TC", "PingFang HK", "Hiragino Sans", "Apple SD Gothic Neo", "Songti SC", "Helvetica Neue"] {
+        if let Some(family) = collection.family_by_name(name) {
+            let faces: Vec<_> = family.fonts().iter().map(|f| format!("{} {:?} axis {}", f.weight().value(), f.style(), f.has_weight_axis())).collect();
+            println!("READER {name} {faces:?}");
+        } else { println!("READER {name} none"); }
+    }
+    UI_NAMES.lock().unwrap().clone()
+}

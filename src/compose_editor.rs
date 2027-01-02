@@ -2300,6 +2300,70 @@ fn blend_premultiplied(destination: &mut [u8], source: CosmicColor) {
 mod tests {
     use super::*;
 
+    fn letters_document(text: &str, font: &str, kinds: &[&str]) -> RichComposeDocument {
+        let mut document = RichComposeDocument::default();
+        document.synchronize(text, 0, 0);
+        let end = text.len() as i32;
+        if !font.is_empty() { document.format(&format!("family:{font}"), text, 0, end); }
+        for kind in kinds { document.format(kind, text, 0, end); }
+        document.update_selection(0, 0);
+        document
+    }
+
+    #[test]
+    #[ignore = "draws pictures"]
+    fn letters_mac() {
+        let out = std::path::PathBuf::from(std::env::var_os("LETTERS_OUT").unwrap());
+        let variant = std::env::var("LETTERS").unwrap();
+        let language = std::env::var("LETTERS_UI").unwrap();
+        println!("LIST {language} {:?}", crate::han_fallback::letters_ui(&language));
+        let lines = [
+            "Latin \u{7b80}\u{4f53}\u{4e2d}\u{6587} \u{8bf4}\u{8bdd} \u{6682}\u{52a1} text",
+            "Latin \u{7e41}\u{9ad4}\u{4e2d}\u{6587} \u{8aaa}\u{8a71} \u{570b}\u{969b} text",
+            "Latin \u{65e5}\u{672c}\u{8a9e}\u{306e}\u{6587}\u{5b57} \u{30ab}\u{30bf}\u{30ab}\u{30ca} \u{56fd}\u{969b} text",
+            "Latin \u{d55c}\u{ad6d}\u{c5b4} \u{ae00}\u{c790} text",
+        ];
+        let text = lines.join("\n");
+        let mut editor = CosmicComposeEditor::default();
+        if language == "en" && variant == "after" {
+            for f in editor.font_system.db().faces() {
+                let axis = editor.font_system.db().with_face_data(f.id, |data, index| {
+                    use cosmic_text::skrifa::{FontRef, MetadataProvider, Tag};
+                    FontRef::from_index(data, index).ok()?.axes().get_by_tag(Tag::new(b"wght")).map(|a| (a.min_value(), a.max_value()))
+                }).flatten();
+                println!("FACE {} | {} | {:?} | {} | {axis:?} | {:?}", f.families[0].0, f.weight.0, f.style, f.stretch.to_number(), f.source);
+            }
+        }
+        for (font, name) in [("", "default"), ("Helvetica Neue", "helvetica"), ("Heiti SC", "heiti"), ("Hiragino Sans", "hiragino"), ("Songti SC", "songti"), ("PingFang SC", "pingfang")] {
+            for (look, kinds, css) in [("plain", &[][..], "normal"), ("bold", &["bold"][..], "bold"), ("bolditalic", &["bold", "italic"][..], "italic bold")] {
+                let document = letters_document(&text, font, kinds);
+                let style = ComposeEditorStyle { text: Color::from_rgb_u8(0, 0, 0), ..spelling_style() };
+                let (width, height, scale) = (300.0f32, 76.0f32, 2.0f32);
+                let rendered = editor.render(&document, document.selection(), width, height, 0.0, scale, style, "");
+                let what = format!("{language}-{name}-{look}");
+                editor.editor.with_buffer(|buffer| for (n, run) in buffer.layout_runs().enumerate() {
+                    let mut used: Vec<String> = Vec::new();
+                    for g in run.glyphs {
+                        let face = editor.font_system.db().face(g.font_id).unwrap();
+                        let line = format!("{} {}{}{}", face.families[0].0, face.weight.0, if g.cache_key_flags.contains(cosmic_text::CacheKeyFlags::FAKE_BOLD) { " thickened" } else { "" }, if g.glyph_id == 0 { " MISSING" } else { "" });
+                        if !used.contains(&line) { used.push(line) }
+                    }
+                    println!("USED {what} line {n} {variant} {used:?}");
+                });
+                let pixels = picture(&rendered);
+                let w = rendered.tiles[0].image.size().width;
+                image::save_buffer(out.join(format!("{what}-{variant}.png")), &pixels, w, pixels.len() as u32 / 4 / w, image::ColorType::Rgba8).unwrap();
+                if variant == "after" {
+                    let body: String = lines.iter().map(|line| format!("<div style='white-space:nowrap'>{line}</div>")).collect();
+                    let family = if font.is_empty() { crate::compose_editor::UI_FONT_FAMILY } else { font };
+                    let html = format!("<body style=\"margin:0;background:#fff;color:#000;font:{css} 13px/18px '{family}'\">{body}</body>");
+                    let (pixels, w, h) = crate::renderer::letters_message(&html, width as u32, height as u32, scale, false);
+                    image::save_buffer(out.join(format!("{what}-message.png")), &pixels, w, h, image::ColorType::Rgba8).unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn global_offsets_round_trip_across_unicode_lines() {
         let text = "héllo\n世界";

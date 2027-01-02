@@ -1921,6 +1921,21 @@ fn slint_key_to_blitz_key(text: &str) -> (Key, Option<SmolStr>) {
 }
 
 #[cfg(test)]
+pub(crate) fn letters_message(html: &str, width: u32, height: u32, scale: f32, gpu: bool) -> (Vec<u8>, u32, u32) {
+    let mut prepared = prepare_email_html_with_font_ctx(html, create_email_font_ctx_with_system_fonts(true)).unwrap();
+    if gpu {
+        let (w, h) = ((width as f32 * scale).ceil() as u32, (height as f32 * scale).ceil() as u32);
+        prepared.document.set_viewport(blitz_traits::shell::Viewport::new(w, h, scale, blitz_traits::shell::ColorScheme::Light));
+        prepared.document.resolve(0.0);
+        let pixels = anyrender::render_to_buffer::<anyrender_vello::VelloImageRenderer, _>(
+            |scene| blitz_paint::paint_scene(scene, &mut prepared.document, scale as f64, w, h, 0, 0), w, h);
+        return (pixels, w, h);
+    }
+    let picture = render_prepared_cpu(&mut prepared, width, height, scale).unwrap().picture();
+    (picture.as_bytes().to_vec(), picture.width(), picture.height())
+}
+
+#[cfg(test)]
 pub fn render_prepared_cpu(
     email: &mut PreparedEmail,
     logical_width: u32,
