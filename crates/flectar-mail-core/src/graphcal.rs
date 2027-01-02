@@ -1100,22 +1100,22 @@ pub(crate) async fn change_occurrence(
                     let pulled = db
                         .read(move |conn| {
                             let Some(id) = calendar_id else {
-                                return Ok(false);
+                                return Ok(None);
                             };
                             Ok(repo::caldav::get_calendar(conn, id)?
-                                .and_then(|calendar| calendar.last_synced_at)
-                                .is_some_and(|synced| synced > at))
+                                .filter(|calendar| calendar.last_synced_at > Some(at)))
                         })
                         .await?;
-                    if !pulled {
+                    let Some(calendar) = pulled else {
                         return Err(CoreError::Offline);
-                    }
+                    };
                     if queued.change.is_some() {
                         return Err(CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into()));
                     }
                     let moved = graph::changed_occurrence_id(
                         owner,
                         token,
+                        &calendar.url,
                         series,
                         original,
                         master.event.all_day,

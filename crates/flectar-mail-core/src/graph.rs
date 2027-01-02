@@ -831,35 +831,43 @@ pub async fn occurrence_id(
     ))
 }
 
-/// The id of the occurrence `original` of the series `series_id` when it was
-/// changed on its own, wherever it takes place now, or none when Outlook no
-/// longer has it. [`occurrence_id`] looks only around where it was last known
-/// to be. An error when the answer leaves that open.
+/// The id of the occurrence `original` of the series `series_id` in the
+/// calendar `calendar_id` when it was changed on its own, wherever it takes
+/// place now, or none when Outlook no longer has it. [`occurrence_id`] looks
+/// only around where it was last known to be. An error when the answer leaves
+/// that open.
 pub async fn changed_occurrence_id(
     owner: Owner,
     access_token: &str,
+    calendar_id: &str,
     series_id: &str,
     original: i64,
     all_day: bool,
 ) -> Result<Option<String>> {
-    let mut url = graph_resource_url(&["me", "events", series_id])?;
-    // What is selected is what the occurrences come with, too.
-    url.query_pairs_mut()
-        .append_pair(
-            "$select",
-            "id,type,originalStart,originalStartTimeZone,start,recurrence,\
-             exceptionOccurrences,cancelledOccurrences",
-        )
-        .append_pair("$expand", "exceptionOccurrences");
-    let (status, text) = request_raw(
-        owner,
-        reqwest::Method::GET,
-        access_token,
-        url.as_str(),
-        None,
-        None,
-    )
-    .await?;
+    // An event in a calendar that someone shared is documented at the address
+    // of its calendar alone.
+    let own = ["me", "events", series_id];
+    let in_calendar = ["me", "calendars", calendar_id, "events", series_id];
+    let mut answer = (404, String::new());
+    let mut missing = false;
+    for address in [&own[..], &in_calendar] {
+        let mut url = graph_resource_url(address)?;
+        // What is selected is what the occurrences come with, too.
+        url.query_pairs_mut()
+            .append_pair(
+                "$select",
+                "id,type,originalStart,originalStartTimeZone,start,recurrence,\
+                 exceptionOccurrences,cancelledOccurrences",
+            )
+            .append_pair("$expand", "exceptionOccurrences");
+        let get = reqwest::Method::GET;
+        answer = request_raw(owner, get, access_token, url.as_str(), None, None).await?;
+        if answer.0 != 404 {
+            break;
+        }
+        missing = true;
+    }
+    let (status, text) = answer;
     if status == 404 {
         return Ok(None);
     }
@@ -873,6 +881,13 @@ pub async fn changed_occurrence_id(
         .map_err(|error| CoreError::Other(format!("graph response parse: {error}")))?;
     let changed = serde_json::json!({ "value": series["exceptionOccurrences"] });
     if let Some(id) = occurrence_in(&changed, original, all_day) {
+        if missing {
+            // Its deletion goes to the address that doesn't have it, and would
+            // count as done there.
+            return Err(CoreError::Network(
+                "graph has the occurrence only at its calendar's address".into(),
+            ));
+        }
         return Ok(Some(id));
     }
     // An occurrence that isn't at its place and that no changed one can be is

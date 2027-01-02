@@ -4696,8 +4696,22 @@ mod tests {
             "recurrence": { "range": { "recurrenceTimeZone": "UTC" } },
             "cancelledOccurrences": ["OID.created-master.2026-12-14"],
         });
+        // The series is asked for at the calendar's address too before it
+        // counts as gone.
+        let none_changed = || Response::json(json!({ "exceptionOccurrences": [] }));
+        for (case, rest) in [
+            ("the series is gone", vec![missing(), missing()]),
+            ("only its calendar has it", vec![missing(), none_changed()]),
+        ] {
+            let (result, asked, _) = deleted_graph_date(missing(), rest).await;
+            assert!(matches!(result, Ok(false)), "{case}: {result:?}");
+            let second = &asked[1].path;
+            assert!(
+                second.starts_with("/v1.0/me/calendars/calendar-1/events/created-master?"),
+                "{case}: {second}"
+            );
+        }
         for (case, place, series) in [
-            ("the series is gone", missing(), missing()),
             (
                 "no date was changed",
                 nothing(),
@@ -4765,6 +4779,17 @@ mod tests {
         };
         let more = "https://graph.microsoft.com/v1.0/pages/more";
         let nothing = || json!({ "value": [] });
+        let missing = Response {
+            status: 404,
+            body: json!({"error": {"code": "ErrorItemNotFound", "message": "not found"}}),
+        };
+        let changed = Response::json(json!({ "exceptionOccurrences": [
+            { "id": "moved", "type": "exception", "originalStart": "2026-12-14T09:00:00Z" },
+        ]}));
+        let rest = vec![missing, changed];
+        let (result, asked, _) = deleted_graph_date(Response::json(nothing()), rest).await;
+        assert!(matches!(Outcome::of(&result), Outcome::Failed(_)));
+        assert!(asked.iter().all(|asked| asked.method == "GET"));
         for (case, place, rest) in [
             ("the series can't be read", nothing(), failed()),
             (
