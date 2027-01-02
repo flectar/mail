@@ -1696,11 +1696,7 @@ async fn remove_transferred(
         }
     };
     if let Some(uid) = uid {
-        let uidplus = session
-            .capabilities()
-            .await
-            .map_err(imap::command_error)?
-            .has_str("UIDPLUS");
+        let uidplus = imap::capabilities(session).await?.uidplus;
         let trash = ctx
             .db
             .read({
@@ -1817,11 +1813,7 @@ async fn delete_sent_draft(
         if !is_there {
             continue;
         }
-        let uidplus = session
-            .capabilities()
-            .await
-            .map_err(imap::command_error)?
-            .has_str("UIDPLUS");
+        let uidplus = imap::capabilities(session).await?.uidplus;
         // Without UIDPLUS, only a mailbox-wide EXPUNGE could remove it, and that
         // takes along what other apps marked. Marked itself, no app sends it.
         return if uidplus {

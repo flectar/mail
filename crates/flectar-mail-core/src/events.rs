@@ -81,6 +81,9 @@ pub enum ChangeFailure {
     FolderGone,
     /// An Empty Trash that ended, as mail went to Trash while it waited.
     TrashGrew,
+    /// A deletion for good on a server that can't delete single messages.
+    /// Trash can still be emptied there.
+    NotSingly,
 }
 
 #[derive(Debug, Clone)]
