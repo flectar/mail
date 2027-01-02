@@ -487,6 +487,11 @@ fn restore_preferences(
     if turns_off("loadRemoteImages") {
         settings.load_remote_images = false;
     }
+    // Nor does it turn on sender icons, which tell the icon service who
+    // writes.
+    if turns_off("senderIcons") {
+        settings.sender_icons = Some(false);
+    }
     // Nor does it start loading images automatically from addresses the
     // backup allowed: a restore may only take allowed senders away.
     if let Some(exported) = preferences
@@ -1434,6 +1439,7 @@ pub(super) fn register_data_management_callbacks(
                     "timeFormat": settings.time_format,
                     "firstWeekday": settings.first_weekday,
                     "loadRemoteImages": settings.load_remote_images,
+                    "senderIcons": settings.sender_icons,
                     "remoteImageSenders": settings.remote_image_senders.iter().collect::<Vec<_>>(),
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
@@ -1842,6 +1848,7 @@ mod tests {
         let crafted = serde_json::json!({
             "readReceipts": "always",
             "loadRemoteImages": true,
+            "senderIcons": true,
             "remoteImageSenders": ["attacker@example.com", "kept@example.com", "NEW@example.com"],
             "removeLinkTracking": false,
             "emptyTrashAfterDays": 1,
@@ -1857,6 +1864,7 @@ mod tests {
         restore_preferences(&mut settings, &crafted);
         assert_eq!(settings.read_receipts, ReadReceiptPolicy::Ask);
         assert!(!settings.load_remote_images);
+        assert_eq!(settings.sender_icons, None);
         assert_eq!(
             settings
                 .remote_image_senders

@@ -3156,7 +3156,11 @@ msgid "Remote images unavailable: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "Remote body images and sender favicons enabled."
+msgid "Remote body images enabled."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save sender-icon setting: {}"
 msgstr ""
 
 #: ui/app.slint
@@ -13359,6 +13363,10 @@ msgid "Load images from all senders"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Show sender icons"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "allowed senders domains exceptions tracking pixels"
 msgstr ""
 
@@ -13880,8 +13888,14 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Includes sender icons and tracking pixels. When off, images load "
-"automatically only in mail from your allowed senders."
+"Includes tracking pixels. When off, images load automatically only in mail "
+"from your allowed senders."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"An icon service receives the domains of your senders, never your messages. "
+"Mail in Spam shows initials."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.

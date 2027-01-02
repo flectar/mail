@@ -2588,7 +2588,7 @@ pub(super) fn schedule_favicon_fetches(
         let mut state = state.borrow_mut();
         // Fetching a spam sender's icon would tell the icon service, and
         // through it whoever watches, which spam the user looked at.
-        if !state.remote_images_enabled || is_spam_scope(state.scope) {
+        if state.favicon_loader.is_none() || is_spam_scope(state.scope) {
             return;
         }
         if state.favicon_pixel_sides != pixel_sides {

@@ -1484,6 +1484,10 @@ pub(crate) fn apply_settings(
     let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
     let remote_images_changed = app.get_remote_images_enabled() != remote_images;
 
+    let sender_icons = settings.shows_sender_icons() && cfg!(feature = "remote-content");
+    // Before the remote images switch, which reads it.
+    state.borrow_mut().sender_icons_choice = settings.sender_icons;
+
     // Update both parts of the policy before other settings can redraw a
     // message. The global switch already refreshes every reader on change.
     crate::remote_images::settings_applied(
@@ -1495,6 +1499,9 @@ pub(crate) fn apply_settings(
     );
     if remote_images_changed && change != SettingsChange::Startup {
         app.invoke_set_remote_images(remote_images);
+    }
+    if app.get_sender_icons_enabled() != sender_icons && change != SettingsChange::Startup {
+        app.invoke_apply_sender_icons(sender_icons);
     }
 
     apply_presentation(app, settings, change);
@@ -2910,6 +2917,26 @@ mod warm_start_tests {
             harness.apply(&Settings::default(), change);
             assert_eq!(switched.take(), [false]);
         }
+    }
+
+    #[test]
+    fn saved_sender_icons_apply_without_being_saved_again() {
+        let harness = Harness::new();
+        let app = &harness.app;
+        let applied = Rc::new(RefCell::new(Vec::new()));
+        let calls = Rc::clone(&applied);
+        app.on_apply_sender_icons(move |enabled| calls.borrow_mut().push(enabled));
+        app.on_set_sender_icons(|_| panic!("saved settings were saved again"));
+        app.set_sender_icons_enabled(true);
+
+        let settings = Settings {
+            sender_icons: Some(false),
+            ..Settings::default()
+        };
+        harness.apply(&settings, SettingsChange::Startup);
+        assert!(applied.borrow().is_empty());
+        harness.apply(&settings, SettingsChange::Synced);
+        assert_eq!(applied.take(), [false]);
     }
 
     #[test]

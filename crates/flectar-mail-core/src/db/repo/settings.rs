@@ -32,6 +32,19 @@ mod tests {
     use crate::models::MarkRead;
 
     #[test]
+    fn sender_icons_follow_remote_images_until_chosen() {
+        let mut settings = Settings::default();
+        assert!(!settings.shows_sender_icons());
+        settings.load_remote_images = true;
+        assert!(settings.shows_sender_icons());
+        settings.sender_icons = Some(false);
+        assert!(!settings.shows_sender_icons());
+        settings.load_remote_images = false;
+        settings.sender_icons = Some(true);
+        assert!(settings.shows_sender_icons());
+    }
+
+    #[test]
     fn defaults_when_unset_and_roundtrip() {
         let c = testutil::conn();
         let d = get(&c).unwrap();

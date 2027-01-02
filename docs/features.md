@@ -2219,7 +2219,12 @@ Open **Allowed senders** under Settings → General → Reading → Remote image
 to search or remove them. You can have up to 512 addresses and domains in
 all. [Flectar Mail Sync](#flectar-mail-sync) carries additions and removals
 to your other devices. **Load images from all senders** lets all mail load
-images, including tracking pixels, and turns on sender icons too.
+images, including tracking pixels.
+
+**Show sender icons** shows the icon of a sender's domain in place of their
+initials. An icon service receives the domains of the senders shown, never
+your messages or addresses, and mail in Spam keeps its initials. Until you
+choose, icons follow **Load images from all senders**.
 
 **Export…** saves the list as a plain text JSON file. Keep it private since
 it contains email addresses. **Import…** shows the new addresses and domains

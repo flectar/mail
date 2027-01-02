@@ -3225,6 +3225,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_sender_icons(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.sender_icons = Some(enabled))
+            .await
+    }
+
     pub async fn load_accounts(&self) -> Result<Vec<Account>, String> {
         self.core
             .list_accounts()

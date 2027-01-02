@@ -690,6 +690,7 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> contact_suggest_all_accounts: false;
     in-out property <bool> suggest_learned_contacts: true;
     in-out property <bool> remote-images-enabled: false;
+    in-out property <bool> sender-icons-enabled: false;
     in-out property <bool> keep_running_on_close: false;
     in-out property <bool> show_tray_icon: false;
     in-out property <bool> hide_dock_icon: false;
@@ -939,6 +940,7 @@ export component SettingsDialog inherits Rectangle {
             : provider == "microsoft" ? root.microsoft_oauth_available : true;
     }
     callback set-remote-images(bool);
+    callback set-sender-icons(bool);
     pure callback make_account_transfer(string) -> data-transfer;
     pure callback read_account_transfer(data-transfer) -> string;
     callback reorder_account(string, int, bool);
@@ -1308,6 +1310,7 @@ export component SettingsDialog inherits Rectangle {
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
                 + " " + @tr("Calendar subscriptions") + " " + @tr("subscribe calendar address webcal ics public holidays")
             : card == 7 ? @tr("Remote images") + " " + @tr("Load images from all senders")
+                + " " + @tr("Show sender icons")
                 + " " + @tr("allowed senders domains exceptions tracking pixels")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
@@ -2723,12 +2726,23 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             title: @tr("Load images from all senders");
                                             description: !root.remote-images-available ? @tr("Unavailable in this minimal build.")
-                                                : @tr("Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
+                                                : @tr("Includes tracking pixels. When off, images load automatically only in mail from your allowed senders.");
                                             enabled: root.remote-images-available;
                                             checked: root.remote-images-enabled;
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             toggled(checked) => { root.set-remote-images(checked); }
+                                        }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Show sender icons");
+                                            description: !root.remote-images-available ? @tr("Unavailable in this minimal build.")
+                                                : @tr("An icon service receives the domains of your senders, never your messages. Mail in Spam shows initials.");
+                                            enabled: root.remote-images-available;
+                                            checked: root.sender-icons-enabled;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { root.set-sender-icons(checked); }
                                         }
                                         if root.remote-images-available : RemoteImageSettings {
                                             compact: root.compact;
