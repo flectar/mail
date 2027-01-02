@@ -276,18 +276,11 @@ impl TextParagraph {
                         };
 
                         if let Some((ellipsis_glyph, ellipsis_font, font_size)) = ellipsis {
-                            let run = glyph_run.run();
                             item_renderer.draw_glyph_run(
-                                &ellipsis_font,
+                                &ellipsis_font.font,
                                 font_size,
-                                bytemuck::cast_slice(run.normalized_coords()),
-                                // Never synthesize italic for the ellipsis itself: it's a
-                                // narrow, low-value case (a punctuation-like glyph, not a
-                                // language's own text) not worth the complexity of tracking a
-                                // separate font/synthesis for the ellipsis's own standalone
-                                // "…" layout, so it always renders upright regardless of the
-                                // elided run's style.
-                                &fontique::Synthesis::default(),
+                                &ellipsis_font.normalized_coords,
+                                &ellipsis_font.synthesis,
                                 default_fill_brush.clone(),
                                 para_y,
                                 &mut core::iter::once(ellipsis_glyph),
@@ -576,8 +569,8 @@ impl TextParagraph {
     ) {
         let run = glyph_run.run();
         let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
-        let synthesis = run.synthesis();
         let brush = &glyph_run.style().brush;
+        let synthesis = synthesis_of(glyph_run);
 
         let (fill_brush, stroke_style) = match override_fill_brush {
             // Selection wins over a `Style::Color` span and over a link color: text under the

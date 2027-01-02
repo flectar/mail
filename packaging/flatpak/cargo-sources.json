@@ -6926,19 +6926,6 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/parley/parley-0.12.0.crate",
-        "sha256": "61bd0c0c1737f0b3d3726dc06b225083af213b61913e4fbae1670613a106c6ce",
-        "dest": "cargo/vendor/parley-0.12.0"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"61bd0c0c1737f0b3d3726dc06b225083af213b61913e4fbae1670613a106c6ce\", \"files\": {}}",
-        "dest": "cargo/vendor/parley-0.12.0",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/parley_data/parley_data-0.12.0.crate",
         "sha256": "c43b63f808f6cc8f4a3b07de0d62a977bddd2e0bb5c232bd9e93ba8ef92e5e4b",
         "dest": "cargo/vendor/parley_data-0.12.0"
@@ -6960,19 +6947,6 @@
         "type": "inline",
         "contents": "{\"package\": \"9c4482d912d7671a7cd2089794f90ef3bb5f5f8c738230fb0fcd50fa020f0ed3\", \"files\": {}}",
         "dest": "cargo/vendor/parley_emoji-0.12.0",
-        "dest-filename": ".cargo-checksum.json"
-    },
-    {
-        "type": "archive",
-        "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/parley_engine/parley_engine-0.12.0.crate",
-        "sha256": "b74c0d373e462e504ad4436710a39f099e18e848e1ee711f70cd2dcd5a69b290",
-        "dest": "cargo/vendor/parley_engine-0.12.0"
-    },
-    {
-        "type": "inline",
-        "contents": "{\"package\": \"b74c0d373e462e504ad4436710a39f099e18e848e1ee711f70cd2dcd5a69b290\", \"files\": {}}",
-        "dest": "cargo/vendor/parley_engine-0.12.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {

@@ -166,6 +166,14 @@ pub(crate) struct Unpackaged {
     pub(crate) portable: bool,
 }
 
+impl Unpackaged {
+    /// The current user's key for the app id, which goes with the installed
+    /// copy when that is uninstalled (platform/windows/installer.iss).
+    pub(crate) fn registration(&self) -> String {
+        app_model_id_key(self.app_id)
+    }
+}
+
 /// This copy, unless it runs from the Store package.
 pub(crate) fn unpackaged() -> Option<Unpackaged> {
     match Install::of_this_process() {

@@ -42,6 +42,8 @@
 /crates/slint/Cargo.lock
 /crates/cosmic-text/Cargo.lock
 /crates/fontique/Cargo.lock
+/crates/parley/Cargo.lock
+/crates/parley_engine/Cargo.lock
 /crates/vello/Cargo.lock
 /crates/winit/Cargo.lock
 /crates/jmap-client/Cargo.lock

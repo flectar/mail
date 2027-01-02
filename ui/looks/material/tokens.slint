@@ -2,12 +2,14 @@
 // Material 3's own (docs/design-system.md, Looks). Controls and views read
 // them from ui/design-system.slint.
 import { M3, MaterialSchemes } from "m3.slint";
+import { RailNames } from "../../rail-names.slint";
 
 // One geometry contract for every workspace, in Material 3's measures:
-// controls 40 px tall, and 48 px under a finger, 24 px icons, an 80 px
+// controls 40 px tall, and 48 px under a finger, 24 px icons, a 96 px
 // navigation rail and a 64 px top bar.
 export global LayoutMetrics {
-    out property <length> product-rail-width: 80px;
+    // Wider where a word in the rail needs it, as one can with larger text.
+    out property <length> product-rail-width: max(96px, RailNames.least-width);
     out property <length> sidebar-width: 264px;
     // The least a day of the calendar's small month needs, seven times.
     out property <length> sidebar-pane-min-width: 200px;
@@ -128,12 +130,13 @@ export global AppTheme {
     out property <color> text-selection: M3.primary.with-alpha(0.4);
     out property <color> on-text-selection: root.title;
     out property <color> editor-selection <=> root.text-selection;
-    // What is chosen stands on SecondaryContainer.
-    out property <color> accent-soft: M3.secondary-container;
+    // What is chosen stands on SecondaryContainer, where that can carry the
+    // colors below.
+    out property <color> accent-soft: M3.chosen;
     out property <color> accent-pale: M3.primary.with-alpha(0.08);
-    out property <color> selected-row: M3.secondary-container;
-    out property <color> selected-file: M3.secondary-container;
-    out property <color> avatar-bg: M3.primary-container;
+    out property <color> selected-row: M3.chosen;
+    out property <color> selected-file: M3.chosen;
+    out property <color> avatar-bg: M3.ground(M3.primary-container);
     out property <color> avatar-selected-bg: M3.primary;
     // OutlineVariant divides, and Outline is the edge of a control.
     out property <color> border: M3.outline-variant;
@@ -158,7 +161,7 @@ export global AppTheme {
     out property <color> control-face-bottom: transparent;
     out property <color> control-hover-top: M3.on-surface-variant.with-alpha(0.08);
     out property <color> control-hover-bottom: M3.on-surface-variant.with-alpha(0.08);
-    out property <color> control-on: M3.secondary-container;
+    out property <color> control-on: M3.chosen;
     // Material's controls cast no shadow at rest. What is raised stands at
     // elevation level 1.
     out property <color> control-shadow: transparent;
@@ -235,6 +238,8 @@ export global SidebarMetrics {
     // 12 px after the 24 px icon.
     out property <length> icon-left: 16px;
     out property <length> label-offset: 36px;
+    // Where the icon of a page of Settings starts.
+    out property <length> page-icon-left: root.icon-left;
     out property <length> row-height: 48px;
     out property <length> row-gap: 0px;
     // The weight of a row's label while the row isn't the selected one: label
@@ -273,14 +278,16 @@ export global SidebarMetrics {
 }
 
 // The desktop rail that switches workspaces
-// (ui/components/workspace-navigation.slint), after Material 3's navigation
-// rail: 80 px wide, 24 px icons, and the current destination on a 56 by 32 px
-// pill in SecondaryContainer with its name under it (the look's IconButton
-// face draws the pill, and its RailButton the name).
+// (ui/components/workspace-navigation.slint), after Material 3's collapsed
+// navigation rail, which took the place of the one of 80 px
+// (NavigationRailCollapsedTokens): 96 px wide, 24 px icons, and the current
+// destination on a 56 by 32 px pill in SecondaryContainer with its name under
+// it (the look's IconButton face draws the pill, and its RailButton the name).
 export global RailMetrics {
-    // A destination is as wide as the rail and 64 px tall, and its button is
-    // all of it: the pill, the name under it and the room around them take
-    // the pointer (NavigationRailVerticalItemTokens).
+    // A destination is as wide as the rail and 64 px tall, or taller with a
+    // name of two lines, and its button is all of it: the pill, the name
+    // under it and the room around them take the pointer
+    // (NavigationRailVerticalItemTokens).
     out property <length> item-height: 64px;
     out property <length> button-width: LayoutMetrics.product-rail-width;
     out property <length> button-height: 64px;
@@ -359,9 +366,11 @@ export global TabStripMetrics {
     out property <length> new-tab-corner-inset: 0px;
     out property <length> new-tab-gap: 4px;
     // The tabs start after the profile switcher. A look whose sidebar reaches
-    // the window's top has them start beside it, and says where it ends.
+    // the window's top has them start beside it, and says where it ends and
+    // how wide it is once it has opened.
     out property <bool> beside-sidebar: false;
     out property <length> sidebar-end: 0px;
+    out property <length> sidebar-full-width: 0px;
     // The profile switcher before the tabs is a chip, 32 px tall
     // (FilterChipTokens.ContainerHeight).
     out property <length> profile-height: LayoutMetrics.small-control-height;

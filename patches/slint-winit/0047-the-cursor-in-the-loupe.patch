@@ -1,0 +1,27 @@
+diff --git a/crates/i-slint-backend-winit/ios/text_input/handles.rs b/crates/i-slint-backend-winit/ios/text_input/handles.rs
+index 501eadf9f..7b64def12 100644
+--- a/crates/i-slint-backend-winit/ios/text_input/handles.rs
++++ b/crates/i-slint-backend-winit/ios/text_input/handles.rs
+@@ -548,6 +548,14 @@ impl TextInputView {
+         });
+         if let Some(loupe) = loupe {
+             loupe.moveToPoint_withCaretRect_trackingCaret(finger, cursor, true);
++            self.hold_cursor(true);
++        }
++    }
++
++    /// The cursor doesn't blink in the loupe.
++    fn hold_cursor(&self, holds: bool) {
++        if let Some(adapter) = self.ivars().window_adapter.upgrade() {
++            WindowInner::from_pub(adapter.window()).hold_text_cursor(holds);
+         }
+     }
+ 
+@@ -558,6 +566,7 @@ impl TextInputView {
+                 self.place_handles();
+             }
+             loupe.invalidate();
++            self.hold_cursor(false);
+         }
+     }
+ }

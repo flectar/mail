@@ -157,7 +157,7 @@ pub(super) fn layout(
             _ => return None,
         }?;
         let glyph = run.positioned_glyphs().next()?;
-        Some((glyph, run.run().font().clone()))
+        Some((glyph, EllipsisFont::of(&run)))
     };
 
     let elision_info = if let (TextOverflow::Elide, Some(max_physical_width)) =
@@ -272,8 +272,28 @@ fn line_limit_cut(paragraphs: &[TextParagraph], max_lines: usize) -> Option<(usi
 
 struct ElisionInfo {
     ellipsis_glyph: parley::layout::Glyph,
-    font_for_ellipsis_glyph: parley::FontData,
+    font_for_ellipsis_glyph: EllipsisFont,
     max_physical_width: PhysicalLength,
+}
+
+/// What draws the ellipsis glyph. This needn't be the font of the text before it, and a place on
+/// that one's axes means something else here.
+#[derive(Clone)]
+pub(super) struct EllipsisFont {
+    pub(super) font: parley::FontData,
+    pub(super) normalized_coords: alloc::vec::Vec<i16>,
+    pub(super) synthesis: fontique::Synthesis,
+}
+
+impl EllipsisFont {
+    fn of(glyph_run: &parley::layout::GlyphRun<Brush>) -> Self {
+        let run = glyph_run.run();
+        Self {
+            font: run.font().clone(),
+            normalized_coords: bytemuck::cast_slice(run.normalized_coords()).to_vec(),
+            synthesis: synthesis_of(glyph_run),
+        }
+    }
 }
 
 /// Whether a line whose bottom edge is at `block_max_coord` fits within `max_physical_height`,
@@ -548,6 +568,15 @@ impl Layout {
         )
     }
 
+    /// Whether a line wraps at `byte_offset`, which is the end of one line then and the start of
+    /// the next.
+    pub(super) fn wraps_at(&self, byte_offset: usize) -> bool {
+        let line = |side| {
+            self.cursor_rect_for_byte_offset(byte_offset, side, PhysicalLength::zero()).origin.y
+        };
+        line(TextCursorAffinity::PreviousCharacter) != line(TextCursorAffinity::NextCharacter)
+    }
+
     /// Decides where `line`, the last line drawn, is cut and where its ellipsis goes.
     /// Returns `None` when the line is drawn whole.
     pub(super) fn line_elision(
@@ -630,7 +659,7 @@ pub(super) struct LineElision {
     cut: GlyphCut,
     /// Index of the glyph run, among the line's glyph runs, that draws the ellipsis.
     ellipsis_run: usize,
-    ellipsis: (parley::layout::Glyph, parley::FontData, PhysicalLength),
+    ellipsis: (parley::layout::Glyph, EllipsisFont, PhysicalLength),
 }
 
 struct GlyphCut {
@@ -667,7 +696,7 @@ impl LineElision {
     pub(super) fn ellipsis_for_run(
         &self,
         run_index: usize,
-    ) -> Option<(parley::layout::Glyph, parley::FontData, PhysicalLength)> {
+    ) -> Option<(parley::layout::Glyph, EllipsisFont, PhysicalLength)> {
         (run_index == self.ellipsis_run).then(|| self.ellipsis.clone())
     }
 }

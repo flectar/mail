@@ -229,12 +229,13 @@ impl ComposeSession {
         {
             return;
         }
+        crate::input_method::tap_is_answered(host.window());
         // Text changed in the meantime may have moved the word, so then nothing opens.
         let revision = self.document.borrow().revision();
         let session = self.this.clone();
         self.spelling.tap_timer.start(
             slint::TimerMode::SingleShot,
-            crate::compose_editor::DOUBLE_CLICK_INTERVAL,
+            crate::compose_editor::DOUBLE_TAP_INTERVAL,
             move || {
                 if let Some(session) = session.upgrade()
                     && session.document.borrow().revision() == revision

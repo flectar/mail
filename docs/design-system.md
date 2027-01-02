@@ -132,13 +132,27 @@ button of an open menu closes it. The profile switcher is one
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 Screen readers call them by their `input-label`, or else by their placeholder,
 so each one has at least one of the two. Longer text scrolls with the caret,
-sideways in a text field (`line-input.slint`), which shows the start of its
-text while another part of the window has the keyboard.
+sideways in a text field (`line-input.slint`), which shows the start of its text
+while another part of the window has the keyboard. Each also says what it takes
+with its `text-kind`, which a phone's keyboard goes by. Prose, the default,
+starts with a capital and is corrected. A `title`, which is what a folder, a
+label or a file is called, starts with one too and stays as it is typed, and a
+name has a capital for each word. An address, a name to sign in with, a code, a
+link or a date is `verbatim`, and Android's keyboards don't learn from it. A
+number brings up number keys, and in a search the Return key says Search and
+puts the keyboard away.
 
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field
 and wraps the addresses onto more lines as they grow, up to five, then scrolls
 to the caret. Return doesn't start a new line.
+
+**Text menu** (`TextMenu` in `text-menu.slint`) is the menu of these fields, of
+the recipient row, the composer's subject and an event's description, with Cut,
+Copy, Paste and Select all. A right click opens it, and the Menu key and
+Shift+F10 open it under the cursor. A password can be pasted but not copied.
+The menu has the focus while it is open. A field's `has-focus` stays true
+meanwhile, so it keeps its focus ring and doesn't save or make a chip yet.
 
 **Recipient row** (`RecipientRow` in `composer-controls.slint`) is the
 composer's To, Cc and Bcc. Each address is a chip that shows the person's name
@@ -299,7 +313,7 @@ shared by several has a card of its own in `ui/components/`:
 | --- | --- |
 | A form | `FormCard`, a `FormSurface` (below) that scrolls with its title and its buttons on a page too low for its fields |
 | Finding one of many, such as a folder, a label or a font | `PickerCard`, a search field over a list that arrows move through |
-| What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch |
+| What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch, and an `AccountListName` where a name can be marked as shared or read-only |
 
 A list that scrolls by itself never stands in a card that scrolls, where a finger
 on it would move only the list. Where the card scrolls, the list shows all of its
@@ -415,7 +429,9 @@ On a computer the sidebar of Mail, Calendar, Files and Contacts is as wide as
 somebody drags its edge (`SidebarResizeHandle`), between the look's
 `sidebar-pane-min-width` and what the list and the message leave. Until then it
 has the look's `sidebar-width`. `SidebarPane.width` is the width it has now, so
-what stands beside the sidebar reads that.
+what stands beside the sidebar reads that. Where a list and a message wouldn't
+keep the least they need beside it, as on a small tablet in the Material look,
+it starts folded away (`SidebarPane.fits`).
 
 - The top holds the workspace's primary button, such as New email, and
   `SidebarSearch` when the sidebar can be searched. Settings has no primary
@@ -470,6 +486,13 @@ what stands beside the sidebar reads that.
   above Cancel. A narrow window or a long translation stacks the buttons in the
   same order, and Tab and screen readers reach them from top to bottom.
 - Tabs stack when their labels don't fit.
+- A name a little too wide for its place gets smaller, such as those in the bar at
+  the bottom. `FittingSize` says by how much. It measures the smaller name too,
+  since small letters can stand wider apart. Where a theme's card is still too
+  narrow (`fits`), the names of all three go on in a second line.
+- On a tablet, a name too long for the Material look's rail goes on in a second
+  line, and its destination gets taller (`second-line`). The rail gets wider
+  where a single word needs it, as one can with larger text (`RailNames`).
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
 - The app draws behind the system's own bars, as
@@ -499,17 +522,42 @@ what stands beside the sidebar reads that.
 - A list below something else scrolls with it on a phone held sideways, such as
   the chosen day's events below the calendar's month. The bars above slide away
   as they do over a list alone.
+- A page goes back to its top when its tab is tapped again, as a
+  [navigation bar](https://m3.material.io/components/navigation-bar/guidelines)
+  does, and when an iPhone's or iPad's
+  [status bar](https://developer.apple.com/documentation/uikit/uiscrollview/scrollstotop)
+  is tapped. A page that is all in one scroll view is a `PageScroll` with its name,
+  which is the view's or the one `back-step` in `ui/app.slint` has for a page over
+  it. A list hears of it through a `BackToTop` and seeks its first row. In the wide
+  layout every part of a view has the view's name, and the tap means the part
+  below it. A `PickerCard` sees to it by itself. Something that is there but
+  doesn't show has no name.
 - A list that a computer opens beside its button is a page of its own on a phone,
   such as an open message's labels. Its search field waits for a tap, since the
   keyboard would cover the choices (`PickerCard`). No row is marked for Return
   until something is typed or a key moves to one, as in Android's
   [touch mode](https://developer.android.com/develop/ui/views/touch-and-input/input-events#TouchMode).
 - A tap into a field shows the keyboard again after it was put away, and
-  Android's long press selects the word at the cursor. A `TextInput` sees to both
-  by itself. Where the app draws the text and lays a `TouchArea` over the input,
-  as for a message's text, Rust calls `input_method::text_pressed` once the press
-  has moved the cursor and `input_method::show_keyboard_again` when the finger
-  lifts.
+  Android's long press selects a word. A `TextInput` sees to both by itself.
+  Where the app draws the text and lays a `TextPressArea` over the input, as for
+  a message's text, Rust calls `input_method::text_pressed` once the press has
+  moved the cursor, `input_method::text_held` once a held finger has selected the
+  word under it, and `input_method::show_keyboard_again` when the finger lifts.
+  Such an input takes over what the app shows as selected each time it gets the
+  focus, and Rust then calls `input_method::shows_in_field`. Where a tap opens
+  something of the app's own, as on a misspelled word, it calls
+  `input_method::tap_is_answered`, and iOS shows no menu there.
+- What a finger holds answers after the phone's own time, which people can choose
+  on Android. Ask `TouchFeedback.left-to-hold` for the rest of it as a press comes
+  and call `TouchFeedback.held` as the thing answers, so that the finger feels it.
+  A swipe or a pull that acts once it has gone far enough calls `begun` and
+  `armed`. Nothing else is felt, since
+  [too much of it](https://developer.apple.com/design/human-interface-guidelines/playing-haptics)
+  tells people nothing.
+- A wide window can have a touch screen too, on a tablet or a laptop. A mouse opens
+  a message in the list as it goes down, but a finger may be about to scroll, so
+  its tap counts as it lifts and a hold selects, as on a phone. Tell the two apart
+  by `event.touch-finger-id`, which is 0 for a mouse, and not by the layout.
 
 ## Looks
 
@@ -847,10 +895,12 @@ and the names from a `model-titles` list or beside a `dot` stay as they are. On 
 Mac it is an `NSMenu`, where the app's menu would open or, for a select, over its
 field. A select, a menu's button and every button with `opens-menu: true` open on
 the press there (`ControlMetrics.menus-on-press`), so one press can open a menu,
-move to an entry and choose it. They leave the cursor in the text it is in, since
-an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of a clear
-button in that place, which the app presses. iOS lets it do so since 17.4, and
-before that the look draws its menus.
+move to an entry and choose it. A finger that rests on one in a page that scrolls
+may still want to scroll, so that menu opens as the finger lifts
+(`TouchFeedback.opens-at-press`). These controls leave the cursor in the text it
+is in, since an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of
+a clear button in that place, which the app presses. iOS lets it do so since
+17.4, and before that the look draws its menus.
 
 `src/look/apple/alerts.rs` asks a question with an `NSAlert`, a sheet of the
 window, or with a `UIAlertController`. A question that has a step before its
@@ -897,9 +947,10 @@ runs. Its corners are WinUI's and its sidebar icons are of one color, so its
 `SettingsMetrics.offers-palette` is false and Settings leaves the palette, the
 corners and the icon style out here too, and keeps the choice of light or dark.
 Its font is Windows' own, which the app can't carry with it: `font.slint` names
-Segoe UI Variable, and a system without it shows its own interface font. The
-size of all text follows Text size in Windows' Settings, in every look and while
-the app is open (`src/text_size.rs`).
+Segoe UI Variable, and a system without it shows its own interface font. The app
+sets each text in the font's design for its size, as Windows does. The size of
+all text follows Text size in Windows' Settings, in every look and while the app
+is open (`src/text_size.rs`).
 
 The window's own ground, under the rail and the tab strip, is the material
 Windows draws behind a window that stays open: Mica, and Mica Alt under a tab
@@ -944,7 +995,8 @@ Its scroll bars are WinUI's (`ScrollBarFace`). They show as a thin line while
 the pointer moves over the window, widen to a bar with arrow buttons once it
 rests on them, and go two seconds after it stopped, unless the user has Windows
 always show them. The mark beside the chosen folder slides from the last one to
-the next (`SidebarMetrics.mark-slides`, `selection-pill.slint`).
+the next (`SidebarMetrics.mark-slides`, `selection-pill.slint`), and that row's
+label keeps its weight.
 
 The content stands on a layer over the ground, as in a WinUI navigation view.
 The layer is the window's: `SwitcherSlot` draws it under the workspaces, so
@@ -1000,14 +1052,17 @@ a comment by the token it is. On Android 12 and later its colors are the light
 and the dark scheme Android makes from the user's wallpaper, which the Java host
 reads and `src/look/material.rs` hands the look (`MaterialSchemes`), and
 elsewhere Material 3's baseline schemes. Slint can't give them, since it takes
-the accent of the app's own theme. What can be pressed has Material's ripple,
-which starts where the finger went down (`ripple.slint`). Its shapes and its
-icons of one color are Material's too, so Settings leaves the palette, the
-corners and the icon style out here as well. Its font is the app's own. A
-destination in its rail shows its name under the icon and the floating button
-its name beside it, each from the `label` an `IconButton` hands its face. An
-icon that only decorates is the plain symbol, and the filled one marks what is
-chosen or switched on (`ui/icons/material/README.md`).
+the accent of the app's own theme. A view draws with the page's colors on what
+is chosen. Where those can't be read on the scheme's own color for it, as with
+the stronger contrast that Android's settings offer, it stands on the highest
+surface instead (`M3.ground`). What can be pressed has Material's ripple, which
+starts where the finger went down (`ripple.slint`). Its shapes and its icons of
+one color are Material's too, so Settings leaves the palette, the corners and
+the icon style out here as well. Its font is the app's own. A destination in its
+rail shows its name under the icon and the floating button its name beside it,
+each from the `label` an `IconButton` hands its face. An icon that only
+decorates is the plain symbol, and the filled one marks what is chosen or
+switched on (`ui/icons/material/README.md`).
 
 The Apple-style look, `ui/looks/apple`, is built in with the Cargo feature
 `look-apple`. It follows macOS 27, and its measures were taken from the system's
@@ -1021,13 +1076,16 @@ and black on the light blue that Increase Contrast gives a dark iPhone
 (`Apple.on-accent`), as on UIKit's prominent glass button. Its corners and
 its icons of one color are its own, so Settings leaves the palette, the corners
 and the icon style out here as well. `font.slint` names no
-font, and the app is set in the system's own. On a phone its text follows the
-system's size as in every look. The chosen row of Settings, and of the message
+font, and the app is set in the system's own, in the design and with the
+tracking that Apple gives each size. On a phone its text follows the system's
+size as in every look. The chosen row of Settings, and of the message
 list where a pointer is used, is filled with the accent under white text
 (`accent-selection` in `SettingsMetrics` and `MailListMetrics`, and `on-accent`
 on `SidebarRowFace`), and so is the row under the pointer in a menu
 (`MenuMetrics.accent-highlight`). The mail sidebar's chosen row stays
-gray, as a Mac's source list is. In a window that isn't in front all of that is
+gray, as a Mac's source list is. No page of Settings has an arrow to open it, so
+their icons stand under the search field's, as in System Settings
+(`SidebarMetrics.page-icon-left`). In a window that isn't in front all of that is
 gray, and so are the switches and the main button, as AppKit has them
 (`SystemColors.in-front`). A control 28 px tall or more is a capsule and an
 icon's button round, as both systems have them, and a smaller one has small
@@ -1059,8 +1117,11 @@ sidebar's head, and the capsule comes after them. Under them the profile
 switcher is a pop-up button with a quiet fill. With tabs on, the strip starts
 beside the sidebar (`TabStripMetrics.beside-sidebar`), whose head then holds the
 window's buttons and the profile switcher, a capsule of glass as tall as the
-tabs' track (`MenuButtonFace`, `TabStripMetrics.profile-height`). While no
-sidebar shows, the column of destinations starts under that row. In every look
+tabs' track (`MenuButtonFace`, `TabStripMetrics.profile-height`). The switcher
+starts where the sidebar's rows do, or after the window's buttons. In a language
+whose "All accounts" is too long for that room it stands beside the sidebar
+instead, before the tabs. While no sidebar shows, the column of destinations
+starts under that row. In every look
 AppKit places a Mac's window buttons itself: the window has an empty toolbar,
 which puts them in the middle of a row 52 px tall (`WindowChrome.band-height`,
 `src/window_chrome/macos.rs`). The message list has its name over it, with the

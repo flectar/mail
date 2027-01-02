@@ -33,9 +33,11 @@ import { ServerSearchUi } from "../server-search.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
+import { BackToTop } from "../components/back-to-top.slint";
 import { SearchTips } from "../components/search-tips.slint";
 import { SwipeRow } from "../components/swipe-row.slint";
 import { SwipeSettings } from "../swipe-settings.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
 import { FolderRefusalActivity, FolderRefusals } from "../folder-refusals.slint";
@@ -1125,6 +1127,15 @@ export component MailListPane inherits FocusScope {
         bars-scroll.show();
     }
 
+    BackToTop {
+        page: root.visible ? "mail" : "";
+        requested => {
+            root.cursor-in-view = false;
+            TabsUi.list-restore = -1px;
+            bars-scroll.show();
+            mail-list-scroll.ensure-row-visible(0, ScrollBehavior.smooth);
+        }
+    }
     // After the user scrolls the list.
     function list-scrolled() {
         root.cursor-in-view = false;
@@ -1906,6 +1917,7 @@ export component MailListPane inherits FocusScope {
                                     : TabStripMetrics.layered ? transparent : root.surface;
                                 private property <bool> touch-pending: false;
                                 private property <bool> long-press-triggered: false;
+                                private property <duration> hold-time;
                                 // The latest press checked messages or opened the menu, so
                                 // the double-click it may complete opens no window.
                                 private property <bool> modified-press: false;
@@ -1971,11 +1983,12 @@ export component MailListPane inherits FocusScope {
                                 }
 
                                 Timer {
-                                    interval: 1s;
+                                    interval: mail-row.hold-time;
                                     running: !entry.is_header && mail-row.touch-pending;
                                     triggered => {
                                         mail-row.touch-pending = false;
                                         mail-row.long-press-triggered = true;
+                                        TouchFeedback.held();
                                         root.set_email_checked(mail-data.id, true);
                                         root.anchor-at(mail-data.id);
                                     }
@@ -2025,10 +2038,10 @@ export component MailListPane inherits FocusScope {
                                     avatar-border-color: root.border;
                                 }
 
-                                // Desktop selects on pointer-down because a sync can
-                                // replace the row model before release. Compact mode
-                                // waits for release so it can distinguish taps, holds,
-                                // and scrolling gestures.
+                                // A mouse selects on pointer-down, because a sync can
+                                // replace the row model before release. A finger, and
+                                // any pointer in compact mode, waits for release, which
+                                // tells taps from holds and scrolling gestures.
                                 row-drag := MailDragSource {
                                     width: parent.width;
                                     height: parent.height;
@@ -2067,20 +2080,20 @@ export component MailListPane inherits FocusScope {
                                                     } else if KeyboardKeys.apple && event.modifiers.meta {
                                                         // Control-click is a Mac's secondary click.
                                                         root.open-row-menu(mail-data, row-hit.absolute-position.x + row-hit.mouse-x, row-hit.absolute-position.y + row-hit.mouse-y);
-                                                    } else if root.compact {
+                                                    } else if root.compact || event.touch-finger-id != 0 {
+                                                        mail-row.modified-press = root.selection-mode;
                                                         mail-row.touch-start-x = row-hit.mouse-x / 1px;
                                                         mail-row.touch-start-y = row-hit.mouse-y / 1px;
                                                         mail-row.long-press-triggered = false;
+                                                        mail-row.hold-time = TouchFeedback.left-to-hold(event, 1s);
                                                         mail-row.touch-pending = true;
                                                     } else {
                                                         // A plain click leaves only its own message
                                                         // selected, as in other lists (#1399). On a
                                                         // checked one that waits for the release, as
-                                                        // the press may drag all checked messages. A
-                                                        // finger only opens, as its press may be the
-                                                        // start of a scroll.
+                                                        // the press may drag all checked messages.
                                                         if root.selection-room { selection-room-timer.restart(); }
-                                                        if root.selection-mode && event.touch-finger-id == 0 {
+                                                        if root.selection-mode {
                                                             if mail-data.checked {
                                                                 mail-row.click-ends-selection = true;
                                                             } else {
@@ -2093,15 +2106,13 @@ export component MailListPane inherits FocusScope {
                                                     }
                                                 }
                                                 // A quick flick can lift before the row sees it move.
-                                                if (root.compact
-                                                    && (event.kind == PointerEventKind.move || event.kind == PointerEventKind.up)
+                                                if ((event.kind == PointerEventKind.move || event.kind == PointerEventKind.up)
                                                     && mail-row.touch-pending
                                                     && (abs(row-hit.mouse-x / 1px - mail-row.touch-start-x) > 8
                                                         || abs(row-hit.mouse-y / 1px - mail-row.touch-start-y) > 8)) {
                                                     mail-row.touch-pending = false;
                                                 }
-                                                if (root.compact
-                                                    && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)) {
+                                                if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
                                                     let activate = event.kind == PointerEventKind.up
                                                         && mail-row.touch-pending
                                                         && !mail-row.long-press-triggered;

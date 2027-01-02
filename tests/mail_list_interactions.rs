@@ -1,8 +1,11 @@
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{
     AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Rectangle, SimpleText,
 };
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -32,6 +35,7 @@ slint::slint! {
         preferred-height: 260px;
         in-out property <[EmailRow]> emails: [];
         in-out property <[MailListEntry]> entries: [];
+        in property <bool> compact;
         in-out property <bool> dense-rows: false;
         in-out property <bool> compact-rows: false;
         in-out property <int> preview-lines: 1;
@@ -44,6 +48,7 @@ slint::slint! {
         in-out property <string> scope: "Unified Inbox";
         out property <length> offset: -pane.scroll-y;
         callback selected(int);
+        callback checked(int, bool);
         callback row-action(int, string);
         public function follow-layout() { pane.follow-layout(); }
         init => { MotionSettings.enabled = false; }
@@ -54,6 +59,7 @@ slint::slint! {
             selected_scope: root.scope;
             emails: root.emails;
             list_entries: root.entries;
+            compact: root.compact;
             dense: root.dense-rows;
             compact-rows: root.compact-rows;
             preview-lines: root.preview-lines;
@@ -70,6 +76,7 @@ slint::slint! {
             border-subtle: #303030;
             accent: #5ca3ff;
             select_email(id) => { root.selected(id); }
+            set_email_checked(id, checked) => { root.checked(id, checked); }
             message_action_for_email(id, action) => { root.row-action(id, action); }
         }
     }
@@ -598,6 +605,83 @@ fn a_phones_list_replaced_twice_goes_back_to_its_first_row() {
     wait();
     assert_eq!(first_header(ui.window()), Some(top));
     assert_eq!(ui.get_offset(), 0.0);
+}
+
+/// A finger that scrolls opens nothing, however long it rests first, next to an
+/// open message as on a phone. It opens a message as it lifts and checks one as
+/// it holds still, and its taps then check more of them.
+#[test]
+fn a_finger_opens_a_message_as_it_lifts() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+    let ui = DesktopListHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(397, 480));
+    ui.set_entries(dated_entries());
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let log = opened.clone();
+    ui.on_selected(move |id| log.borrow_mut().push(id));
+    let checked = Rc::new(RefCell::new(Vec::new()));
+    let log = checked.clone();
+    ui.on_checked(move |id, value| log.borrow_mut().push((id, value)));
+    ui.show().unwrap();
+    let wait = |ms: u64| {
+        for _ in 0..ms / 10 {
+            settle(&window, Duration::from_millis(10));
+        }
+    };
+    let touch = |y: f32, phase| {
+        ui.window()
+            .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(200.0, y),
+                phase,
+                event_time: None,
+                history: Default::default(),
+            }));
+        wait(10);
+    };
+    let tap = |rest| {
+        touch(300.0, TouchPhase::Started);
+        wait(rest);
+        assert_eq!(*opened.borrow(), [0; 0], "nothing opens before it lifts");
+        touch(300.0, TouchPhase::Ended);
+        wait(600);
+    };
+    for compact in [false, true] {
+        ui.set_compact(compact);
+        wait(500);
+        for rest in [0, 150, 300] {
+            let case = format!("compact {compact}, after {rest} ms");
+            let start = ui.get_offset();
+            touch(400.0, TouchPhase::Started);
+            wait(rest);
+            for step in 1..=20 {
+                touch(400.0 - 10.0 * step as f32, TouchPhase::Moved);
+            }
+            touch(200.0, TouchPhase::Ended);
+            wait(2000);
+            assert!(ui.get_offset() > start + 150.0, "it scrolls, {case}");
+            assert_eq!(*opened.borrow(), [0; 0], "it opens nothing, {case}");
+        }
+        tap(200);
+        assert_eq!(opened.take().len(), 1, "compact {compact}");
+        assert_eq!(checked.take(), []);
+
+        tap(700);
+        assert_eq!(opened.take(), [0; 0], "compact {compact}");
+        let [(held, true)] = checked.take()[..] else {
+            panic!("a finger that holds still checks a message, compact {compact}");
+        };
+        ui.set_selection_count(1);
+        wait(500);
+        tap(50);
+        assert_eq!(opened.take(), [0; 0], "compact {compact}");
+        let [(tapped, true)] = checked.take()[..] else {
+            panic!("a tap checks one more, compact {compact}");
+        };
+        assert!(held > 0 && tapped > 0);
+        ui.set_selection_count(0);
+    }
 }
 
 fn label(id: i32, name: &str) -> MailLabelRow {

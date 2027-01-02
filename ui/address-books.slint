@@ -1,8 +1,6 @@
 import { AccountRow } from "models.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
-import { TypeScale } from "typography.slint";
-import { AccountListCard } from "components/account-list-card.slint";
-import { Badge } from "components/badge.slint";
+import { AccountListCard, AccountListName } from "components/account-list-card.slint";
 import { IconButton, Switch } from "components/controls.slint";
 import { PopupMenu } from "components/popup-menu.slint";
 import { Icons } from "look.slint";
@@ -100,6 +98,7 @@ export component AddressBooksDialog inherits Rectangle {
         reading: @tr("Reading the address books…");
         columns: [@tr("Sync")];
         menu-width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+        marked: true;
         row-count: AddressBooksUi.rows.length;
         empty-text: @tr("No address books");
         error: AddressBooksUi.account-id == root.account.id ? AddressBooksUi.error : "";
@@ -123,37 +122,16 @@ export component AddressBooksDialog inherits Rectangle {
             private property <bool> can-be-default: AddressBooksUi.has-default && !book.is-default && book.writable && book.subscribed;
             private property <bool> has-menu: self.renamable || self.can-be-default || book.deletable;
 
-            HorizontalLayout {
+            AccountListName {
                 x: 0px;
                 width: card.columns-x - 8px;
                 height: parent.height;
-                spacing: 8px;
-                alignment: start;
-                Text {
-                    min-width: 0px;
-                    horizontal-stretch: 1;
-                    text: book.name;
-                    color: book.subscribed ? AppTheme.heading : AppTheme.muted;
-                    font-size: TypeScale.body;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    accessible-role: none;
-                }
-                if book.is-default : VerticalLayout {
-                    alignment: center;
-                    Badge {
-                        text: @tr("address book" => "Default");
-                        tone: "accent";
-                    }
-                }
-                if book.shared : VerticalLayout {
-                    alignment: center;
-                    Badge { text: @tr("Shared"); }
-                }
-                if !book.writable : VerticalLayout {
-                    alignment: center;
-                    Badge { text: @tr("Read-only"); }
-                }
+                stacked: card.stacked;
+                name: book.name;
+                color: book.subscribed ? AppTheme.heading : AppTheme.muted;
+                default-mark: book.is-default ? @tr("address book" => "Default") : "";
+                shared-mark: book.shared ? @tr("Shared") : "";
+                read-only-mark: book.writable ? "" : @tr("Read-only");
             }
             Switch {
                 x: card.columns-x + (card.column-width - self.width) / 2;

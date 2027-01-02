@@ -276,6 +276,8 @@ export global SidebarMetrics {
     // disclosure arrow, and its label after the icon.
     out property <length> icon-left: 22px;
     out property <length> label-offset: 24px;
+    // A Settings page's icon. That list has nothing to open, so no gutter.
+    out property <length> page-icon-left: 9px;
     out property <length> row-height: 32px;
     out property <length> row-gap: 0px;
     // The weight of a row's label while the row isn't the selected one.
@@ -407,6 +409,7 @@ export global TabStripMetrics {
     // profile switcher in it, and the tabs start beside it.
     out property <bool> beside-sidebar: true;
     out property <length> sidebar-end: SidebarMaterial.shown ? SidebarMaterial.start + SidebarMaterial.width : 0px;
+    out property <length> sidebar-full-width: SidebarMaterial.full-width;
     // The profile switcher before the tabs is a capsule of glass, as tall as
     // the tabs' track and the new-tab button.
     out property <length> profile-height: root.new-tab-height;

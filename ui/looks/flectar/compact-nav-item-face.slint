@@ -1,5 +1,6 @@
 import { LayoutMetrics, MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
+import { FittingSize } from "../../components/fitting-size.slint";
 
 // What a destination looks like in the navigation at the bottom of a phone in
 // the default look (docs/design-system.md, Looks): its icon on a mark that
@@ -61,20 +62,18 @@ export component CompactNavItemFace inherits Rectangle {
         text: root.label;
         color: root.active ? root.accent-color : root.muted-color;
         // A name that is wider than its share of the bar gets smaller.
-        font-size: TypeScale.caption * min(1, root.width / max(1px, name-width.preferred-width));
+        font-size: name-size.fitted;
         font-weight: root.active ? 700 : 600;
         animate color { duration: 140ms; easing: ease-out; enabled: MotionSettings.enabled; }
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
     }
-    name-width := Text {
-        x: 0px;
-        y: 0px;
-        visible: false;
+    name-size := FittingSize {
         text: root.label;
-        font-size: TypeScale.caption;
-        font-weight: 700;
-        accessible-role: none;
+        size: TypeScale.caption;
+        weight: 700;
+        // Two names that each fill their share keep apart.
+        room: root.width - 4px;
     }
 }

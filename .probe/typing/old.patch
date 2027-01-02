@@ -1,0 +1,666 @@
+diff --git a/crates/i-slint-backend-winit/Cargo.toml b/crates/i-slint-backend-winit/Cargo.toml
+index d884a33..8963cf7 100644
+--- a/crates/i-slint-backend-winit/Cargo.toml
++++ b/crates/i-slint-backend-winit/Cargo.toml
+@@ -399,17 +399,16 @@ default-features = false
+ [target.'cfg(target_os = "ios")'.dependencies.objc2-ui-kit]
+ version = "0.3.2"
+ features = [
++    "NSLayoutAnchor",
++    "NSLayoutConstraint",
+     "UIApplication",
+     "UIScene",
+     "UISceneDefinitions",
+     "UISceneOptions",
+     "UISceneSession",
+-    "UIScreen",
+     "UIWindow",
+     "UIWindowScene",
+     "UIView",
+-    "UIViewAnimating",
+-    "UIViewPropertyAnimator",
+     "UIResponder",
+     "UIInterface",
+     "UIPasteboard",
+@@ -417,6 +416,9 @@ features = [
+     "UITraitCollection",
+     "UIFont",
+     "UIFontDescriptor",
++    "UIKeyboardLayoutGuide",
++    "UILayoutGuide",
++    "UITrackingLayoutGuide",
+     "objc2-core-foundation",
+     "objc2-quartz-core",
+     "block2",
+diff --git a/crates/i-slint-backend-winit/frame_throttle/apple_display_link.rs b/crates/i-slint-backend-winit/frame_throttle/apple_display_link.rs
+index 29c045f..2b2031b 100644
+--- a/crates/i-slint-backend-winit/frame_throttle/apple_display_link.rs
++++ b/crates/i-slint-backend-winit/frame_throttle/apple_display_link.rs
+@@ -39,6 +39,9 @@ define_class!(
+                 // The window is gone, so there is nothing for this display link to drive.
+                 return;
+             };
++            // First, so that the frame drawn below is laid out for it.
++            #[cfg(target_os = "ios")]
++            adapter.follow_keyboard();
+             corelib::window::WindowInner::from_pub(adapter.window())
+                 .context()
+                 .update_timers_and_animations();
+@@ -54,9 +57,14 @@ define_class!(
+             }
+             let idle = !adapter.window().has_active_animations() && !adapter.pending_redraw();
+             self.ivars().idle.set(idle);
++            // Asked last, as a timer above may have sent the keyboard away.
++            #[cfg(target_os = "ios")]
++            let keyboard_moves = adapter.keyboard_moves();
++            #[cfg(not(target_os = "ios"))]
++            let keyboard_moves = false;
+             // UIKit throttles touch delivery to 60Hz unless it sees an animation
+             // running on the main thread, such as this link (#14885).
+-            if idle && !adapter.has_active_touches() {
++            if idle && !keyboard_moves && !adapter.has_active_touches() {
+                 display_link.setPaused(true);
+             }
+         }
+diff --git a/crates/i-slint-backend-winit/ios/keyboard_animator.rs b/crates/i-slint-backend-winit/ios/keyboard_animator.rs
+deleted file mode 100644
+index 746a70b..0000000
+--- a/crates/i-slint-backend-winit/ios/keyboard_animator.rs
++++ /dev/null
+@@ -1,161 +0,0 @@
+-// Copyright © SixtyFPS GmbH <info@slint.dev>
+-// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+-
+-// cSpell: ignore Subview Superview
+-use std::cell::{OnceCell, RefCell};
+-
+-use block2::RcBlock;
+-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
+-use objc2_foundation::{NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSRect, NSRunLoop};
+-use objc2_quartz_core::{CADisplayLink, CATransaction};
+-use objc2_ui_kit::{UIView, UIViewAnimating as _, UIViewAnimationCurve, UIViewPropertyAnimator};
+-
+-struct DisplayLinkTargetIvars {
+-    view: Retained<UIView>,
+-    callback: Box<dyn Fn(NSRect)>,
+-    animator: RefCell<Option<Retained<UIViewPropertyAnimator>>>,
+-    display_link: OnceCell<Retained<CADisplayLink>>,
+-}
+-
+-define_class!(
+-    #[unsafe(super = NSObject)]
+-    #[thread_kind = MainThreadOnly]
+-    #[ivars = DisplayLinkTargetIvars]
+-    struct DisplayLinkTarget;
+-
+-    unsafe impl NSObjectProtocol for DisplayLinkTarget {}
+-
+-    impl DisplayLinkTarget {
+-        #[unsafe(method(tick:))]
+-        fn tick(&self, display_link: &CADisplayLink) {
+-            let this = self.ivars();
+-            if let Some(layer) = unsafe { this.view.layer().presentationLayer() } {
+-                (this.callback)(layer.frame());
+-            }
+-            let mut animator_ref = this.animator.borrow_mut();
+-            if let Some(false) = animator_ref.as_ref().map(|animator| animator.isRunning()) {
+-                display_link.setPaused(true);
+-                *animator_ref = None;
+-                drop(animator_ref);
+-                // Report no keyboard once it has left the window. The place
+-                // it went to, below the screen, would lie in the window after
+-                // the device is turned.
+-                let in_window = this.view.superview().is_some_and(|content_view| {
+-                    super::virtual_keyboard::rect_intersects(content_view.bounds(), this.view.frame())
+-                });
+-                if !in_window {
+-                    (this.callback)(NSRect::ZERO);
+-                }
+-            }
+-        }
+-    }
+-);
+-
+-impl DisplayLinkTarget {
+-    fn new(
+-        mtm: MainThreadMarker,
+-        view: Retained<UIView>,
+-        callback: impl Fn(NSRect) + 'static,
+-    ) -> Retained<Self> {
+-        let this = Self::alloc(mtm).set_ivars(DisplayLinkTargetIvars {
+-            view,
+-            callback: Box::new(callback),
+-            animator: Default::default(),
+-            display_link: OnceCell::new(),
+-        });
+-        unsafe { msg_send![super(this), init] }
+-    }
+-
+-    fn set_display_link(&self, display_link: Retained<CADisplayLink>) {
+-        self.ivars().display_link.set(display_link).unwrap();
+-    }
+-
+-    fn stop(&self) {
+-        let ivars = self.ivars();
+-        ivars.display_link.get().unwrap().setPaused(true);
+-        if let Some(animator) = ivars.animator.borrow_mut().take() {
+-            animator.stopAnimation(true);
+-        }
+-    }
+-
+-    fn start(&self, animator: Retained<UIViewPropertyAnimator>) {
+-        let ivars = self.ivars();
+-        animator.startAnimation();
+-        if let Some(old_animator) = ivars.animator.borrow_mut().replace(animator) {
+-            old_animator.stopAnimation(true);
+-        }
+-        ivars.display_link.get().unwrap().setPaused(false);
+-    }
+-}
+-
+-/// A helper to sample keyboard animation curves.
+-/// Since the iOS keyboard animation is not directly accessible, we create a hidden UIView
+-/// and animate its frame using the same parameters as the keyboard animation.
+-/// The animation curve used by iOS is private and not documented, but using UIViewPropertyAnimator
+-/// with the same duration and curve produces identical results.
+-pub(crate) struct KeyboardCurveSampler {
+-    view: Retained<UIView>,
+-    target: Retained<DisplayLinkTarget>,
+-    mtm: MainThreadMarker,
+-}
+-
+-impl KeyboardCurveSampler {
+-    pub(crate) fn new(content_view: &UIView, sampler: impl Fn(NSRect) + 'static) -> Self {
+-        let mtm = MainThreadMarker::new().expect("Must be created on main thread");
+-        let view = UIView::new(mtm);
+-        content_view.addSubview(&view);
+-
+-        let target = DisplayLinkTarget::new(mtm, view.clone(), sampler);
+-        let display_link =
+-            unsafe { CADisplayLink::displayLinkWithTarget_selector(&target, objc2::sel!(tick:)) };
+-
+-        unsafe {
+-            display_link.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSDefaultRunLoopMode);
+-        }
+-
+-        display_link.setPaused(true);
+-        target.set_display_link(display_link);
+-
+-        Self { view, target, mtm }
+-    }
+-
+-    pub(crate) fn start(
+-        &self,
+-        duration: f64,
+-        curve: UIViewAnimationCurve,
+-        begin: NSRect,
+-        end: NSRect,
+-    ) {
+-        CATransaction::begin();
+-        CATransaction::setDisableActions(true);
+-        self.target.stop();
+-        self.view.setFrame(begin);
+-        CATransaction::commit();
+-
+-        let view = self.view.clone();
+-        let animations = RcBlock::new(move || {
+-            view.setFrame(end);
+-        });
+-
+-        let animator = UIViewPropertyAnimator::initWithDuration_curve_animations(
+-            UIViewPropertyAnimator::alloc(self.mtm),
+-            duration, // duration is already in seconds
+-            curve,
+-            Some(&animations),
+-        );
+-
+-        self.target.start(animator);
+-    }
+-}
+-
+-impl Drop for DisplayLinkTargetIvars {
+-    fn drop(&mut self) {
+-        if let Some(display_link) = self.display_link.get() {
+-            display_link.invalidate();
+-        }
+-        if let Some(animator) = self.animator.borrow_mut().take() {
+-            animator.stopAnimation(true);
+-        }
+-        self.view.removeFromSuperview();
+-    }
+-}
+diff --git a/crates/i-slint-backend-winit/ios/virtual_keyboard.rs b/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
+index 3eacc4f..4ad7da3 100644
+--- a/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
++++ b/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
+@@ -1,139 +1,128 @@
+ // Copyright © SixtyFPS GmbH <info@slint.dev>
+ // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+ 
+-use std::{cell::RefCell, collections::HashMap, ptr::NonNull, rc::Weak};
++// Tells a window which part of it the on-screen keyboard covers. UIKit lays a
++// view out behind the keyboard by the keyboard's layout guide, and animates it
++// together with the keyboard. So its layer tells how much the keyboard covers in
++// each frame, also in a window that can be moved.
+ 
+-use block2::RcBlock;
+-use objc2_foundation::{
+-    NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSRect, NSValue,
+-};
+-use objc2_ui_kit::{UICoordinateSpace, UIScreen, UIViewAnimationCurve};
+-use raw_window_handle::HasWindowHandle;
+-use winit::window::WindowId;
++// cSpell: ignore Subview Superview
++
++use std::cell::Cell;
++use std::rc::Weak;
++
++use i_slint_core::platform::WindowAdapter as _;
++use objc2::rc::Retained;
++use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
++use objc2_foundation::{NSArray, NSRect};
++use objc2_ui_kit::{NSLayoutConstraint, UIView, UIViewAutoresizing};
+ 
+ use crate::winitwindowadapter::WinitWindowAdapter;
+ 
+-pub(crate) struct KeyboardNotifications(
+-    [objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>;
+-        3],
+-);
++struct KeyboardAreaIvars {
++    window_adapter: Weak<WinitWindowAdapter>,
++    /// Lies behind the keyboard.
++    covered: Retained<UIView>,
++    /// Whether the window has yet to be told where the keyboard is.
++    moves: Cell<bool>,
++}
+ 
+-impl Drop for KeyboardNotifications {
+-    fn drop(&mut self) {
+-        for notification_object in &self.0 {
+-            unsafe {
+-                objc2_foundation::NSNotificationCenter::defaultCenter()
+-                    .removeObserver(notification_object.as_ref());
++define_class!(
++    // Fills the window, so that UIKit lays out this view for the keyboard and
++    // not winit's own, which takes each layout for a new size of the window.
++    #[unsafe(super = UIView)]
++    #[thread_kind = MainThreadOnly]
++    #[ivars = KeyboardAreaIvars]
++    struct KeyboardArea;
++
++    impl KeyboardArea {
++        #[unsafe(method(layoutSubviews))]
++        fn layout_subviews(&self) {
++            let _: () = unsafe { msg_send![super(self), layoutSubviews] };
++            self.ivars().moves.set(true);
++            if let Some(adapter) = self.ivars().window_adapter.upgrade() {
++                adapter.request_redraw();
+             }
+         }
+     }
+-}
++);
+ 
+-pub(crate) fn register_keyboard_notifications(
+-    active_windows: Weak<RefCell<HashMap<WindowId, Weak<WinitWindowAdapter>>>>,
+-) -> KeyboardNotifications {
+-    let event_block = RcBlock::new(move |notification: NonNull<NSNotification>| {
+-        if let Some(active_windows) = active_windows.upgrade() {
+-            handle_keyboard_notification(
+-                unsafe { notification.as_ref() },
+-                active_windows.borrow().values(),
+-            );
+-        }
+-    });
+-    let default_center = NSNotificationCenter::defaultCenter();
+-    let main_queue = NSOperationQueue::mainQueue();
+-    KeyboardNotifications(unsafe {
+-        [
+-            objc2_ui_kit::UIKeyboardWillShowNotification,
+-            objc2_ui_kit::UIKeyboardWillHideNotification,
+-            objc2_ui_kit::UIKeyboardWillChangeFrameNotification,
+-        ]
+-        .map(|name| {
+-            default_center.addObserverForName_object_queue_usingBlock(
+-                Some(name),
+-                None,
+-                Some(&main_queue),
+-                &event_block,
+-            )
+-        })
+-    })
+-}
++/// Follows the on-screen keyboard for as long as it lives. UIKit loads its whole
++/// keyboard for a window with a view that is laid out by the keyboard's guide, so
++/// this is for a window in which a text is edited.
++pub(crate) struct KeyboardTracker(Retained<KeyboardArea>);
+ 
+-pub(super) fn rect_intersects(r1: NSRect, r2: NSRect) -> bool {
+-    r1.origin.x < r2.origin.x + r2.size.width
+-        && r1.origin.x + r1.size.width > r2.origin.x
+-        && r1.origin.y < r2.origin.y + r2.size.height
+-        && r1.origin.y + r1.size.height > r2.origin.y
+-}
++impl KeyboardTracker {
++    pub(crate) fn new(content_view: &UIView, window_adapter: Weak<WinitWindowAdapter>) -> Self {
++        let mtm = content_view.mtm();
++        let covered = UIView::new(mtm);
++        covered.setTranslatesAutoresizingMaskIntoConstraints(false);
+ 
+-fn handle_keyboard_notification<'a>(
+-    notification: &NSNotification,
+-    windows: impl IntoIterator<Item = &'a Weak<WinitWindowAdapter>>,
+-) -> Option<()> {
+-    let user_info = notification.userInfo()?;
+-    let is_local = user_info
+-        .objectForKey(unsafe { objc2_ui_kit::UIKeyboardIsLocalUserInfoKey })?
+-        .downcast::<NSNumber>()
+-        .ok()?
+-        .as_bool();
+-    if !is_local {
+-        return Some(());
++        let area = KeyboardArea::alloc(mtm).set_ivars(KeyboardAreaIvars {
++            window_adapter,
++            covered: covered.clone(),
++            moves: Cell::new(false),
++        });
++        let area: Retained<KeyboardArea> =
++            unsafe { msg_send![super(area), initWithFrame: content_view.bounds()] };
++        area.setAutoresizingMask(
++            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
++        );
++        area.setUserInteractionEnabled(false);
++        area.addSubview(&covered);
++        content_view.addSubview(&area);
++
++        let keyboard = area.keyboardLayoutGuide();
++        // While no keyboard shows, the guide lies at the end of the window and
++        // not at that of the safe area.
++        keyboard.setUsesBottomSafeArea(false);
++        NSLayoutConstraint::activateConstraints(
++            &NSArray::from_retained_slice(&[
++                covered.topAnchor().constraintEqualToAnchor(&keyboard.topAnchor()),
++                covered.bottomAnchor().constraintEqualToAnchor(&area.bottomAnchor()),
++                covered.leadingAnchor().constraintEqualToAnchor(&area.leadingAnchor()),
++                covered.trailingAnchor().constraintEqualToAnchor(&area.trailingAnchor()),
++            ]),
++            mtm,
++        );
++        Self(area)
+     }
+-    let screen = notification.object()?.downcast::<UIScreen>().ok()?;
+-    let coordinate_space = screen.coordinateSpace();
+-
+-    let frame_begin = unsafe {
+-        user_info
+-            .objectForKey(objc2_ui_kit::UIKeyboardFrameBeginUserInfoKey)?
+-            .downcast::<NSValue>()
+-            .ok()?
+-            .rectValue()
+-    };
+-    let frame_end = unsafe {
+-        user_info
+-            .objectForKey(objc2_ui_kit::UIKeyboardFrameEndUserInfoKey)?
+-            .downcast::<NSValue>()
+-            .ok()?
+-            .rectValue()
+-    };
+-    let animation_duration = user_info
+-        .objectForKey(unsafe { objc2_ui_kit::UIKeyboardAnimationDurationUserInfoKey })?
+-        .downcast::<NSNumber>()
+-        .ok()?
+-        .as_f64();
+-    let curve = UIViewAnimationCurve(
+-        user_info
+-            .objectForKey(unsafe { objc2_ui_kit::UIKeyboardAnimationCurveUserInfoKey })?
+-            .downcast::<NSNumber>()
+-            .unwrap()
+-            .as_isize(),
+-    );
+-
+-    let name = notification.name();
+-    if name.isEqualToString(unsafe { objc2_ui_kit::UIKeyboardWillChangeFrameNotification }) {
+-        for adapter in windows.into_iter() {
+-            let adapter = adapter.upgrade()?;
+-            let raw_window_handle::RawWindowHandle::UiKit(window_handle) =
+-                adapter.winit_window()?.window_handle().ok()?.as_raw()
+-            else {
+-                continue;
+-            };
+-            let view = unsafe { &*(window_handle.ui_view.as_ptr() as *const objc2_ui_kit::UIView) };
+-            let frame_begin = view.convertRect_fromCoordinateSpace(frame_begin, &coordinate_space);
+-            let frame_end = view.convertRect_fromCoordinateSpace(frame_end, &coordinate_space);
+-
+-            // Assumes that the keyboard animation doesn't pass over the window without
+-            // starting or ending while intersecting.
+-            // Although, in this strange edge case we should probably ignore the keyboard anyways.
+-            if rect_intersects(view.bounds(), frame_begin)
+-                || rect_intersects(view.bounds(), frame_end)
+-            {
+-                adapter.with_keyboard_curve_sampler(|kcs| {
+-                    kcs.start(animation_duration, curve, frame_begin, frame_end);
+-                });
+-            }
++
++    /// Whether `covered_part` has something to tell, as the keyboard still moves or
++    /// was sent elsewhere since it was last asked.
++    pub(crate) fn moves(&self) -> bool {
++        self.0.ivars().moves.get()
++    }
++
++    /// The part of the window that the keyboard covers in this frame. `None` if
++    /// it is where it was.
++    pub(crate) fn covered_part(&self) -> Option<NSRect> {
++        if !self.moves() {
++            return None;
+         }
++        let ivars = self.0.ivars();
++        // As the device turns or the window gets another size with an animation,
++        // the window is laid out for the end of that at once, and UIKit shows the
++        // way there. So the keyboard is told to be at its end as well.
++        let moves = !is_animated(&self.0) && is_animated(&ivars.covered);
++        ivars.moves.set(moves);
++        // The view itself has the place at which the animation ends.
++        let layer = ivars.covered.layer();
++        let shown = unsafe { layer.presentationLayer() }.filter(|_| moves).unwrap_or(layer);
++        let mut part = self.0.bounds();
++        let height = shown.bounds().size.height.min(part.size.height);
++        part.origin.y = part.size.height - height;
++        part.size.height = height;
++        Some(if height > 0. { part } else { NSRect::ZERO })
+     }
++}
++
++fn is_animated(view: &UIView) -> bool {
++    view.layer().animationKeys().is_some_and(|keys| !keys.is_empty())
++}
+ 
+-    Some(())
++impl Drop for KeyboardTracker {
++    fn drop(&mut self) {
++        self.0.removeFromSuperview();
++    }
+ }
+diff --git a/crates/i-slint-backend-winit/ios.rs b/crates/i-slint-backend-winit/ios.rs
+index 0df976a..4e37bfd 100644
+--- a/crates/i-slint-backend-winit/ios.rs
++++ b/crates/i-slint-backend-winit/ios.rs
+@@ -4,7 +4,6 @@
+ mod clipboard;
+ mod color_scheme;
+ mod font_size;
+-mod keyboard_animator;
+ mod scene;
+ mod trait_observer;
+ mod virtual_keyboard;
+@@ -12,12 +11,11 @@ mod virtual_keyboard;
+ pub(crate) use clipboard::UiPasteboardClipboard;
+ pub(crate) use color_scheme::{current_color_scheme, install_color_scheme_observer};
+ pub(crate) use font_size::{current_default_font_size, install_font_size_observer};
+-pub(crate) use keyboard_animator::KeyboardCurveSampler;
+ pub(crate) use scene::{
+     SceneLifecycle, attach_window_to_scene, content_view, install_scene_lifecycle,
+ };
+ pub(crate) use trait_observer::TraitChangeObserver;
+-pub(crate) use virtual_keyboard::{KeyboardNotifications, register_keyboard_notifications};
++pub(crate) use virtual_keyboard::KeyboardTracker;
+ 
+ /// Metal rejects GPU work from an app in the background, see #14086.
+ pub(crate) fn is_in_background() -> bool {
+diff --git a/crates/i-slint-backend-winit/lib.rs b/crates/i-slint-backend-winit/lib.rs
+index 19dbeae..bff3d4b 100644
+--- a/crates/i-slint-backend-winit/lib.rs
++++ b/crates/i-slint-backend-winit/lib.rs
+@@ -502,9 +502,6 @@ pub(crate) struct SharedBackendData {
+     desktop_settings: xdg_desktop_settings::DesktopSettings,
+     #[cfg(target_os = "ios")]
+     #[allow(unused)]
+-    keyboard_notifications: ios::KeyboardNotifications,
+-    #[cfg(target_os = "ios")]
+-    #[allow(unused)]
+     scene_lifecycle: ios::SceneLifecycle,
+ }
+ 
+@@ -578,10 +575,6 @@ impl SharedBackendData {
+         let active_windows =
+             Rc::<RefCell<HashMap<winit::window::WindowId, Weak<WinitWindowAdapter>>>>::default();
+ 
+-        #[cfg(target_os = "ios")]
+-        let keyboard_notifications =
+-            ios::register_keyboard_notifications(Rc::downgrade(&active_windows));
+-
+         #[cfg(target_os = "ios")]
+         let scene_lifecycle = ios::install_scene_lifecycle(Rc::downgrade(&active_windows));
+ 
+@@ -613,8 +606,6 @@ impl SharedBackendData {
+             #[cfg(xdg_desktop_settings)]
+             desktop_settings: xdg_desktop_settings::DesktopSettings::new(),
+             #[cfg(target_os = "ios")]
+-            keyboard_notifications,
+-            #[cfg(target_os = "ios")]
+             scene_lifecycle,
+         })
+     }
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index cb5b5f3..092a5e7 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -6,7 +6,7 @@
+ // cspell:ignore accesskit borderless capslock corelib nesw webgl winit winsys xlib
+ 
+ use core::cell::{Cell, RefCell};
+-#[cfg(target_os = "macos")]
++#[cfg(any(target_os = "ios", target_os = "macos"))]
+ use std::cell::OnceCell;
+ use std::rc::Rc;
+ use std::rc::Weak;
+@@ -526,7 +526,7 @@ enum WinitWindowOrNone {
+         #[cfg(muda)]
+         context_menu_muda_adapter: RefCell<Option<crate::muda::MudaAdapter>>,
+         #[cfg(target_os = "ios")]
+-        keyboard_curve_sampler: super::ios::KeyboardCurveSampler,
++        keyboard_tracker: OnceCell<super::ios::KeyboardTracker>,
+         #[cfg(target_os = "ios")]
+         _color_scheme_observer: Option<super::ios::TraitChangeObserver>,
+         #[cfg(target_os = "ios")]
+@@ -1080,8 +1080,7 @@ impl WinitWindowAdapter {
+             .dispatch_event_with_result(WindowEvent::ScaleFactorChanged { scale_factor })?;
+ 
+         #[cfg(target_os = "ios")]
+-        let (content_view, keyboard_curve_self) =
+-            (crate::ios::content_view(&winit_window), self.self_weak.clone());
++        let content_view = crate::ios::content_view(&winit_window);
+ 
+         #[cfg(target_os = "ios")]
+         crate::ios::attach_window_to_scene(&content_view);
+@@ -1119,20 +1118,7 @@ impl WinitWindowAdapter {
+             #[cfg(muda)]
+             context_menu_muda_adapter: None.into(),
+             #[cfg(target_os = "ios")]
+-            keyboard_curve_sampler: super::ios::KeyboardCurveSampler::new(
+-                &content_view,
+-                move |rect| {
+-                    if let Some(this) = keyboard_curve_self.upgrade() {
+-                        use i_slint_core::api::{LogicalPosition, LogicalSize};
+-
+-                        this.window().set_virtual_keyboard(
+-                            LogicalPosition::new(rect.origin.x as _, rect.origin.y as _),
+-                            LogicalSize::new(rect.size.width as _, rect.size.height as _),
+-                            i_slint_core::InternalToken,
+-                        );
+-                    }
+-                },
+-            ),
++            keyboard_tracker: OnceCell::new(),
+             #[cfg(target_os = "ios")]
+             _color_scheme_observer: crate::ios::install_color_scheme_observer(
+                 &content_view,
+@@ -1326,17 +1312,35 @@ impl WinitWindowAdapter {
+         self.winit_window_or_none.borrow().as_window()
+     }
+ 
++    /// Tells the window which part of it the on-screen keyboard covers in the
++    /// next frame.
+     #[cfg(target_os = "ios")]
+-    pub(crate) fn with_keyboard_curve_sampler<R>(
+-        &self,
+-        f: impl FnOnce(&super::ios::KeyboardCurveSampler) -> R,
+-    ) -> Option<R> {
+-        let winit_window_or_none = self.winit_window_or_none.borrow();
+-        if let WinitWindowOrNone::HasWindow { keyboard_curve_sampler, .. } = &*winit_window_or_none
+-        {
+-            Some(f(keyboard_curve_sampler))
+-        } else {
+-            None
++    pub(crate) fn follow_keyboard(&self) {
++        use i_slint_core::api::{LogicalPosition, LogicalSize};
++
++        let covered_part = match &*self.winit_window_or_none.borrow() {
++            WinitWindowOrNone::HasWindow { keyboard_tracker, .. } => {
++                keyboard_tracker.get().and_then(super::ios::KeyboardTracker::covered_part)
++            }
++            WinitWindowOrNone::None(_) => None,
++        };
++        if let Some(part) = covered_part {
++            self.window().set_virtual_keyboard(
++                LogicalPosition::new(part.origin.x as _, part.origin.y as _),
++                LogicalSize::new(part.size.width as _, part.size.height as _),
++                i_slint_core::InternalToken,
++            );
++        }
++    }
++
++    /// Whether `follow_keyboard` has more to tell in the next frame.
++    #[cfg(target_os = "ios")]
++    pub(crate) fn keyboard_moves(&self) -> bool {
++        match &*self.winit_window_or_none.borrow() {
++            WinitWindowOrNone::HasWindow { keyboard_tracker, .. } => {
++                keyboard_tracker.get().is_some_and(super::ios::KeyboardTracker::moves)
++            }
++            WinitWindowOrNone::None(_) => false,
+         }
+     }
+ 
+@@ -2796,6 +2800,21 @@ impl WindowAdapterInternal for WinitWindowAdapter {
+     }
+ 
+     fn input_method_request(&self, request: corelib::window::InputMethodRequest) {
++        // Before the keyboard comes, and not as the window is made, which would
++        // load the keyboard at each start.
++        #[cfg(target_os = "ios")]
++        if matches!(request, corelib::window::InputMethodRequest::Enable(..))
++            && let WinitWindowOrNone::HasWindow { window, keyboard_tracker, .. } =
++                &*self.winit_window_or_none.borrow()
++        {
++            keyboard_tracker.get_or_init(|| {
++                super::ios::KeyboardTracker::new(
++                    &crate::ios::content_view(window),
++                    self.self_weak.clone(),
++                )
++            });
++        }
++
+         #[cfg(not(target_arch = "wasm32"))]
+         if let Some(winit_window) = self.winit_window_or_none.borrow().as_window() {
+             #[cfg(target_os = "macos")]

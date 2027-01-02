@@ -1,0 +1,32 @@
+diff --git a/crates/fontique/src/font.rs b/crates/fontique/src/font.rs
+index 4e237f2bb1..31f081914c 100644
+--- a/crates/fontique/src/font.rs
++++ b/crates/fontique/src/font.rs
+@@ -346,7 +346,7 @@ pub struct AxisInfo {
+ /// [`QueryFont::synthesis`]: crate::QueryFont::synthesis
+ #[derive(Copy, Clone, Default, PartialEq)]
+ pub struct Synthesis {
+-    vars: [(Tag, f32); 3],
++    vars: [(Tag, f32); 4],
+     len: u8,
+     embolden: bool,
+     skew: i8,
+@@ -367,6 +367,18 @@ impl Synthesis {
+         &self.vars[..self.len as usize]
+     }
+ 
++    /// Adds a variation setting that the requested attributes don't tell, such as
++    /// the optical size.
++    ///
++    /// The attributes leave room for one.
++    pub fn with_variation(mut self, tag: Tag, value: f32) -> Self {
++        if let Some(var) = self.vars.get_mut(self.len as usize) {
++            *var = (tag, value);
++            self.len += 1;
++        }
++        self
++    }
++
+     /// Returns `true` if the scaler should apply a faux bold.
+     pub fn embolden(&self) -> bool {
+         self.embolden

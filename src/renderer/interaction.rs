@@ -1,6 +1,8 @@
 use super::details::{self, FindMatch, Searchable};
 use super::*;
 use crate::text_search::{self, Sought};
+use blitz_dom::node::TextLayout;
+use i_slint_core::input::TAP_DISTANCE;
 use parley::layout::{Affinity, Cursor};
 use style::values::specified::box_::DisplayOutside;
 
@@ -13,9 +15,9 @@ pub(crate) struct SelectionBookmark {
     text: Option<String>,
 }
 
-/// Logical-pixel movement ignored after a long press before word-by-word
-/// selection extension begins (matches Android's 8dp touch slop).
-const LONG_PRESS_TOUCH_SLOP: f32 = 8.0;
+/// Logical-pixel movement of a finger ignored before it selects, or extends
+/// what a long press selected (matches Android's 8dp touch slop).
+const TOUCH_SLOP: f32 = 8.0;
 
 impl super::PreparedEmail {
     /// `section` opens or closes. Whether the end that repeats an earlier
@@ -40,39 +42,50 @@ impl GpuEmailRenderer {
         if kind == "move" && !self.pointer_down {
             return false;
         }
-        let link = matches!(kind, "down" | "up")
+        let link = matches!(kind, "down" | "tap" | "up")
             .then(|| self.link_at(x * self.zoom, y * self.zoom))
             .flatten();
+        // A finger that missed a small link taps once more, on the link then.
+        let missed = kind == "tap"
+            && link.is_some()
+            && self
+                .last_pointer_down
+                .is_some_and(|(_, px, py)| self.link_at(px * self.zoom, py * self.zoom) != link);
         let Some(email) = self.email.as_mut() else {
             return false;
         };
         let before = email.document.get_text_selection_ranges();
         let mut toggled = None;
         match kind {
-            "down" | "long-press" => {
+            "down" | "tap" | "long-press" => {
                 self.pointer_down = true;
                 self.press_link = link.map(|url| (x, y, url));
-                self.press_section = (kind == "down")
+                self.press_section = (kind != "long-press")
                     .then(|| details::clicked_section(&email.document, x, y))
                     .flatten()
                     .map(|section| (x, y, section));
                 let now = Instant::now();
                 self.click_count = if self.last_pointer_down.is_some_and(|(time, px, py)| {
+                    let (right, down) = (x - px, y - py);
                     now.duration_since(time) < Duration::from_millis(500)
-                        && (px - x).abs() < 4.0
-                        && (py - y).abs() < 4.0
+                        && match kind {
+                            // A finger may miss the place of its last tap, as in text fields.
+                            "tap" => !missed && right.hypot(down) * self.zoom < TAP_DISTANCE,
+                            _ => right.abs() < 4.0 && down.abs() < 4.0,
+                        }
                 }) {
                     self.click_count % 3 + 1
                 } else {
                     1
                 };
-                self.last_pointer_down = Some((now, x, y));
+                // A tap right after a finger was held is the first of its own.
+                self.last_pointer_down = (kind != "long-press").then_some((now, x, y));
                 if kind == "long-press" {
                     self.click_count = 2;
                 }
                 self.selection_unit = None;
                 self.handle_drags_anchor = None;
-                self.long_press_origin = (kind == "long-press").then_some((x, y));
+                self.touch_origin = (kind != "down").then_some((x, y));
                 if let Some((id, cursor, inline)) = text::cursor_at(&email.document, x, y) {
                     let offset = cursor.index();
                     self.focus_affinity = cursor.affinity();
@@ -91,30 +104,25 @@ impl GpuEmailRenderer {
                 } else {
                     self.selection_anchor = None;
                     self.selection_focus = None;
-                    self.long_press_origin = None;
                     email.document.clear_text_selection();
                 }
             }
             "move" if self.pointer_down => {
-                if self
-                    .press_link
-                    .as_ref()
-                    .is_some_and(|(px, py, _)| (px - x).abs() > 3.0 || (py - y).abs() > 3.0)
-                {
+                let slop = TOUCH_SLOP / self.zoom;
+                let within_slop = self
+                    .touch_origin
+                    .is_some_and(|(ox, oy)| (x - ox).abs() <= slop && (y - oy).abs() <= slop);
+                let leaves = |px: f32, py: f32| {
+                    !within_slop && ((px - x).abs() > 3.0 || (py - y).abs() > 3.0)
+                };
+                if (self.press_link.as_ref()).is_some_and(|(px, py, _)| leaves(*px, *py)) {
                     self.press_link = None;
                 }
-                if self
-                    .press_section
-                    .is_some_and(|(px, py, _)| (px - x).abs() > 3.0 || (py - y).abs() > 3.0)
-                {
+                if (self.press_section).is_some_and(|(px, py, _)| leaves(px, py)) {
                     self.press_section = None;
                 }
-                let slop = LONG_PRESS_TOUCH_SLOP / self.zoom;
-                let within_long_press_slop = self
-                    .long_press_origin
-                    .is_some_and(|(ox, oy)| (x - ox).abs() <= slop && (y - oy).abs() <= slop);
-                if !within_long_press_slop {
-                    self.long_press_origin = None;
+                if !within_slop {
+                    self.touch_origin = None;
                     if let Some((id, cursor, inline)) = text::cursor_at(&email.document, x, y) {
                         let pos = (id, cursor.index());
                         if let Some((unit, start, end)) = self.selection_unit {
@@ -148,7 +156,7 @@ impl GpuEmailRenderer {
             "up" => {
                 self.pointer_down = false;
                 self.selection_unit = None;
-                self.long_press_origin = None;
+                self.touch_origin = None;
                 self.handle_drags_anchor = None;
                 if let Some((_, _, url)) = self.press_link.take()
                     && link.as_ref() == Some(&url)
@@ -166,7 +174,7 @@ impl GpuEmailRenderer {
             }
             "extend-start" | "extend-end" => {
                 self.selection_unit = None;
-                self.long_press_origin = None;
+                self.touch_origin = None;
                 let drags_anchor = *self.handle_drags_anchor.get_or_insert_with(|| {
                     let anchor_first = match (self.selection_anchor, self.selection_focus) {
                         (Some(anchor), Some(focus)) => {
@@ -196,7 +204,7 @@ impl GpuEmailRenderer {
                 self.press_link = None;
                 self.press_section = None;
                 self.selection_unit = None;
-                self.long_press_origin = None;
+                self.touch_origin = None;
                 self.handle_drags_anchor = None;
             }
             _ => {}
@@ -242,7 +250,7 @@ impl GpuEmailRenderer {
         self.selection_anchor = None;
         self.selection_focus = None;
         self.selection_unit = None;
-        self.long_press_origin = None;
+        self.touch_origin = None;
         self.handle_drags_anchor = None;
         details::toggle(&mut email.document, section);
         email.section_changes(section);
@@ -274,7 +282,7 @@ impl GpuEmailRenderer {
         self.selection_anchor = None;
         self.selection_focus = None;
         self.selection_unit = None;
-        self.long_press_origin = None;
+        self.touch_origin = None;
         self.handle_drags_anchor = None;
         self.paint_dirty = true;
     }
@@ -476,12 +484,14 @@ impl GpuEmailRenderer {
         let rect = cursor.geometry(&inline.layout, 1.0);
         let origin = node.absolute_position(0.0, 0.0);
         let layout = node.final_layout();
+        let shown = |x: f32| {
+            let left = origin.x + layout.border.left + layout.padding.left;
+            (left + x / inline.layout.scale()) * self.zoom
+        };
+        let x = rect.x0 as f32;
+        let (line_left, line_right) = line_ends(inline, rect.y0 as f32, x);
         crate::ReaderCaret {
-            x: (origin.x
-                + layout.border.left
-                + layout.padding.left
-                + rect.x0 as f32 / inline.layout.scale())
-                * self.zoom,
+            x: shown(x),
             y: (origin.y
                 + layout.border.top
                 + layout.padding.top
@@ -489,6 +499,8 @@ impl GpuEmailRenderer {
                 + rect.y0 as f32 / inline.layout.scale())
                 * self.zoom,
             height: (rect.y1 - rect.y0) as f32 / inline.layout.scale() * self.zoom,
+            line_left: shown(line_left),
+            line_right: shown(line_right),
             valid: true,
         }
     }
@@ -626,6 +638,24 @@ impl GpuEmailRenderer {
             self.clear_selection();
         }
     }
+}
+
+/// Where what stands in the line of the caret at `x` begins and ends, from
+/// left to right. The caret begins at `top`.
+fn line_ends(inline: &TextLayout, top: f32, x: f32) -> (f32, f32) {
+    let line = inline.layout.lines().find(|line| {
+        let line = line.metrics();
+        line.block_min_coord.min(line.content_block_min_coord) >= top
+    });
+    line.into_iter()
+        .flat_map(|line| line.items())
+        .map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => (run.offset(), run.advance()),
+            PositionedLayoutItem::InlineBox(picture) => (picture.x, picture.width),
+        })
+        .fold((x, x), |(left, right), (start, width)| {
+            (left.min(start), right.max(start + width))
+        })
 }
 
 fn position_rank(order: &[NodeId], (id, offset): (NodeId, usize)) -> (usize, usize) {

@@ -1,0 +1,37 @@
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index f1f46e1454..57dc8a8a1c 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -2590,14 +2590,15 @@ impl TextInput {
+ 
+     /// Selects the word where a long press started; while the press is held, dragging then
+     /// extends the selection by words. A held double or triple press keeps its selection, and
+-    /// nothing is selected at a line break or at the end of the text.
++    /// nothing is selected at a line break or at the end of the text. An application that draws
++    /// the text itself knows which letter the finger is on, and selects the word there.
+     pub fn select_word_on_long_press(
+         self: Pin<&Self>,
+         window_adapter: &Rc<dyn WindowAdapter>,
+         self_rc: &ItemRc,
+     ) {
+         let pressed = self.pressed.get();
+-        if pressed > 1 {
++        if pressed > 1 || self.is_drawn_elsewhere() {
+             return;
+         }
+         // The anchor is where the press started; moves may have shifted the cursor.
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index ebeb811149..2d3b36dcc9 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -275,6 +275,10 @@ pub trait WindowAdapterInternal: core::any::Any {
+     /// its own, such as corrections for the word there. The system's menu then stays away.
+     fn tap_is_answered(&self) {}
+ 
++    /// Called when a finger has been held on a text that the application draws itself, which has
++    /// selected the word there. The menu for it then waits until the finger lifts.
++    fn text_held(&self) {}
++
+     /// Called before the focus leaves an item. An input method may have something left to do with
+     /// the text there, such as to correct the last word.
+     fn focus_is_left(&self) {}

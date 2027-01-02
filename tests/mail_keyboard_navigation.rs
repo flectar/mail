@@ -2158,7 +2158,8 @@ fn ctrl_and_shift_clicks_check_messages_and_middle_click_opens_a_tab() {
 }
 
 /// A plain click leaves only its own message selected (#1399), without
-/// getting in the way of a drag, a double-click or a finger.
+/// getting in the way of a drag or a double-click. A finger's tap checks and
+/// unchecks messages, as on a phone.
 #[test]
 fn a_plain_click_ends_the_selection() {
     let software = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -2258,8 +2259,11 @@ fn a_plain_click_ends_the_selection() {
     });
     assert_eq!(ui.get_checked_count(), 3);
 
-    // A finger opens a message, checked or not, and leaves the others checked.
-    for id in [6, 1] {
+    // A finger checks another message, or unchecks one, and opens neither,
+    // also with two quick taps.
+    let last = opened.get();
+    let checks = log_checks(&ui);
+    for (id, checked) in [(6, true), (6, true), (1, false)] {
         let position = row_text(window, id);
         for phase in [TouchPhase::Started, TouchPhase::Ended] {
             window.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
@@ -2272,8 +2276,11 @@ fn a_plain_click_ends_the_selection() {
             std::thread::sleep(std::time::Duration::from_millis(150));
             slint::platform::update_timers_and_animations();
         }
-        assert_eq!((opened.get(), ui.get_checked_count()), (id, 3));
+        assert_eq!(checks.one.take(), [(id, checked)]);
+        assert_eq!(*checks.all.borrow(), [false; 0]);
+        assert_eq!(opened.get(), last);
     }
+    assert_eq!(*windows.borrow(), [5]);
 }
 
 /// The toolbar counts the selection, messages the list hasn't loaded yet

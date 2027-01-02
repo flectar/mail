@@ -1,0 +1,12 @@
+{
+  "parley": {
+    "version": "0.12.0",
+    "revision": "6e1143dda817360dd3a2a64f9133c6e5dfabd881",
+    "sha256": "61bd0c0c1737f0b3d3726dc06b225083af213b61913e4fbae1670613a106c6ce"
+  },
+  "parley_engine": {
+    "version": "0.12.0",
+    "revision": "6e1143dda817360dd3a2a64f9133c6e5dfabd881",
+    "sha256": "b74c0d373e462e504ad4436710a39f099e18e848e1ee711f70cd2dcd5a69b290"
+  }
+}

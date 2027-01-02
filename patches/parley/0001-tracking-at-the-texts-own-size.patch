@@ -1,0 +1,115 @@
+diff --git a/crates/parley/src/shape/mod.rs b/crates/parley/src/shape/mod.rs
+index 060a32d..534c02b 100644
+--- a/crates/parley/src/shape/mod.rs
++++ b/crates/parley/src/shape/mod.rs
+@@ -55,6 +55,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
+     layout: &mut Layout<B>,
+     analysis_data_sources: &AnalysisDataSources,
+ ) {
++    let scale = layout.data.scale;
++
+     // If we have both empty text and no inline boxes, shape with a fake space
+     // to generate metrics that can be used to size a cursor.
+     if text.is_empty() && inline_boxes.is_empty() {
+@@ -172,6 +174,9 @@ pub(crate) fn shape_text<'a, B: Brush>(
+                 options: ShapeOptions {
+                     language: item_style.locale,
+                     font_size: item_style.font_size,
++                    // TODO: Keep the logical font size in `ResolvedStyle` instead of
++                    // dividing the scale back out.
++                    point_size: item_style.font_size / scale,
+                     features: &style_features[item_style_index as usize],
+                     variations: rcx.variations(item_style.font_variations).unwrap_or(&[]),
+                 },
+diff --git a/crates/parley_engine/README.md b/crates/parley_engine/README.md
+index 6d65005..c7e4e9f 100644
+--- a/crates/parley_engine/README.md
++++ b/crates/parley_engine/README.md
+@@ -57,6 +57,7 @@ shaper.shape_text(
+         char_end: char_count.try_into().unwrap(),
+         options: ShapeOptions {
+             font_size: 16.0,
++            point_size: 16.0,
+             language: None,
+             features: &[],
+             variations: &[],
+diff --git a/crates/parley_engine/src/lib.rs b/crates/parley_engine/src/lib.rs
+index 647f360..a29f231 100644
+--- a/crates/parley_engine/src/lib.rs
++++ b/crates/parley_engine/src/lib.rs
+@@ -52,6 +52,7 @@
+ //!         char_end: char_count.try_into().unwrap(),
+ //!         options: ShapeOptions {
+ //!             font_size: 16.0,
++//!             point_size: 16.0,
+ //!             language: None,
+ //!             features: &[],
+ //!             variations: &[],
+diff --git a/crates/parley_engine/src/shape/atom.rs b/crates/parley_engine/src/shape/atom.rs
+index fda89d7..da171e8 100644
+--- a/crates/parley_engine/src/shape/atom.rs
++++ b/crates/parley_engine/src/shape/atom.rs
+@@ -917,6 +917,7 @@ mod tests {
+             char_end: text.chars().count().try_into().unwrap(),
+             options: ShapeOptions {
+                 font_size: 32.0,
++                point_size: 32.0,
+                 language: None,
+                 features: &[],
+                 variations: &[],
+diff --git a/crates/parley_engine/src/shape/shaped_text.rs b/crates/parley_engine/src/shape/shaped_text.rs
+index 63afadd..709f637 100644
+--- a/crates/parley_engine/src/shape/shaped_text.rs
++++ b/crates/parley_engine/src/shape/shaped_text.rs
+@@ -647,6 +647,7 @@ mod tests {
+             char_end: text.chars().count().try_into().unwrap(),
+             options: ShapeOptions {
+                 font_size: 32.0,
++                point_size: 32.0,
+                 language: None,
+                 features: &[],
+                 variations: &[],
+@@ -805,6 +806,7 @@ mod tests {
+                 char_end: 1,
+                 options: ShapeOptions {
+                     font_size: 32.0,
++                    point_size: 32.0,
+                     language: None,
+                     features: &[],
+                     variations: &[],
+@@ -814,6 +816,7 @@ mod tests {
+                 char_end: text.chars().count().try_into().unwrap(),
+                 options: ShapeOptions {
+                     font_size: 32.0,
++                    point_size: 32.0,
+                     language: None,
+                     features: &[],
+                     variations: &[],
+diff --git a/crates/parley_engine/src/shape/shaper.rs b/crates/parley_engine/src/shape/shaper.rs
+index f1ad855..8b78f5a 100644
+--- a/crates/parley_engine/src/shape/shaper.rs
++++ b/crates/parley_engine/src/shape/shaper.rs
+@@ -24,7 +24,14 @@ use crate::{
+ #[derive(Debug)]
+ pub struct ShapeOptions<'a> {
+     /// The font size to shape the item with.
++    ///
++    /// This is a number of device/physical points, i.e. the logical font size
++    /// multiplied by any active scale factor.
+     pub font_size: f32,
++    /// The logical font size in points (CSS pixels), i.e. ignoring any scale factor.
++    ///
++    /// Used by size-dependent shaping, such as the AAT `trak` table's tracking.
++    pub point_size: f32,
+     /// The language to shape the item with.
+     pub language: Option<Language>,
+     /// The font features to shape the item with.
+@@ -357,7 +364,7 @@ fn shape_segment(
+             HarfShapeOptions::new()
+                 .plan(Some(shaper_plan))
+                 .features(&scx.features)
+-                .point_size(Some(options.font_size)),
++                .point_size(Some(options.point_size)),
+         );
+ 
+         shaped_text.push_run(
