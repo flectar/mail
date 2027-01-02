@@ -477,6 +477,37 @@ pub async fn put_partstat(
     .await
 }
 
+/// Whether the series of `row` no longer has the occurrence `original` names,
+/// by the copy here and by what its server has now. The copy may be older, as
+/// answers go up before the calendar is read. When only the copy lacks it,
+/// the next pull brings the server's, so that is an error to try again after.
+pub(crate) async fn occurrence_gone(
+    t: &dyn Transport,
+    row: &SyncRow,
+    calendar: &Calendar,
+    original: i64,
+) -> Result<bool> {
+    let (Some(href), Some(raw)) = (row.caldav_href.as_deref(), row.ical_raw.as_deref()) else {
+        return Ok(false);
+    };
+    if !crate::calendar::lacks_occurrence(raw, original) {
+        return Ok(false);
+    }
+    let url = super::discovery::resolve(&calendar.url, href)?;
+    let server = t.request("GET", &url, None, &[], None).await?;
+    if !server.ok() {
+        return Err(super::err(format!("GET: HTTP {}", server.status)));
+    }
+    // As from a network that answers with a page of its own.
+    if !(crate::calendar::parse_ics(&server.body).iter()).any(|event| event.uid == row.ical_uid) {
+        return Err(super::err("GET: the answer doesn't have the event"));
+    }
+    if !crate::calendar::lacks_occurrence(&server.body, original) {
+        return Err(super::err("the server has a newer copy of the event"));
+    }
+    Ok(true)
+}
+
 /// Give the user's copy of an event on a CalDAV server the reminders chosen
 /// for it, `minutes` before it starts: the copy as this app last had it,
 /// with only its alarms changed (see [`with_reminders`]), written over that

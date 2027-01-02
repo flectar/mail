@@ -982,7 +982,11 @@ export global I18n {
         if (key == "The calendar server kept its version of {} events, so what you deleted is back.") { return @tr("The calendar server kept its version of {0} event, so what you deleted is back." | "The calendar server kept its version of {0} events, so what you deleted is back." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
         if (key == "“{}” was removed from its calendar on the server. Your change is in a copy on this device.") { return @tr("“{}” was removed from its calendar on the server. Your change is in a copy on this device.", argument); }
         if (key == "{} events were removed from their calendars on the server. Your changes are in copies on this device.") { return @tr("{0} event was removed from its calendar on the server. Your change is in a copy on this device." | "{0} events were removed from their calendars on the server. Your changes are in copies on this device." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
-        // The title of that copy.
+        // The placeholder is the name of a repeating event. Its organizer took out the date the user accepted or declined.
+        if (key == "“{}” no longer has the date you answered, so your answer wasn't saved.") { return @tr("“{}” no longer has the date you answered, so your answer wasn't saved.", argument); }
+        // The number of repeating events. Their organizers took out the dates the user accepted or declined.
+        if (key == "{} events no longer have the dates you answered, so your answers weren't saved.") { return @tr("{0} event no longer has the date you answered, so your answer wasn't saved." | "{0} events no longer have the dates you answered, so your answers weren't saved." % round(argument.to-float()), Numbers.count(round(argument.to-float()))); }
+        // The title of a conflict copy.
         if (key == "{} (conflict copy)") { return @tr("{} (conflict copy)", argument); }
         if (key == "Event saved. Changes are queued for its calendar server.") { return @tr("Event saved. Changes are queued for its calendar server."); }
         return "";

@@ -360,6 +360,7 @@ async fn sync_calendar(
                         ics,
                         master,
                     )?;
+                    super::gone_dates::deleted_there_too(&tx, calendar_id, href, ics)?;
                     if inserted {
                         fresh.push(NewEventInfo {
                             summary: master.summary.clone(),

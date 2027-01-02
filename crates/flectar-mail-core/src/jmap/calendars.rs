@@ -2105,6 +2105,22 @@ async fn read_back(
     }
 }
 
+/// `copy`, a copy of an invitation, with the answer `queued` in it. None
+/// where it doesn't list the user.
+fn with_answer(copy: &str, queued: &QueuedAnswer) -> Option<String> {
+    let (attendee, partstat) = (&queued.attendee, &queued.partstat);
+    match queued.occurrence {
+        Some(occurrence) => crate::calendar::with_occurrence_partstat(
+            copy,
+            occurrence,
+            attendee,
+            partstat,
+            now_ms(),
+        ),
+        None => crate::calendar::with_partstat(copy, attendee, partstat),
+    }
+}
+
 /// Gives the server of the connection `connection_id` the user's answer to
 /// the invitation of `row`, as `queued` says: the participationStatus of
 /// the participant the user answers as, in the server's event or in the
@@ -2114,10 +2130,12 @@ async fn read_back(
 /// was decided (see [`QueuedAnswer::schedule`]), and when it refuses to,
 /// the answer goes without, and this app tells them by mail (see
 /// [`crate::calendar_mail`]). An answer given while the events changed
-/// meanwhile waits for the next sync to bring them, and one to an event or
-/// an occurrence the server no longer has, or that doesn't list the user,
-/// has nothing to answer. The event is read back after it (see
-/// [`read_back`]), so that the next answer goes in the state it left.
+/// meanwhile waits for the next sync to bring them, and one to an event the
+/// server no longer has, or that doesn't list the user, has nothing to
+/// answer. The event is read back after it (see [`read_back`]), so that the
+/// next answer goes in the state it left. Whether the server's event has
+/// what was answered: nothing goes up for an occurrence taken out of its
+/// series.
 pub(crate) async fn answer(
     db: &Db,
     bus: &EventBus,
@@ -2125,7 +2143,7 @@ pub(crate) async fn answer(
     connection_id: i64,
     row: &SyncRow,
     queued: &QueuedAnswer,
-) -> Result<()> {
+) -> Result<bool> {
     let event_id = row.event.id;
     let (connection, events) = db
         .read(move |conn| {
@@ -2143,32 +2161,43 @@ pub(crate) async fn answer(
         return Err(CoreError::Offline);
     };
     let Some((remote_id, object, current)) = events.series else {
-        return Ok(());
+        return Ok(true);
     };
     let current = current.ok_or_else(unreadable)?;
-    let answered = match queued.occurrence {
-        Some(occurrence) => crate::calendar::with_occurrence_partstat(
-            &current,
-            occurrence,
-            &queued.attendee,
-            &queued.partstat,
-            now_ms(),
-        ),
-        None => crate::calendar::with_partstat(&current, &queued.attendee, &queued.partstat),
-    };
-    let Some(answered) = answered else {
-        return Ok(());
+    if let Some(occurrence) = queued.occurrence
+        && crate::calendar::lacks_occurrence(&current, occurrence)
+    {
+        // An occurrence that is excluded takes no answer, also when it was
+        // missing here already as the user answered. Answers go up before the
+        // calendar is read, so the server may have it again by now.
+        let get = json!({"accountId": place.remote, "ids": [remote_id]});
+        let there = place.call(EVENTS.get, get).await?;
+        let there = objects(there, EVENTS.get)?
+            .into_iter()
+            .find_map(|object| prepare(object, &HashMap::new()));
+        let Some(there) = there else {
+            return Ok(true);
+        };
+        let there = there.ical.ok_or_else(unreadable)?;
+        return if crate::calendar::lacks_occurrence(&there, occurrence) {
+            Ok(false)
+        } else {
+            Err(CoreError::Offline)
+        };
+    }
+    let Some(answered) = with_answer(&current, queued) else {
+        return Ok(true);
     };
     let server: Map<String, Value> = serde_json::from_str(&object)?;
     // Nothing changed on the server since `current`, so nothing conflicts.
     let edit = changes::edits(&current, &answered, &current, &server, &row.ical_uid)
         .map_err(|error| CoreError::Jmap(error.to_string()))?;
     let Edit::Patch(patch) = edit else {
-        return Ok(());
+        return Ok(true);
     };
     // Answered so already.
     if patch.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     if !changes::answer_only(&patch, &server, &queued.attendee) {
         return Err(CoreError::Jmap(
@@ -2205,7 +2234,7 @@ pub(crate) async fn answer(
             }
             Some(error) => {
                 return match error["type"].as_str() {
-                    Some("notFound") => Ok(()),
+                    Some("notFound") => Ok(true),
                     _ => Err(CoreError::Jmap(reason(error))),
                 };
             }
@@ -2213,13 +2242,14 @@ pub(crate) async fn answer(
         }
     }
     if owed {
-        let (account_id, mail) = (row.event.account_id, OwedMail::Reply(queued.clone()));
-        db.write(move |conn| crate::calendar_mail::owe(conn, account_id, &mail))
+        let (account_id, given) = (row.event.account_id, queued.clone());
+        db.write(move |conn| crate::calendar_mail::owe(conn, account_id, &OwedMail::Reply(given)))
             .await?;
         bus.emit(CoreEvent::CalendarMailOwed);
     }
     // Another answer waiting goes next in the state the answer left.
-    read_back(db, bus, place, connection, "an answered invitation").await
+    read_back(db, bus, place, connection, "an answered invitation").await?;
+    Ok(true)
 }
 
 /// Gives the server of the connection `connection_id` the reminders chosen
@@ -2627,11 +2657,13 @@ impl Sending {
 /// as the server's events of the row destroyed, unless the server changed
 /// the event meanwhile. `events` are those the server has of the row,
 /// `waiting` the changes of its occurrences still to go up on their own
-/// (see [`change_occurrence`]), and `self_email` the account's address.
+/// (see [`change_occurrence`]), `answers` those given to it here, and
+/// `self_email` the account's address.
 fn sending_of(
     push: PendingPush,
     events: RowEvents,
     waiting: &[QueuedOccurrence],
+    answers: &[QueuedAnswer],
     self_email: &str,
     known: &HashMap<String, Value>,
 ) -> Plan {
@@ -2664,9 +2696,18 @@ fn sending_of(
                 row.event.summary.clone(),
             ));
         }
-        let changed = match (&base, &events.ical) {
+        // Nor do the answers given here count as a change. The server may
+        // have one that isn't known to have got there, as its response was
+        // lost, so each is written into both copies.
+        let with_answers = |raw: String| {
+            answers
+                .iter()
+                .fold(raw, |raw, queued| with_answer(&raw, queued).unwrap_or(raw))
+        };
+        let changed = match (base, &events.ical) {
             (Some(base), Some(current)) => {
-                changes::changed(base, &with_waiting(current)).unwrap_or(false)
+                let current = with_answers(with_waiting(current));
+                changes::changed(&with_answers(base), &current).unwrap_or(false)
             }
             _ => false,
         };
@@ -3099,22 +3140,33 @@ impl<'a> Source<'a> {
             // well, and a pull may have linked a new event to the server's.
             // The calendars come along for what the user may change in each,
             // as the pull before this brought them.
-            let (rows, occurrences, known) = self
+            let (rows, occurrences, answers, known) = self
                 .db
                 .read(move |conn| {
                     let mut rows = Vec::new();
                     for id in ids {
                         rows.push(repo::jmap_calendars::pending_row(conn, &connection, id)?);
                     }
+                    // A deletion alone looks at the answers (see `sending_of`).
+                    let mut answers = Vec::new();
+                    for (row, _) in rows.iter().flatten() {
+                        if row.deleted {
+                            answers.extend(repo::actions::answers_to(conn, row.event.id)?);
+                        }
+                    }
                     let occurrences =
                         repo::actions::waiting_occurrences(conn, connection.account_id)?;
                     let known = repo::jmap_calendars::calendars(conn, connection.id)?;
-                    Ok((rows, occurrences, known))
+                    Ok((rows, occurrences, answers, known))
                 })
                 .await?;
             let occurrences = occurrences
                 .into_iter()
                 .filter_map(|payload| serde_json::from_value::<QueuedOccurrence>(payload).ok())
+                .collect::<Vec<_>>();
+            let answers = answers
+                .into_iter()
+                .filter_map(|payload| serde_json::from_value::<QueuedAnswer>(payload).ok())
                 .collect::<Vec<_>>();
             let mut outcomes = Vec::new();
             let mut sending = Vec::new();
@@ -3128,11 +3180,16 @@ impl<'a> Source<'a> {
                     .filter(|queued| queued.event_id == row.event.id)
                     .cloned()
                     .collect::<Vec<_>>();
+                let answers = answers
+                    .iter()
+                    .filter(|queued| queued.event_id == row.event.id)
+                    .cloned()
+                    .collect::<Vec<_>>();
                 let push = PendingPush {
                     row,
                     ..(*push).clone()
                 };
-                match sending_of(push, events, &waiting, self_email, &known) {
+                match sending_of(push, events, &waiting, &answers, self_email, &known) {
                     Plan::Send(item) => sending.push(item),
                     Plan::Record(outcome) => outcomes.push(outcome),
                 }

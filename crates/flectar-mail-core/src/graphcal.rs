@@ -1036,7 +1036,16 @@ fn original_start(ev: &graph::DeltaEvent, master: &SyncRow) -> Option<i64> {
         return Some(original);
     }
     // Graph's all-day originalStart is an instant in the creation zone;
-    // our DATE recurrence IDs name UTC midnight on that calendar day.
+    // our DATE recurrence IDs name UTC midnight on that calendar day. When
+    // that day can't be told, the change goes to the nearest date of the
+    // series rather than being left out.
+    let original = graph::whole_day(
+        ev.event_type.as_deref(),
+        ev.all_day.then_some(ev.start_ms),
+        original,
+        ev.original_start_zone.as_deref(),
+    )
+    .unwrap_or(original);
     crate::caldav::rrule::expand(
         master.event.rrule.as_deref()?,
         master.event.starts_at,
@@ -1137,8 +1146,11 @@ fn keep_graph_exception(
 }
 
 /// Apply one queued occurrence action to the real Graph instance, including
-/// changes queued before create. A missing master/instance waits, never counts
-/// as a successful no-op.
+/// changes queued before create. A missing master/instance waits, and never
+/// counts as a successful no-op before a sync since then has finished. After
+/// one, the deletion of an occurrence is done when the series says that
+/// Outlook doesn't have it, as one may have been moved far from where it was
+/// known to be.
 pub(crate) async fn change_occurrence(
     db: &Db,
     token: &str,
@@ -1206,18 +1218,32 @@ pub(crate) async fn change_occurrence(
                     let pulled = db
                         .read(move |conn| {
                             let Some(id) = calendar_id else {
-                                return Ok(false);
+                                return Ok(None);
                             };
                             Ok(repo::caldav::get_calendar(conn, id)?
-                                .and_then(|calendar| calendar.last_synced_at)
-                                .is_some_and(|synced| synced > at))
+                                .filter(|calendar| calendar.last_synced_at > Some(at)))
                         })
                         .await?;
-                    return Err(if pulled {
-                        CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into())
-                    } else {
-                        CoreError::Offline
-                    });
+                    let Some(calendar) = pulled else {
+                        return Err(CoreError::Offline);
+                    };
+                    if queued.change.is_some() {
+                        return Err(CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into()));
+                    }
+                    let moved = graph::changed_occurrence_id(
+                        owner,
+                        token,
+                        &calendar.url,
+                        series,
+                        original,
+                        master.event.all_day,
+                    )
+                    .await?;
+                    match moved {
+                        Some(id) => id,
+                        // Deleted there as well, it has nothing left to do.
+                        None => return Ok(false),
+                    }
                 }
             }
         }
@@ -1880,6 +1906,7 @@ mod tests {
             event_type: Some("singleInstance".into()),
             series_master_id: None,
             original_start_ms: None,
+            original_start_zone: None,
             etag: None,
             subject: Some("Planning".into()),
             body: None,
