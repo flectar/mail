@@ -27,6 +27,7 @@ slint::slint! {
     import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
     import { AccountRow } from "../ui/models.slint";
     export { FormFocus } from "../ui/form-focus.slint";
+    export { WindowChrome } from "../ui/window-chrome.slint";
 
     export component AccountFormHarness inherits Window {
         preferred-width: 1320px;
@@ -82,6 +83,7 @@ slint::slint! {
         in-out property <string> password;
         in-out property <string> caldav-password;
         in-out property <string> carddav-password;
+        in property <bool> connecting;
         in-out property <bool> compact;
         callback connect(string, string);
 
@@ -97,6 +99,11 @@ slint::slint! {
             account_password <=> root.password;
             caldav_password <=> root.caldav-password;
             carddav_password <=> root.carddav-password;
+            account_setup_in_progress: root.connecting;
+            caldav_connecting: root.connecting;
+            carddav_connecting: root.connecting;
+            connect_caldav(account, connection, url, username, password) => { root.connect(url, password); }
+            connect_carddav(account, url, username, password) => { root.connect(url, password); }
             connected_accounts: [{
                 id: 7,
                 email: "me@example.com",
@@ -566,6 +573,184 @@ fn calendars_and_contacts_that_sign_in_again_start_in_the_password() {
         assert_eq!(password(&ui), "new-secret", "{name}");
         press_key(&ui, Key::Escape.into());
         assert!(!shows_label(ui.window(), name));
+    }
+}
+
+/// A server is asked and refuses, with what the person does in between.
+fn refuse(ui: &EditAccountHarness, meanwhile: impl Fn()) {
+    for connecting in [true, false] {
+        ui.set_connecting(connecting);
+        slint::platform::update_timers_and_animations();
+        if connecting {
+            meanwhile();
+            slint::platform::update_timers_and_animations();
+        }
+    }
+}
+
+/// After a refused password the next one replaces it, unless the cursor was
+/// moved in between (#2164).
+#[test]
+fn the_next_password_replaces_a_refused_one() {
+    let (ui, saved) = edit_with_keys();
+    ui.set_edit_account(8);
+    slint::platform::update_timers_and_animations();
+    slint::platform::update_timers_and_animations();
+    type_keys(&ui, "wrong");
+    press_key(&ui, Key::Return.into());
+    refuse(&ui, || type_keys(&ui, "lost"));
+    assert_eq!(ui.get_password(), "wrong");
+    type_keys(&ui, "right");
+    assert_eq!(ui.get_password(), "right");
+    // Undo takes back what was typed over it (#2213).
+    let control = slint::SharedString::from(Key::Control);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: control.clone(),
+    });
+    press_key(&ui, "z".into());
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: control });
+    assert_eq!(ui.get_password(), "");
+    type_keys(&ui, "right");
+    press_key(&ui, Key::Return.into());
+    assert_eq!(saved.borrow().len(), 2);
+
+    // The person looks the password up in another window, and comes back
+    // before the answer or after it.
+    let activate = |active| {
+        ui.global::<WindowChrome>().set_active(active);
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(active));
+        slint::platform::update_timers_and_animations();
+    };
+    for back_before in [true, false] {
+        refuse(&ui, || {
+            activate(false);
+            if back_before {
+                activate(true);
+            }
+        });
+        if !back_before {
+            activate(true);
+        }
+        type_keys(&ui, "again");
+        assert_eq!(ui.get_password(), "again", "back before: {back_before}");
+    }
+
+    // A cursor that has moved since stays where it is.
+    refuse(&ui, || {});
+    press_key(&ui, Key::End.into());
+    type_keys(&ui, "+");
+    assert_eq!(ui.get_password(), "again+");
+
+    // Another control has the focus.
+    refuse(&ui, || press_key(&ui, Key::Tab.into()));
+    let password = field(ui.window(), PASSWORD);
+    let password = password.downcast::<TextInput>().unwrap();
+    let password = password.as_pin_ref();
+    assert!(!password.has_focus());
+    assert_eq!(
+        password.anchor_position_byte_offset(),
+        password.cursor_position_byte_offset()
+    );
+}
+
+/// The forms with a Gmail app password do the same, in Settings and on the
+/// welcome screen (#2164).
+#[test]
+fn the_next_app_password_replaces_a_refused_one() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    for (settings, open) in [(true, "Add Gmail"), (false, "Use a Gmail app password")] {
+        let app = gmail_form(settings, open, 1320, 800);
+        app.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let input = labelled(app.window(), "Google app password")
+            .into_iter()
+            .find(|item| item.downcast::<TextInput>().is_some())
+            .unwrap();
+        WindowInner::from_pub(app.window()).set_focus_item(
+            &input,
+            true,
+            i_slint_core::input::FocusReason::Programmatic,
+        );
+        for connecting in [true, false] {
+            app.set_account_setup_in_progress(connecting);
+            settle(&app);
+        }
+        for key in "right".chars() {
+            let text = slint::SharedString::from(key);
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            app.window()
+                .dispatch_event(WindowEvent::KeyReleased { text });
+        }
+        assert_eq!(app.get_account_password(), "right", "{open}");
+        app.hide().unwrap();
+    }
+}
+
+/// Return in the password of calendars and contacts does what the form's
+/// button does, and only when that can be pressed. A calendar whose saved
+/// password was refused asks for one (#2164).
+#[test]
+fn return_connects_calendars_and_contacts() {
+    let (ui, connected) = edit_with_keys();
+    let passwords = || {
+        let connected = connected.take();
+        connected
+            .into_iter()
+            .map(|(_, password)| password)
+            .collect::<Vec<_>>()
+    };
+    for (account, contacts) in [(8, "Fix CardDAV"), (7, "Manage")] {
+        ui.set_open_account(account);
+        slint::platform::update_timers_and_animations();
+        for (button, name) in [
+            ("Edit calendar", "CalDAV settings"),
+            (contacts, "CardDAV settings"),
+        ] {
+            let case = format!("{name} of account {account}");
+            press(ui.window(), button);
+            slint::platform::update_timers_and_animations();
+            assert!(shows_label(ui.window(), name), "{case}");
+            // Only a calendar that works keeps its password.
+            let keeps = account == 7 && button == "Edit calendar";
+            for text in [
+                "New app password · Optional",
+                "Leave blank to keep the current password",
+            ] {
+                assert_eq!(shows_label(ui.window(), text), keeps, "{case}");
+            }
+            let input = labelled(
+                ui.window(),
+                if keeps {
+                    "New app password · Optional"
+                } else {
+                    "App password"
+                },
+            )
+            .into_iter()
+            .find(|item| item.downcast::<TextInput>().is_some())
+            .unwrap();
+            WindowInner::from_pub(ui.window()).set_focus_item(
+                &input,
+                true,
+                i_slint_core::input::FocusReason::Programmatic,
+            );
+            press_key(&ui, Key::Return.into());
+            let blank: &[&str] = if keeps { &[""] } else { &[] };
+            assert_eq!(passwords(), blank, "{case}");
+            type_keys(&ui, "wrong");
+            press_key(&ui, Key::Return.into());
+            assert_eq!(passwords(), ["wrong"], "{case}");
+            refuse(&ui, || press_key(&ui, Key::Return.into()));
+            assert!(connected.borrow().is_empty(), "{case}");
+            type_keys(&ui, "right");
+            press_key(&ui, Key::Return.into());
+            assert_eq!(passwords(), ["right"], "{case}");
+            press_key(&ui, Key::Escape.into());
+            assert!(!shows_label(ui.window(), name), "{case}");
+        }
     }
 }
 
