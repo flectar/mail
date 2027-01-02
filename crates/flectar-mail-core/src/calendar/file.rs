@@ -31,10 +31,49 @@ pub(crate) struct CalendarFile {
     pub(crate) keys: Vec<String>,
 }
 
-/// Keep the published UID and DTSTART together even if the rendered UID
+/// Keep the published UID and the start together even if the rendered UID
 /// changes. Neither unfolded property can contain a literal line break.
 fn resource(uid: &str, start: &str) -> String {
     format!("{uid}\n{start}")
+}
+
+/// The start that the property `name` of `component` gives, with the time zone
+/// it is in: the same hour in another zone is another start.
+fn start_of(component: &Component, name: &str) -> Option<String> {
+    component.own_lines().find_map(|line| {
+        let (key, _, value) = split_prop(line)?;
+        (key == name).then(|| in_zone(value.trim(), line_tzid(line).as_deref()))
+    })
+}
+
+/// `text`, which ends in a start, with the `zone` of that after it. Dates and
+/// times in UTC are the same in every zone.
+fn in_zone(text: &str, zone: Option<&str>) -> String {
+    static LOCAL: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?:\A|\n)[0-9]{8}T[0-9]{6}\z").unwrap());
+    match zone {
+        Some(zone) if LOCAL.is_match(text) => format!("{text}\n{zone}"),
+        _ => text.to_owned(),
+    }
+}
+
+/// The key of a stored event, given one that may be from before the time zone
+/// was part of it. Its `copy` still says which one that is. The copy of a lone
+/// occurrence has only the zone it starts in, which is that of its series
+/// unless someone moved it to another.
+pub(crate) fn zoned_key(key: &str, copy: &str) -> String {
+    let parts = CalendarParts::parse(copy);
+    let zone = parts
+        .components
+        .iter()
+        .find(|component| component.kind == "VEVENT")
+        .and_then(|event| {
+            let start = event
+                .own_lines()
+                .find(|line| property_is(line, &["DTSTART"]))?;
+            line_tzid(start)
+        });
+    in_zone(key, zone.as_deref())
 }
 
 /// Only an unshared master still has its published UID in the rendered copy.
@@ -55,7 +94,7 @@ pub(crate) fn legacy_key(uid: &str, copy: &str) -> Option<String> {
     }
     let parts = CalendarParts::parse(copy);
     let master = parts.components.iter().find(|c| c.kind == "VEVENT")?;
-    let start = own_value(master, "DTSTART")?;
+    let start = start_of(master, "DTSTART")?;
     Some(resource(uid, &start))
 }
 
@@ -112,7 +151,7 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
                     occurrences.push((uid, component));
                     continue;
                 }
-                let start = own_value(&component, "DTSTART").unwrap_or_default();
+                let start = start_of(&component, "DTSTART").unwrap_or_default();
                 starts.entry(uid.clone()).or_default().insert(start.clone());
                 masters.push((uid, start, component));
             }
@@ -127,12 +166,10 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         // start too, the first as well, so that it stays the same event when
         // another leaves the file.
         let shared = starts[&uid].len() > 1;
+        let key = resource(&uid, &start);
         let own = if shared {
-            let mut own = format!("{uid}/{start}");
             // Reserve all published UIDs before assigning any generated one.
-            while starts.contains_key(&own) {
-                own.push('#');
-            }
+            let own = events.free_uid(&uid, &start, &key, |own| starts.contains_key(own));
             set_uid(&mut component, &own);
             own
         } else {
@@ -141,7 +178,7 @@ pub(crate) fn read(text: &str) -> Result<CalendarFile> {
         let repeats = ["RRULE", "RDATE"]
             .iter()
             .any(|name| own_value(&component, name).is_some());
-        let place = events.put(own.clone(), resource(&uid, &start), component);
+        let place = events.put(own.clone(), key, component);
         if repeats || !shared {
             series.entry(uid).or_insert((place, own));
         }
@@ -204,6 +241,38 @@ struct Events {
 }
 
 impl Events {
+    /// Whether the event `uid` is here and known by another key than `key`.
+    fn is_another(&self, uid: &str, key: &str) -> bool {
+        self.places
+            .get(uid)
+            .is_some_and(|&place| self.keys[place] != key)
+    }
+
+    /// A UID for the event known by `key`, of the published `uid` and its
+    /// `start`. The time zone is only in it when another event starts at the
+    /// same hour: a file can have any number of those, so that trying one UID
+    /// after another could take forever.
+    fn free_uid(
+        &self,
+        uid: &str,
+        start: &str,
+        key: &str,
+        reserved: impl Fn(&str) -> bool,
+    ) -> String {
+        let (written, zone) = start.split_once('\n').unwrap_or((start, ""));
+        let mut own = format!("{uid}/{written}");
+        while reserved(&own) {
+            own.push('#');
+        }
+        if !zone.is_empty() && self.is_another(&own, key) {
+            own = format!("{own}/{zone}");
+        }
+        while reserved(&own) || self.is_another(&own, key) {
+            own.push('#');
+        }
+        own
+    }
+
     /// Put the event `uid`, known by `key`, where it goes, which is returned.
     /// Of two versions of it, the newer stays.
     fn put(&mut self, uid: String, key: String, event: Component) -> usize {
@@ -277,19 +346,14 @@ fn uid(component: &mut Component) -> String {
 /// was invited to it alone, an event of its own beside `events`, whose UID and
 /// key it returns.
 fn stand_alone(occurrence: &mut Component, series: &str, events: &Events) -> (String, String) {
-    let start = own_value(occurrence, "RECURRENCE-ID").unwrap_or_default();
+    let start = start_of(occurrence, "RECURRENCE-ID").unwrap_or_default();
     occurrence
         .lines
         .retain(|line| !property_is(line, &["RECURRENCE-ID"]));
     // A master may already have the proposed UID. Versions of this same
     // occurrence still go together, even when its rendered UID must change.
     let key = format!("\noccurrence\n{series}\n{start}");
-    let mut uid = format!("{series}/{start}");
-    while let Some(&place) = events.places.get(&uid)
-        && events.keys[place] != key
-    {
-        uid.push('#');
-    }
+    let uid = events.free_uid(series, &start, &key, |_| false);
     set_uid(occurrence, &uid);
     (uid, key)
 }
@@ -528,6 +592,25 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
         assert!(copy.contains("DTEND:20270601T180000Z"));
         assert!(events[1].1.contains("DTSTART;VALUE=DATE:20270601"));
         assert!(!file("Nowhere/At all")[0].1.contains("TZID"));
+    }
+
+    #[test]
+    fn many_events_at_one_hour_take_no_longer_to_tell_apart() {
+        for start in ["DTSTART", "DTSTART:20270601T180000Z\r\nRECURRENCE-ID"] {
+            let text: String = (0..MAX_EVENTS)
+                .map(|zone| {
+                    format!(
+                        "BEGIN:VEVENT\r\nUID:game\r\n{start};TZID=Zone/{zone}:20270601T180000\r\n\
+                         END:VEVENT\r\n"
+                    )
+                })
+                .collect();
+            let file = read(&format!("BEGIN:VCALENDAR\r\n{text}END:VCALENDAR\r\n")).unwrap();
+            let uids: BTreeSet<_> = file.events.iter().map(|(event, _)| &event.uid).collect();
+            assert_eq!(uids.len(), MAX_EVENTS);
+            let longest = uids.iter().map(|uid| uid.len()).max().unwrap();
+            assert!(longest < 50, "{longest}");
+        }
     }
 
     #[test]

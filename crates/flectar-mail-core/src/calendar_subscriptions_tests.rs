@@ -778,6 +778,102 @@ fn two_rows_stored_before_can_come_to_one_event() {
     }
 }
 
+fn in_zone(event: &str, zone: &str) -> String {
+    ["DTSTART", "DTEND", "RECURRENCE-ID"]
+        .iter()
+        .fold(event.to_owned(), |event, name| {
+            event.replace(&format!("{name}:"), &format!("{name};TZID={zone}:"))
+        })
+        .replace("0000Z\r\nDTEND", "0000\r\nDTEND")
+        .replace("0000Z\r\nSUMMARY", "0000\r\nSUMMARY")
+        .replace("0000Z\r\nDTSTART", "0000\r\nDTSTART")
+}
+
+/// Give the rows the keys that they had before those named a time zone.
+fn without_zones(conn: &Connection) {
+    for zone in ["Europe/Madrid", "America/New_York"] {
+        conn.execute(
+            "UPDATE calendar_events SET caldav_href = replace(caldav_href, char(10) || ?1, '')",
+            [zone],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn games_at_one_hour_in_two_time_zones_are_two() {
+    let uid = "games@league.example";
+    let whole = [
+        in_zone(&game(uid, "Madrid"), "Europe/Madrid"),
+        in_zone(&game(uid, "New York"), "America/New_York"),
+    ];
+    let lone = [
+        ("Madrid", "Europe/Madrid"),
+        ("New York", "America/New_York"),
+    ]
+    .map(|(name, zone)| in_zone(&moved_occurrence().replace("Moved", name), zone));
+    for [madrid, york] in [whole, lone] {
+        let read = |games: &[&String]| {
+            let games: Vec<String> = games.iter().copied().cloned().collect();
+            file::read(&calendar("", &games)).unwrap()
+        };
+        let both = read(&[&madrid, &york]);
+        let starts: Vec<i64> = both.events.iter().map(|(e, _)| e.starts_at_ms).collect();
+        assert_eq!(starts[1] - starts[0], 6 * HOUR);
+        let turned = read(&[&york, &madrid]);
+        for (here, name) in [(&madrid, "Madrid"), (&york, "New York")] {
+            for before in [false, true] {
+                let mut conn = calendar_conn();
+                let alone = read(&[here]);
+                let id = add(&mut conn, "", &alone, &version("1"), false).unwrap();
+                if before {
+                    without_zones(&conn);
+                }
+                let row = game_id(&conn, name);
+                let state = dismiss_game(&conn, row);
+                // The same file changes nothing, and the other game joins,
+                // trades places and leaves.
+                for (next, count) in [(&alone, 1), (&both, 2), (&turned, 2), (&alone, 1)] {
+                    keep(&conn, id, Some(next), &version("2")).unwrap();
+                    assert_eq!(summaries(&conn).len(), count);
+                    assert_eq!(game_id(&conn, name), row);
+                    let kept = repo::event_reminders::get(&conn, row, 0).unwrap();
+                    assert_eq!(kept.as_ref(), Some(&state));
+                    assert!(!keep(&conn, id, Some(next), &version("2")).unwrap());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn games_that_shared_a_uid_before_keys_named_a_time_zone_keep_their_dismissals() {
+    let uid = "games@league.example";
+    let first = in_zone(&game(uid, "First"), "Europe/Madrid");
+    let second = first
+        .replace("First", "Second")
+        .replace("20270601", "20270608");
+    let away = in_zone(&game(uid, "Away"), "America/New_York");
+    let old = file::read(&calendar("", &[first.clone(), second.clone()])).unwrap();
+    let new = file::read(&calendar("", &[away, second, first])).unwrap();
+    let mut conn = calendar_conn();
+    let id = add(&mut conn, "", &old, &version("1"), false).unwrap();
+    without_zones(&conn);
+    let rows = ["First", "Second"].map(|name| (name, game_id(&conn, name)));
+    let states = rows.map(|(_, row)| dismiss_game(&conn, row));
+    assert!(!keep(&conn, id, Some(&old), &version("2")).unwrap());
+    assert!(keep(&conn, id, Some(&new), &version("3")).unwrap());
+    assert_eq!(summaries(&conn).len(), 3);
+    for ((name, row), state) in rows.into_iter().zip(states) {
+        assert_eq!(game_id(&conn, name), row);
+        let kept = repo::event_reminders::get(&conn, row, 0).unwrap();
+        assert_eq!(kept.as_ref(), Some(&state));
+    }
+    let away = game_id(&conn, "Away");
+    let none = repo::event_reminders::get(&conn, away, 0).unwrap();
+    assert!(none.is_none());
+}
+
 #[test]
 fn reminders_in_a_file_show_once_turned_on() {
     let mut conn = calendar_conn();
