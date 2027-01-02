@@ -42,7 +42,7 @@ use style::{
     },
 };
 
-use kurbo::{self, Affine, Insets, Point, Rect, Shape, Size, Stroke, Vec2};
+use kurbo::{self, Affine, BezPath, Insets, Point, Rect, Shape, Size, Stroke, Vec2};
 
 /// How far past the viewport (in CSS px) elements are still painted, for ink that
 /// their boxes leave out.
@@ -375,17 +375,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // Cull elements whose transformed geometry is not representable in f32 (e.g.
         // `transform: scale(99e99)`): the renderer works in f32 and flattening such paths
         // can attempt to allocate an unbounded number of line segments.
-        let f32_max = f64::from(f32::MAX);
-        if !screen_bbox.is_finite()
-            || [
-                screen_bbox.x0,
-                screen_bbox.y0,
-                screen_bbox.x1,
-                screen_bbox.y1,
-            ]
-            .iter()
-            .any(|c| c.abs() > f32_max)
-        {
+        if !is_representable(screen_bbox) {
             return;
         }
 
@@ -701,6 +691,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     }
 }
 
+/// Whether the renderer, which works in f32, can paint at the edges of `rect`.
+fn is_representable(rect: Rect) -> bool {
+    let f32_max = f64::from(f32::MAX);
+    [rect.x0, rect.y0, rect.x1, rect.y1]
+        .iter()
+        .all(|c| c.abs() <= f32_max)
+}
+
 fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
     match image_rendering {
         ImageRendering::Auto => peniko::ImageQuality::Medium,
@@ -746,6 +744,18 @@ fn to_peniko_strip(
             alpha: 1.0,
         },
     }
+}
+
+/// A box between the root of a stacking context and the z-indexed children
+/// hoisted to it, see `ElementCx::render_hoisted_children`.
+struct HoistedScope {
+    transform: Affine,
+    /// Where its content is painted, scrolled.
+    content_transform: Affine,
+    /// What its content can show in, see `render_element`.
+    clip_rect: Rect,
+    /// What cuts its content off, if anything of it shows.
+    clip: Option<BezPath>,
 }
 
 #[derive(Clone, Copy)]
@@ -1403,9 +1413,12 @@ impl ElementCx<'_, '_> {
     ) {
         // Negative z_index hoisted nodes
         if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.neg_z_hoisted_children() {
-                self.render_hoisted_child(scene, hoisted_child, parent_style_transform, clip_rect);
-            }
+            self.render_hoisted_children(
+                scene,
+                hoisted.neg_z_hoisted_children(),
+                parent_style_transform,
+                clip_rect,
+            );
         }
 
         // Regular children
@@ -1433,120 +1446,143 @@ impl ElementCx<'_, '_> {
 
         // Positive z_index hoisted nodes
         if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.pos_z_hoisted_children() {
-                self.render_hoisted_child(scene, hoisted_child, parent_style_transform, clip_rect);
-            }
+            self.render_hoisted_children(
+                scene,
+                hoisted.pos_z_hoisted_children(),
+                parent_style_transform,
+                clip_rect,
+            );
         }
     }
 
-    /// Paint a z-indexed child hoisted into this stacking context, applying any
-    /// overflow / containment clips on ancestors along its containing-block chain
-    /// between this stacking-context root and the child (#2233).
-    fn render_hoisted_child(
+    /// Paint the z-indexed children hoisted into this stacking context, each
+    /// clipped by the boxes on its containing block chain below the context's
+    /// root (CSS 2.2 section 11.1.1, #2233). Children that follow one another
+    /// share the clips of the boxes around them all.
+    fn render_hoisted_children<'c>(
         &self,
         scene: &mut impl PaintScene,
-        hoisted_child: &blitz_dom::HoistedPaintChild,
+        children: impl Iterator<Item = &'c blitz_dom::HoistedPaintChild>,
         parent_style_transform: Affine,
         clip_rect: Rect,
     ) {
         let tree = self.node.tree();
-        let mut ancestors: Vec<NodeId> = Vec::new();
-        let mut current = tree[hoisted_child.node_id].containing_block();
-        while let Some(id) = current {
-            if id == self.node.id {
-                break;
-            }
-            let Some(node) = tree.get(id) else {
-                break;
-            };
-            ancestors.push(id);
-            current = node.containing_block();
-        }
-
-        let position = hoisted_child.position(tree, self.node.id);
-        let pos = kurbo::Vec2 {
-            x: position.x as f64 * self.scale,
-            y: position.y as f64 * self.scale,
-        };
-
-        if ancestors.is_empty() {
-            self.render_node(
-                scene,
-                hoisted_child.node_id,
-                parent_style_transform.pre_translate(pos),
-                clip_rect,
-            );
-            return;
-        }
-
-        ancestors.reverse();
-        let mut acc_transform = parent_style_transform;
-        let mut effective_clip_rect = clip_rect;
-        let mut pushed_layers = 0u32;
-        let mut skip_child = false;
-
-        for anc_id in ancestors {
-            let anc = &tree[anc_id];
-            let layout = *anc.final_layout();
-            let anc_transform = acc_transform
-                * Affine::translate(
-                    Vec2::new(layout.location.x as f64, layout.location.y as f64) * self.scale,
-                )
-                * anc.transform().as_deref().copied().unwrap_or_default();
-
-            if let Some(styles) = anc.primary_styles() {
-                let (should_clip, is_text_input) =
-                    self.context.node_clip_info(anc, anc_id, &styles);
-                if should_clip {
-                    let anc_cx = self.context.element_cx(anc, layout, anc_transform, None);
-                    let clip_shape = if is_text_input {
-                        anc_cx.frame.content_box_path()
-                    } else {
-                        anc_cx.frame.padding_box_path()
-                    };
-                    let anc_screen_transform = Affine::translate(Vec2 {
-                        x: -self.context.initial_x,
-                        y: -self.context.initial_y,
-                    }) * anc_transform;
-                    effective_clip_rect = effective_clip_rect.intersect(
-                        anc_screen_transform.transform_rect_bbox(clip_shape.bounding_box()),
-                    );
-                    if effective_clip_rect.is_zero_area() {
-                        skip_child = true;
-                        break;
+        let layers = &self.context.layer_manager;
+        // Children can go back and forth between boxes, by their `z-index`.
+        let mut scopes: HashMap<NodeId, HoistedScope> = HashMap::new();
+        // The boxes around the last child, the outermost first, and whether
+        // each has a layer.
+        let mut open: Vec<(NodeId, bool)> = Vec::new();
+        let mut around: Vec<NodeId> = Vec::new();
+        let mut innermost = None;
+        for child in children {
+            let containing_block = tree[child.node_id].containing_block();
+            if containing_block != innermost {
+                innermost = containing_block;
+                around.clear();
+                around.extend(
+                    std::iter::successors(containing_block, |&id| tree.get(id)?.containing_block())
+                        .take_while(|&id| id != self.node.id),
+                );
+                around.reverse();
+                let kept = open
+                    .iter()
+                    .zip(&around)
+                    .take_while(|((open, _), id)| open == *id)
+                    .count();
+                for (_, layer_pushed) in open.drain(kept..).rev() {
+                    layers.maybe_pop_layer(scene, layer_pushed);
+                }
+                for &id in &around[kept..] {
+                    if !scopes.contains_key(&id) {
+                        let (transform, clip_rect) = match open.last() {
+                            Some((parent, _)) => {
+                                (scopes[parent].content_transform, scopes[parent].clip_rect)
+                            }
+                            None => (parent_style_transform, clip_rect),
+                        };
+                        scopes.insert(id, self.hoisted_scope(id, transform, clip_rect));
                     }
-                    if self.context.layer_manager.maybe_push_layer(
-                        scene,
-                        true,
-                        1.0,
-                        anc_transform,
-                        &clip_shape,
-                        None,
-                        None,
-                    ) {
-                        pushed_layers += 1;
-                    }
+                    let scope = &scopes[&id];
+                    let layer_pushed = scope.clip.as_ref().is_some_and(|clip| {
+                        layers.maybe_push_layer(scene, true, 1.0, scope.transform, clip, None, None)
+                    });
+                    open.push((id, layer_pushed));
                 }
             }
 
-            acc_transform = anc_transform.then_translate(Vec2 {
-                x: -anc.scroll_offset().x * self.scale,
-                y: -anc.scroll_offset().y * self.scale,
-            });
-        }
-
-        if !skip_child {
+            let clip_rect = open
+                .last()
+                .map_or(clip_rect, |(id, _)| scopes[id].clip_rect);
+            if clip_rect.is_zero_area() {
+                continue;
+            }
+            let position = child.position(tree, self.node.id);
+            let position = Vec2::new(f64::from(position.x), f64::from(position.y)) * self.scale;
             self.render_node(
                 scene,
-                hoisted_child.node_id,
-                parent_style_transform.pre_translate(pos),
-                effective_clip_rect,
+                child.node_id,
+                parent_style_transform.pre_translate(position),
+                clip_rect,
             );
         }
-
-        for _ in 0..pushed_layers {
-            self.context.layer_manager.maybe_pop_layer(scene, true);
+        for (_, layer_pushed) in open.into_iter().rev() {
+            layers.maybe_pop_layer(scene, layer_pushed);
         }
+    }
+
+    /// A box between this stacking context's root and its hoisted children.
+    fn hoisted_scope(
+        &self,
+        id: NodeId,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+    ) -> HoistedScope {
+        let node = &self.node.tree()[id];
+        let layout = *node.final_layout();
+        let transform = parent_style_transform
+            * Affine::translate(
+                Vec2::new(layout.location.x as f64, layout.location.y as f64) * self.scale,
+            )
+            * node.transform().as_deref().copied().unwrap_or_default();
+        let mut scope = HoistedScope {
+            transform,
+            content_transform: transform.then_translate(Vec2 {
+                x: -node.scroll_offset().x * self.scale,
+                y: -node.scroll_offset().y * self.scale,
+            }),
+            clip_rect,
+            clip: None,
+        };
+        if clip_rect.is_zero_area() {
+            return scope;
+        }
+        let Some(styles) = node.primary_styles() else {
+            return scope;
+        };
+        let (should_clip, is_text_input) = self.context.node_clip_info(node, id, &styles);
+        if !should_clip {
+            return scope;
+        }
+
+        let cx = self.context.element_cx(node, layout, transform, None);
+        let clip = if is_text_input {
+            cx.frame.content_box_path()
+        } else {
+            cx.frame.padding_box_path()
+        };
+        let screen_transform = Affine::translate(Vec2 {
+            x: -self.context.initial_x,
+            y: -self.context.initial_y,
+        }) * transform;
+        let clip_box = screen_transform.transform_rect_bbox(clip.bounding_box());
+        scope.clip_rect = if is_representable(clip_box) {
+            clip_rect.intersect(clip_box)
+        } else {
+            Rect::ZERO
+        };
+        scope.clip = (!scope.clip_rect.is_zero_area()).then_some(clip);
+        scope
     }
 
     #[cfg(feature = "svg")]

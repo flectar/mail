@@ -4529,3 +4529,36 @@ fn a_box_with_a_z_index_scrolls_in_the_box_that_cuts_it_off() {
         assert_eq!(at(&plain), at(&indexed), "at {y}");
     }
 }
+
+#[test]
+fn boxes_with_a_z_index_share_what_cuts_them_off() {
+    use anyrender::recording::RenderCommand;
+
+    let clips = |boxes: usize| {
+        let small = "<div class=small style='z-index:1;height:1px'></div>";
+        let mut doc = cut_off_page(
+            &format!(
+                "<div class=cut><div class=cut>{0}</div><div>{0}</div></div>",
+                small.repeat(boxes)
+            ),
+            "1",
+            "#ddd",
+        );
+        let mut scene = anyrender::Scene::default();
+        blitz_paint::paint_scene(&mut scene, &mut doc, 1.0, 400, 300, 0, 0);
+        let count = |wanted: fn(&RenderCommand) -> bool| {
+            scene
+                .commands
+                .iter()
+                .filter(|command| wanted(command))
+                .count()
+        };
+        let clips = count(|command| matches!(command, RenderCommand::PushClipLayer(_)));
+        assert_eq!(
+            clips + count(|command| matches!(command, RenderCommand::PushLayer(_))),
+            count(|command| matches!(command, RenderCommand::PopLayer)),
+        );
+        clips
+    };
+    assert_eq!(clips(20), clips(1));
+}
