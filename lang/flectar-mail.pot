@@ -3040,6 +3040,19 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint
+msgid "“{}” no longer has the date you answered, so your answer wasn't saved."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"{0} event no longer has the date you answered, so your answer wasn't saved."
+msgid_plural ""
+"{0} events no longer have the dates you answered, so your answers weren't "
+"saved."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
 msgid "{} (conflict copy)"
 msgstr ""
 
