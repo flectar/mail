@@ -54,14 +54,46 @@ pub(crate) fn leave_field(window: &slint::Window) {
     }
 }
 
+/// Where an input method has the cursor in the word that it hasn't finished in
+/// the focused field, in bytes, for a text that the app draws itself. A tap on
+/// an iPhone moves it there. On computers the app shows it behind the word.
+pub(crate) fn cursor_in_word(window: &slint::Window) -> Option<usize> {
+    if cfg!(desktop) {
+        return None;
+    }
+    let focused = WindowInner::from_pub(window).focus_item.borrow().upgrade();
+    let field = focused.as_ref()?.downcast::<TextInput>()?;
+    field.as_pin_ref().cursor_in_preedit()
+}
+
 /// Say that a press has moved the cursor in a text that the app draws itself,
-/// as a text field does. Android's long press selects the word at the cursor
-/// once it hears this.
+/// as a text field does. On Android the cursor's handle then shows once the
+/// finger lifts. iOS hears it as soon as a finger lands there.
 #[cfg_attr(desktop, allow(dead_code))]
 pub(crate) fn text_pressed(window: &slint::Window) {
     let adapter = WindowInner::from_pub(window).window_adapter();
     if let Some(adapter) = adapter.internal(InternalToken) {
         adapter.text_pressed();
+    }
+}
+
+/// Say that a finger has been held on such a text on Android, and that the app
+/// has selected the word there. The finger feels it, and the menu waits until
+/// it lifts.
+#[cfg_attr(desktop, allow(dead_code))]
+pub(crate) fn text_held(window: &slint::Window) {
+    let adapter = WindowInner::from_pub(window).window_adapter();
+    if let Some(adapter) = adapter.internal(InternalToken) {
+        adapter.text_held();
+    }
+}
+
+/// Say that the app answers a tap on such a text with something of its own, as
+/// with corrections for the word there. The menu that iOS shows then stays away.
+pub(crate) fn tap_is_answered(window: &slint::Window) {
+    let adapter = WindowInner::from_pub(window).window_adapter();
+    if let Some(adapter) = adapter.internal(InternalToken) {
+        adapter.tap_is_answered();
     }
 }
 

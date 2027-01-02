@@ -1,5 +1,5 @@
 import { FormCard } from "../components/form-card.slint";
-import { LineEdit } from "../components/controls.slint";
+import { LineEdit, TextKind } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { Select } from "../components/select.slint";
 import { FormField } from "../components/settings-components.slint";
@@ -66,6 +66,7 @@ export component CalendarSubscriptionDialog inherits Rectangle {
             address-field := LineEdit {
                 height: root.control-height;
                 text <=> CalendarSubscriptions.address;
+                text-kind: verbatim;
                 placeholder-text: @tr("Address, such as webcal://… or https://…");
                 input-label: CalendarSubscriptions.signs-in ? @tr("Calendar") : self.placeholder-text;
                 enabled: !CalendarSubscriptions.busy && !CalendarSubscriptions.signs-in;
@@ -96,6 +97,7 @@ export component CalendarSubscriptionDialog inherits Rectangle {
             if !CalendarSubscriptions.signs-in : LineEdit {
                 height: root.control-height;
                 text <=> CalendarSubscriptions.name;
+                text-kind: TextKind.title;
                 placeholder-text: @tr("Name (optional)");
                 input-label: self.placeholder-text;
                 enabled: !CalendarSubscriptions.busy;
@@ -109,6 +111,7 @@ export component CalendarSubscriptionDialog inherits Rectangle {
                 }
                 label: @tr("Username");
                 value <=> CalendarSubscriptions.username;
+                text-kind: verbatim;
                 label-color: AppTheme.secondary;
                 enabled: !CalendarSubscriptions.busy;
                 accepted => { root.subscribe(); }
