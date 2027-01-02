@@ -36,6 +36,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
 mod all_mail;
+#[cfg(test)]
+mod both_ways_tests;
 mod changes;
 mod day;
 mod filing;

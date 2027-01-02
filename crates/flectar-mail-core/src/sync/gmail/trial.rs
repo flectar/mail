@@ -92,7 +92,7 @@ struct Comparison {
 
 /// A value of the store, in an order.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Held {
+pub(super) enum Held {
     Nothing,
     Number(i64),
     Words(String),
@@ -112,7 +112,7 @@ impl From<Sql> for Held {
 }
 
 /// What the store has of a message, by the table and the column.
-type Fields = BTreeMap<String, Vec<Held>>;
+pub(super) type Fields = BTreeMap<String, Vec<Held>>;
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Mutex::default);
 
@@ -769,7 +769,7 @@ const OWN: [&str; 17] = [
 ];
 
 /// All that a store has of the message `id`, by the table and the column.
-fn fields(conn: &mut Connection, account_id: i64, id: &str) -> Result<Fields> {
+pub(super) fn fields(conn: &mut Connection, account_id: i64, id: &str) -> Result<Fields> {
     let mut found = Fields::new();
     let local: Option<i64> = conn
         .query_row(
@@ -841,7 +841,7 @@ fn sorted(fields: &Fields, name: &str) -> Vec<Held> {
 
 /// The columns in which the message over IMAP, `here`, isn't as the API has
 /// it.
-fn different(here: &Fields, there: &Fields) -> Vec<String> {
+pub(super) fn different(here: &Fields, there: &Fields) -> Vec<String> {
     let by_part = |value: &Held| matches!(value, Held::Words(name) if name.contains(crate::mime::as_gmail::PART_NAME));
     here.keys()
         .chain(there.keys().filter(|name| !here.contains_key(*name)))

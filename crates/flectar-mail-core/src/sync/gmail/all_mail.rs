@@ -221,10 +221,14 @@ struct Asked {
 
 impl AllMail {
     pub(super) async fn open(ctx: &SyncCtx, config: &AccountConfig) -> Result<Self> {
+        // Tests name the server that they mean, never Gmail's.
+        if cfg!(test) {
+            return Err(CoreError::Network("no server in tests".into()));
+        }
         Self::open_at(ctx, config, super::idle::GMAIL).await
     }
 
-    async fn open_at(
+    pub(super) async fn open_at(
         ctx: &SyncCtx,
         config: &AccountConfig,
         server: super::idle::Endpoint,
@@ -719,7 +723,7 @@ mod tests {
 
     /// Message 2 of three has a BODYSTRUCTURE that can't be read. The parser
     /// passes over one without brackets inside, and fails at this one.
-    fn answer(command: &str) -> Option<String> {
+    fn answer(command: &str) -> Option<Vec<u8>> {
         let folder = "* LIST (\\All \\HasNoChildren) \"/\" \"[Gmail]/All Mail\"\r\n";
         if command.starts_with("LIST") {
             return Some(folder.into());
@@ -748,7 +752,7 @@ mod tests {
             }
             lines += ")\r\n";
         }
-        Some(lines)
+        Some(lines.into_bytes())
     }
 
     #[tokio::test]

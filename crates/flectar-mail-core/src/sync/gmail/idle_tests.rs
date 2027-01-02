@@ -22,6 +22,9 @@ const FAST: Timing = Timing {
     refused_most: Duration::from_secs(60),
 };
 
+/// What the server sends for a command.
+type Answers = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
 /// What a client did on the local server.
 #[derive(Default)]
 struct Seen {
@@ -37,7 +40,7 @@ struct Seen {
     hold_examine: bool,
     /// What the server sends for a command before it says OK, for those
     /// that the Inbox's tests don't need.
-    answer: Option<fn(&str) -> Option<String>>,
+    answer: Option<Answers>,
 }
 
 /// A local IMAP server with Gmail's Inbox. Lines sent on the returned
@@ -97,8 +100,11 @@ impl Server {
         Self { port, seen, push }
     }
 
-    pub(in crate::sync::gmail) fn answer_with(&self, answer: fn(&str) -> Option<String>) {
-        self.seen.lock().unwrap().answer = Some(answer);
+    pub(in crate::sync::gmail) fn answer_with(
+        &self,
+        answer: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) {
+        self.seen.lock().unwrap().answer = Some(Arc::new(answer));
     }
 
     pub(in crate::sync::gmail) fn endpoint(&self) -> Endpoint {
@@ -218,9 +224,12 @@ async fn serve(
                 return Ok(());
             }
             _ => {
-                let answer = seen.lock().unwrap().answer;
+                let answer = seen.lock().unwrap().answer.clone();
                 match answer.and_then(|answer| answer(command)) {
-                    Some(lines) => format!("{lines}{tag} OK Success\r\n"),
+                    Some(lines) => {
+                        stream.write_all(&lines).await?;
+                        format!("{tag} OK Success\r\n")
+                    }
                     None => format!("{tag} BAD Unknown command\r\n"),
                 }
             }
