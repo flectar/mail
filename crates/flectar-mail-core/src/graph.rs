@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
+use self::time::parse_graph_time;
 use crate::calendar::windows_zones::older_zone;
 use crate::error::{CoreError, Result};
 use crate::http_body;
@@ -31,6 +32,7 @@ fn graph_http_client(owner: Owner) -> Result<reqwest::Client> {
 pub(crate) mod contacts;
 pub mod directory;
 pub(crate) mod mail;
+pub(crate) mod time;
 
 /// Requests always validate the destination before a test can substitute
 /// its loopback server. Production never follows HTTP redirects.
@@ -917,8 +919,15 @@ pub async fn occurrence_id(
                 "Graph repeated an instances page link".into(),
             ));
         }
-        let (status, text) =
-            request_raw(owner, reqwest::Method::GET, access_token, &next, None, None).await?;
+        let (status, text) = request_raw(
+            owner,
+            reqwest::Method::GET,
+            access_token,
+            &next,
+            None,
+            Some(time::IN_UTC),
+        )
+        .await?;
         // A newly created series may not have materialized instances yet.
         // Leave the occurrence action waiting instead of spending its retries.
         if status == 404 {
@@ -1075,8 +1084,11 @@ pub struct DeltaEvent {
     pub organizer_email: Option<String>,
     pub attendees: Vec<DeltaAttendee>,
     pub join_url: Option<String>,
+    /// 0 when it can't be read (see `unread_start`).
     pub start_ms: i64,
     pub end_ms: Option<i64>,
+    /// How a start that can't be read is written, for the log.
+    pub unread_start: Option<String>,
     pub all_day: bool,
     pub cancelled: bool,
     /// Minutes before the start that Outlook reminds of it, when it does
@@ -1144,7 +1156,10 @@ pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<O
         access_token,
         url,
         None,
-        Some(r#"outlook.body-content-type="html", odata.maxpagesize=50"#),
+        Some(&format!(
+            r#"{}, outlook.body-content-type="html", odata.maxpagesize=50"#,
+            time::IN_UTC
+        )),
     )
     .await?;
     if status == 410 {
@@ -1193,7 +1208,10 @@ pub async fn get_event(
         access_token,
         url.as_str(),
         None,
-        Some(r#"outlook.body-content-type="html""#),
+        Some(&format!(
+            r#"{}, outlook.body-content-type="html""#,
+            time::IN_UTC
+        )),
     )
     .await?;
     if status == 404 {
@@ -1229,6 +1247,12 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             .map(|s| s.to_string())
     };
     let all_day = v.get("isAllDay").and_then(|x| x.as_bool()).unwrap_or(false);
+    let time = if all_day {
+        time::graph_day
+    } else {
+        parse_graph_time
+    };
+    let start_ms = time(v.get("start"));
     let attendees = v
         .get("attendees")
         .and_then(|x| x.as_array())
@@ -1306,8 +1330,9 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
         organizer_email: s(&["organizer", "emailAddress", "address"]),
         attendees,
         join_url,
-        start_ms: parse_graph_time(v.get("start")).unwrap_or(0),
-        end_ms: parse_graph_time(v.get("end")),
+        start_ms: start_ms.unwrap_or(0),
+        end_ms: time(v.get("end")),
+        unread_start: start_ms.is_none().then(|| time::form(v.get("start"))),
         all_day,
         cancelled: v
             .get("isCancelled")
@@ -1383,20 +1408,6 @@ pub(crate) fn html_meeting_link(html: &str) -> Option<String> {
     let _ = tokenizer.feed(&input);
     tokenizer.end();
     tokenizer.sink.0.into_inner()
-}
-
-/// Parse a Graph `{ dateTime, timeZone }` pair into epoch ms. Graph returns
-/// UTC unless a Prefer header asks otherwise (we don't), so the local-style
-/// string is interpreted as UTC.
-fn parse_graph_time(v: Option<&serde_json::Value>) -> Option<i64> {
-    let dt = v?.get("dateTime")?.as_str()?;
-    let fmt = if dt.contains('.') {
-        "%Y-%m-%dT%H:%M:%S%.f"
-    } else {
-        "%Y-%m-%dT%H:%M:%S"
-    };
-    let naive = chrono::NaiveDateTime::parse_from_str(dt, fmt).ok()?;
-    Some(naive.and_utc().timestamp_millis())
 }
 
 fn rfc3339(ms: i64) -> Result<String> {

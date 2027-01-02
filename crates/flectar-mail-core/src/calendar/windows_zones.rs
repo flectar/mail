@@ -67,7 +67,7 @@ pub(crate) fn graph_time_zone(id: &str) -> Result<String> {
 /// Keep recurrence calculations in the actual IANA clock, not the Windows
 /// mapping's representative city. A Windows input uses CLDR's territory 001
 /// representative (the first name on its checked-in row).
-pub(super) fn clock(id: &str) -> Result<jiff::tz::TimeZone> {
+pub(crate) fn clock(id: &str) -> Result<jiff::tz::TimeZone> {
     if let Ok(zone) = jiff::tz::db().get(id) {
         return Ok(zone);
     }

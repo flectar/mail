@@ -60,19 +60,17 @@ impl DateTimeZone {
         })
     }
 
-    /// Milliseconds since the epoch. A time in another zone than UTC, which
-    /// Outlook can set, is read as this device's time, which is usually the
-    /// mailbox's own.
+    /// Milliseconds since the epoch. A time in a zone that isn't known here,
+    /// such as one made for the mailbox, is read as this device's time, which
+    /// is usually the mailbox's own.
     fn millis(&self) -> Option<i64> {
-        let time = NaiveDateTime::parse_from_str(&self.date_time, "%Y-%m-%dT%H:%M:%S%.f").ok()?;
-        if self.time_zone.eq_ignore_ascii_case("UTC") {
-            Some(Utc.from_utc_datetime(&time).timestamp_millis())
-        } else {
+        crate::graph::time::instant(&self.date_time, &self.time_zone).or_else(|| {
+            let time = NaiveDateTime::parse_from_str(&self.date_time, "%Y-%m-%dT%H:%M:%S%.f");
             Local
-                .from_local_datetime(&time)
+                .from_local_datetime(&time.ok()?)
                 .earliest()
                 .map(|time| time.timestamp_millis())
-        }
+        })
     }
 }
 
@@ -240,6 +238,23 @@ mod tests {
         assert_eq!(reply.starts_at, Some(1_794_787_200_000));
         assert_eq!(reply.ends_at, Some(1_795_219_199_000));
         assert_eq!(reply.subject, "");
+
+        // Each time counts in the zone it names, however UTC is written.
+        for (date_time, zone) in [
+            ("2026-11-16T00:00:00.0000000Z", "tzone://Microsoft/Utc"),
+            ("2026-11-16T00:00:00.0000000", "tzone://Microsoft/Utc"),
+            ("2026-11-15T16:00:00.0000000", "Pacific Standard Time"),
+        ] {
+            let start = DateTimeZone {
+                date_time: date_time.into(),
+                time_zone: zone.into(),
+            };
+            assert_eq!(
+                start.millis(),
+                Some(1_794_787_200_000),
+                "{date_time} {zone}"
+            );
+        }
 
         // Always on, the days don't count.
         let always: AutomaticReplies = serde_json::from_value(json!({
