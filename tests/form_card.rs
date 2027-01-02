@@ -24,6 +24,8 @@ slint::slint! {
     import { ImageAltEditor, LayoutHtmlEditor, LinkEditor } from "../ui/components/composer-actions.slint";
     import { CalendarFilesDialog } from "../ui/dialogs/calendar-files-dialog.slint";
     import { CalendarSubscriptionDialog } from "../ui/dialogs/calendar-subscription-dialog.slint";
+    import { CompanyDirectory } from "../ui/company-directory.slint";
+    import { CompanyDirectoryDialog } from "../ui/dialogs/company-directory-dialog.slint";
     import { ContactImportDialog } from "../ui/dialogs/contact-import-dialog.slint";
     import { FolderDialog } from "../ui/dialogs/folder-dialog.slint";
     import { AccountImport, ImportAccountRow, ImportDialog, ImportFailureRow, ImportMailRow, ImportProfileRow } from "../ui/dialogs/import-dialog.slint";
@@ -41,7 +43,7 @@ slint::slint! {
     import { Unsubscribe } from "../ui/unsubscribe.slint";
     import { AppIcon } from "../ui/app-icon.slint";
     import { FilesUi, FilesView } from "../ui/views/files-view.slint";
-    export { AddressBookRow, AddressBooksUi, CalendarFiles, CalendarRow, CalendarSubscriptions, CalendarsUi, ContactImport, FolderShownRow, FolderVisibility }
+    export { AddressBookRow, AddressBooksUi, CalendarFiles, CalendarRow, CalendarSubscriptions, CalendarsUi, CompanyDirectory, ContactImport, FolderShownRow, FolderVisibility }
     export { AccountImport, ImportAccountRow, ImportFailureRow, ImportMailRow, ImportProfileRow }
     export { AppIcon, FilesUi, Unsubscribe, WhenChoice, WhenUi }
 
@@ -60,6 +62,7 @@ slint::slint! {
         if root.form == "alt text" : ImageAltEditor { y: 0px; height: root.page; compact: true; open: true; }
         if root.form == "html" : LayoutHtmlEditor { y: 0px; height: root.page; compact: true; open: true; }
         if root.form == "templates" : EmailTemplates { y: 0px; height: root.page; compact: true; open: true; }
+        if root.form == "directory" : CompanyDirectoryDialog { y: 0px; height: root.page; compact: true; settings: true; }
         if root.form == "unsubscribe" : UnsubscribeDialog { y: 0px; height: root.page; }
         if root.form == "contact import" : ContactImportDialog { y: 0px; height: root.page; }
         if root.form == "calendar import" : CalendarFilesDialog { y: 0px; height: root.page; }
@@ -102,7 +105,7 @@ slint::slint! {
 }
 
 /// Every form, and its last button.
-const FORMS: [(&str, &str); 10] = [
+const FORMS: [(&str, &str); 11] = [
     ("folder", "Create folder"),
     ("search", "Save"),
     ("snooze", "Snooze"),
@@ -113,6 +116,7 @@ const FORMS: [(&str, &str); 10] = [
     ("html", "Save"),
     ("templates", "Save template"),
     ("calendar subscription", "Subscribe"),
+    ("directory", "Enable directory search"),
 ];
 
 /// Every list of an account, its last row's switch, and what is below the list.
@@ -153,6 +157,7 @@ impl Phone {
         }))
         .unwrap();
         let ui = Forms::new().unwrap();
+        ui.global::<CompanyDirectory>().set_ldap(true);
         let when = ui.global::<WhenUi>();
         when.set_choices(ModelRc::new(VecModel::from(vec![
             WhenChoice {

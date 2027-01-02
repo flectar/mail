@@ -17,11 +17,28 @@ export enum DirectoryStatus {
     idle, searching, ready, denied, sign-in, offline, busy, failed, unsaved, composing
 }
 
+// The LDAP server of an account that has no Microsoft 365 directory.
+export struct DirectoryServerForm {
+    host: string,
+    port: string,
+    // Encrypted after a STARTTLS and not from the start.
+    starttls: bool,
+    base: string,
+    user: string,
+    // Never the saved one, so changing the server takes typing it again.
+    password: string,
+}
+
 export global CompanyDirectory {
     in property <[string]> accounts;
     in property <int> account-id: -1;
     in-out property <int> account-index;
     in property <bool> connected;
+    // The account's people are on an LDAP server and not at Microsoft.
+    in property <bool> ldap;
+    in-out property <DirectoryServerForm> server;
+    // Why the server couldn't be set up, or "".
+    in property <string> server-error;
     in property <bool> can-compose;
     in property <bool> saving;
     in property <DirectoryStatus> status;

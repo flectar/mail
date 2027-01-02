@@ -1,4 +1,4 @@
-import { FormSurface } from "../components/form-surface.slint";
+import { FormCard } from "../components/form-card.slint";
 import { ScrollView } from "../scroll-view.slint";
 import { CompanyDirectory, DirectoryStatus } from "../company-directory.slint";
 import { DialogBack } from "../dialog-back.slint";
@@ -7,6 +7,7 @@ import { TypeScale } from "../typography.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { Avatar } from "../components/avatar.slint";
 import { Button } from "../components/button.slint";
+import { DirectoryServerFields } from "../components/directory-server-fields.slint";
 import { InputShield } from "../components/input-shield.slint";
 import { SettingsSelect } from "../components/settings-components.slint";
 import { FormTitle, Icons, PressSurface } from "../look.slint";
@@ -21,6 +22,8 @@ export component CompanyDirectoryDialog inherits Rectangle {
     callback copy-link();
 
     private property <bool> lookup: !root.settings && CompanyDirectory.connected;
+    // The account's LDAP server is set up here.
+    private property <bool> server-offered: CompanyDirectory.ldap && !root.lookup;
     private property <bool> working: CompanyDirectory.saving;
     private property <bool> reconnect: CompanyDirectory.status == DirectoryStatus.sign-in;
     private property <length> control: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
@@ -28,6 +31,8 @@ export component CompanyDirectoryDialog inherits Rectangle {
     private property <string> notice: root.working ? (root.oauth-busy
         ? (root.browser-error ? @tr("Copy the sign-in link and open it in your browser.") : @tr("Finish signing in with Microsoft in your browser."))
         : @tr("Updating directory access…"))
+        : CompanyDirectory.server-error != "" ? CompanyDirectory.server-error
+        : CompanyDirectory.status == DirectoryStatus.denied && CompanyDirectory.ldap ? @tr("The LDAP server refused the sign-in. Check its username and password in Settings.")
         : CompanyDirectory.status == DirectoryStatus.denied ? @tr("Microsoft denied directory access. Your organization may require administrator approval.")
         : root.reconnect ? @tr("Sign in again to search this directory.")
         : CompanyDirectory.status == DirectoryStatus.offline ? @tr("Connect to the internet to search the directory.")
@@ -37,11 +42,12 @@ export component CompanyDirectoryDialog inherits Rectangle {
         : CompanyDirectory.status == DirectoryStatus.composing ? @tr("Finish your current message before starting another one.")
         : "";
     // The buttons it ends with: what a sign-in under way needs, then turning
-    // the search off, on or on again, and what to do with a person found.
+    // the search off, on or on again, and what to do with a person found. An
+    // LDAP server is saved with the button that turns the search on.
     private property <bool> link-offered: root.working && root.browser-error;
     private property <bool> off-offered: !root.working && !root.lookup && CompanyDirectory.connected;
     private property <bool> reconnect-offered: !root.working && root.reconnect;
-    private property <bool> enable-offered: !root.working && (!CompanyDirectory.connected || root.reconnect);
+    private property <bool> enable-offered: !root.working && (!CompanyDirectory.connected || root.reconnect || root.server-offered);
     private property <bool> add-offered: root.lookup && !root.working && !root.reconnect;
     // Beside the keyboard of a phone held sideways, the search field takes the
     // title's place.
@@ -73,11 +79,17 @@ export component CompanyDirectoryDialog inherits Rectangle {
     changed lookup => { card.start(); }
     InputShield { clicked => { root.dismiss(); } }
     line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
-    card := FormSurface {
+    card := FormCard {
         name: @tr("Company directory");
         // Its list is empty until something is typed.
         typing: root.lookup;
-        enter => { if root.lookup { field.focus(); } }
+        enter => {
+            if root.lookup {
+                field.focus();
+            } else if root.server-offered {
+                server.focus();
+            }
+        }
         leave => { root.dismiss(); }
         width: min(520px, parent.width - (root.compact ? 24px : 40px));
         height: min(parent.height - (root.short ? 8px : 24px), root.lookup ? 540px : content.preferred-height);
@@ -85,7 +97,9 @@ export component CompanyDirectoryDialog inherits Rectangle {
         y: (parent.height - self.height) / 2;
         picker: true;
         clip: true;
-        foot: directory-answers.foot;
+        // The people found scroll by themselves.
+        form-height: root.lookup ? 0px : content.preferred-height;
+        form-foot: directory-answers.foot;
         TouchArea { }
         FocusScope {
             focus-on-tab-navigation: false;
@@ -158,7 +172,9 @@ export component CompanyDirectoryDialog inherits Rectangle {
                         row: 2;
                         col: 0;
                         colspan: 2;
-                        text: @tr("Search your organization in Contacts and when addressing mail. Flectar Mail sends the name or address you type to Microsoft after two characters. Results stay separate from saved contacts.");
+                        text: CompanyDirectory.ldap
+                            ? @tr("Search your organization in Contacts and when addressing mail. Flectar Mail sends the name or address you type to its LDAP server after two characters. Results stay separate from saved contacts.")
+                            : @tr("Search your organization in Contacts and when addressing mail. Flectar Mail sends the name or address you type to Microsoft after two characters. Results stay separate from saved contacts.");
                         font-size: TypeScale.body;
                         color: AppTheme.body;
                         wrap: word-wrap;
@@ -182,6 +198,11 @@ export component CompanyDirectoryDialog inherits Rectangle {
                             CompanyDirectory.search(value);
                         }
                     }
+                }
+                server := DirectoryServerFields {
+                    visible: root.server-offered;
+                    enabled: root.server-offered && !root.working;
+                    height: root.server-offered ? self.preferred-height : 0px;
                 }
                 if root.notice != "" : Text {
                     text: root.notice;
@@ -298,10 +319,11 @@ export component CompanyDirectoryDialog inherits Rectangle {
                     cancel-label: root.working && root.oauth-busy ? @tr("Cancel") : "";
                     cancelled => { root.cancel-sign-in(); }
                     confirm-label: root.reconnect-offered ? @tr("Reconnect")
+                        : root.server-offered && CompanyDirectory.connected && !root.working ? @tr("Save")
                         : root.enable-offered ? @tr("Enable directory search")
                         : root.add-offered && CompanyDirectory.can-compose ? @tr("Write email")
                         : "";
-                    can-confirm: root.enable-offered ? !root.oauth-busy : CompanyDirectory.rows.length > root.highlighted;
+                    can-confirm: root.enable-offered ? !root.oauth-busy && (!root.server-offered || server.complete) : CompanyDirectory.rows.length > root.highlighted;
                     confirmed => {
                         if root.enable-offered {
                             CompanyDirectory.set-enabled(true);

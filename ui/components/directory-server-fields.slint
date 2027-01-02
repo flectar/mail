@@ -1,0 +1,89 @@
+import { FormField, SettingsSelect } from "settings-components.slint";
+import { CompanyDirectory } from "../company-directory.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+
+// The LDAP server that an account finds people on, with what its
+// administrator says about it. It has no choice without encryption.
+export component DirectoryServerFields inherits VerticalLayout {
+    in property <bool> enabled: true;
+    // The server can be tried. A word that an input method hasn't finished
+    // counts as filled in.
+    out property <bool> complete: host.has-text && port.has-text && (!user.has-text || password.has-text);
+    private property <bool> starttls: CompanyDirectory.server.starttls;
+
+    forward-focus: host;
+    spacing: 12px;
+
+    pure function usual-port(starttls: bool) -> string {
+        return starttls ? "389" : "636";
+    }
+
+    // Choosing an item replaces the selector's binding. This keeps it showing
+    // the server of another account.
+    changed starttls => { encryption.selected-index = root.starttls ? 1 : 0; }
+
+    HorizontalLayout {
+        spacing: 8px;
+        host := FormField {
+            horizontal-stretch: 1;
+            enabled: root.enabled;
+            label: @tr("Server");
+            value <=> CompanyDirectory.server.host;
+            placeholder: "ldap.example.com";
+            label-color: AppTheme.secondary;
+        }
+        port := FormField {
+            width: 88px;
+            enabled: root.enabled;
+            label: @tr("Port");
+            value <=> CompanyDirectory.server.port;
+            label-color: AppTheme.secondary;
+        }
+    }
+    VerticalLayout {
+        spacing: 5px;
+        Text {
+            text: @tr("Encryption");
+            color: AppTheme.secondary;
+            font-size: TypeScale.caption;
+            font-weight: 600;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        encryption := SettingsSelect {
+            height: LayoutMetrics.medium-control-height;
+            enabled: root.enabled;
+            accessible-label: @tr("Encryption");
+            choices: ["SSL/TLS", "STARTTLS"];
+            selected-index: root.starttls ? 1 : 0;
+            selection-changed(index, value) => {
+                if CompanyDirectory.server.port == root.usual-port(CompanyDirectory.server.starttls) {
+                    CompanyDirectory.server.port = root.usual-port(index == 1);
+                }
+                CompanyDirectory.server.starttls = index == 1;
+            }
+        }
+    }
+    FormField {
+        enabled: root.enabled;
+        label: @tr("Where to search (base DN)");
+        value <=> CompanyDirectory.server.base;
+        placeholder: "dc=example,dc=com";
+        label-color: AppTheme.secondary;
+    }
+    user := FormField {
+        enabled: root.enabled;
+        label: @tr("Username, if the server asks for one");
+        value <=> CompanyDirectory.server.user;
+        placeholder: "uid=ann,ou=people,dc=example,dc=com";
+        label-color: AppTheme.secondary;
+    }
+    password := FormField {
+        enabled: root.enabled;
+        label: @tr("Password");
+        value <=> CompanyDirectory.server.password;
+        input-type: InputType.password;
+        label-color: AppTheme.secondary;
+    }
+}

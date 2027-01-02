@@ -211,6 +211,36 @@ matches. Flectar Mail keeps directory results in memory and discards them
 when the search closes. Saving a contact or using an address in a message
 follows the usual contact and mail storage rules.
 
+## Company directory on an LDAP server
+
+Accounts on other servers, an organization's own Exchange Server among them,
+can search an LDAP server. Gmail accounts and shared mailboxes have no
+directory option. The server is searched in the same places as Microsoft 365,
+and only after someone has set it up for that account on that device.
+
+- The connection is always encrypted, with TLS from the start or with
+  STARTTLS. If the server refuses STARTTLS, Flectar Mail ends the connection
+  before it sends the username and password.
+- The connection goes through the account's proxy. A certificate that the
+  account trusts for its mail server is trusted for the LDAP server too.
+- Flectar Mail signs in with a username, which is usually a whole DN, and its
+  password. Without a username it searches as an anonymous client.
+- A search covers the base DN and everything below it. It finds entries with
+  a `mail` attribute whose `cn`, `displayName`, `givenName`, `sn` or `mail`
+  begins with the text. The text is sent as a value of its own, so `*` or a
+  bracket in it is only a character.
+- It asks for `displayName` or `cn`, `givenName`, `sn`, `mail`, `title`, and
+  `department` or `ou`. Photos aren't requested.
+- The server is asked for at most 21 people and 10 seconds of its time. The
+  21st only shows that there are more than the 20 in the list. Flectar Mail
+  gives up after 10 seconds too, or later if the account's server timeout is
+  higher. It refuses an answer over 256 KiB and doesn't follow referrals to
+  other servers.
+
+Flectar Mail searches the server once before it saves these settings. It keeps
+them in the system's credential store together with the password. Account
+backups and device sync leave them out. Turning the search off deletes them.
+
 ## JMAP
 
 A JMAP account whose server offers contacts (RFC 9610) syncs them over its

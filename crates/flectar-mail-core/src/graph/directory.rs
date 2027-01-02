@@ -1,4 +1,5 @@
-//! Live lookups in the signed-in user's Microsoft 365 organization. Results
+//! Live lookups in the signed-in user's Microsoft 365 organization, or on the
+//! LDAP server of an account that has none (directory_server.rs). Results
 //! never enter the contact store, autocomplete history or device sync.
 //! https://learn.microsoft.com/graph/api/user-list?view=graph-rest-1.0
 
@@ -12,6 +13,7 @@ use crate::{
     carddav::vcard::usable_email,
     db::repo,
     error::{CoreError, Result},
+    ldap,
     models::{AccountConfig, Provider},
     net::proxy::Owner,
     oauth::providers::MS_DIRECTORY_SCOPE,
@@ -28,7 +30,7 @@ use url::Url;
 
 /// A bounded suggestion list, never a download of the entire directory.
 /// Also the maximum number of requests in a Graph JSON batch.
-const LIMIT: usize = 20;
+pub(crate) const LIMIT: usize = 20;
 const MAX_PAGE: usize = 256 * 1024;
 
 /// The opaque id is used only for the optional photo request.
@@ -71,16 +73,26 @@ struct Page {
     next: Option<String>,
 }
 
-#[derive(Deserialize)]
+impl From<ldap::Found> for Page {
+    fn from(found: ldap::Found) -> Self {
+        Self {
+            value: found.people,
+            // LDAP has no address for the rest.
+            next: found.more.then(String::new),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct User {
+pub(crate) struct User {
     id: Option<String>,
-    mail: Option<String>,
-    display_name: Option<String>,
-    given_name: Option<String>,
-    surname: Option<String>,
-    job_title: Option<String>,
-    department: Option<String>,
+    pub(crate) mail: Option<String>,
+    pub(crate) display_name: Option<String>,
+    pub(crate) given_name: Option<String>,
+    pub(crate) surname: Option<String>,
+    pub(crate) job_title: Option<String>,
+    pub(crate) department: Option<String>,
 }
 
 fn unsafe_character(c: char) -> bool {
@@ -207,7 +219,7 @@ impl Directory {
     }
 }
 
-fn unavailable() -> CoreError {
+pub(crate) fn unavailable() -> CoreError {
     CoreError::Other("Company directory search is unavailable for this account".into())
 }
 
@@ -272,13 +284,18 @@ impl Core {
     }
 
     async fn directory_owner(&self, account: i64) -> Result<OwnerIdentity> {
+        self.directory_account(account).await.map(Into::into)
+    }
+
+    /// The account, while the search of its directory is on.
+    async fn directory_account(&self, account: i64) -> Result<AccountConfig> {
         self.db
             .read(move |c| {
-                let config = eligible(c, account)?;
-                if !config.settings.company_directory {
-                    return Err(unavailable());
-                }
-                Ok(config.into())
+                repo::accounts::get_config(c, account)?
+                    .filter(|config| {
+                        config.settings.company_directory && config.can_have_company_directory()
+                    })
+                    .ok_or_else(unavailable)
             })
             .await
     }
@@ -289,11 +306,18 @@ impl Core {
             return Err(unavailable());
         }
         let mut gate = self.directory.gate(account).await;
-        let owner = self.directory_owner(account).await?;
-        let data = self
-            .directory_request(account, &mut gate, search_url(query)?, None)
-            .await?;
-        let page: Page = serde_json::from_slice(&data).map_err(|_| invalid())?;
+        let config = self.directory_account(account).await?;
+        let page: Page = if config.can_use_directory_server() {
+            self.search_directory_server(&config, query.trim())
+                .await?
+                .into()
+        } else {
+            let data = self
+                .directory_request(account, &mut gate, search_url(query)?, None)
+                .await?;
+            serde_json::from_slice(&data).map_err(|_| invalid())?
+        };
+        let owner = OwnerIdentity::from(config);
         if self.directory_owner(account).await? != owner {
             return Err(unavailable());
         }

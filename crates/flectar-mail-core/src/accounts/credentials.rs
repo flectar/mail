@@ -84,6 +84,9 @@ pub enum Slot {
     /// The password of an account's SMTP server, when it signs in with its
     /// own username (#252).
     SmtpPassword,
+    /// The LDAP server that is the account's company directory (#268), with
+    /// its address, username and password.
+    DirectoryServer,
 }
 
 impl Slot {
@@ -116,6 +119,7 @@ impl Slot {
             Slot::LibreTranslateKey => "libretranslate_key".into(),
             Slot::ProxyPassword => "proxy_password".into(),
             Slot::SmtpPassword => "smtp_password".into(),
+            Slot::DirectoryServer => "directory_server".into(),
         }
     }
 }
@@ -124,7 +128,7 @@ impl Slot {
 /// `delete_all` deletes in a store that can't list its entries, as the desktops'
 /// keyrings and HarmonyOS's Asset Store. Those that are named by an id of their
 /// own are noted and deleted by [`crate::removal_notes`].
-pub const WITHOUT_ID: [Slot; 17] = [
+pub const WITHOUT_ID: [Slot; 18] = [
     Slot::Password,
     Slot::RefreshToken,
     Slot::AccessToken,
@@ -142,6 +146,7 @@ pub const WITHOUT_ID: [Slot; 17] = [
     Slot::LibreTranslateKey,
     Slot::ProxyPassword,
     Slot::SmtpPassword,
+    Slot::DirectoryServer,
 ];
 
 /// Platform-owned secret persistence. Implementations must be durable across
