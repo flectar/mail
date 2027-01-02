@@ -22,9 +22,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use settings::Settings;
+use settings::{Settings, Told};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 pub(crate) mod browser;
@@ -123,8 +124,8 @@ pub(crate) trait SignIn: Send + Sync {
     /// Notes that they do.
     fn admit(&self, session: &Session);
 
-    /// See [`settings::trial`].
-    fn trial(&self) -> bool;
+    /// The file of a build for a trial (see [`settings::trial_file`]).
+    fn trial(&self) -> Option<&Path>;
 }
 
 /// The folders under the root of those the user sees.
@@ -331,30 +332,42 @@ impl Requests {
     }
 
     /// The settings of the mailbox, or none when the server doesn't take the
-    /// token of `session`. In a `trial` the log says what they tell of limits.
-    async fn settings(&self, session: &Session, trial: bool) -> Result<Option<Settings>> {
+    /// token of `session`. The file of a `trial` gets what they tell of limits.
+    async fn settings(&self, session: &Session, trial: Option<&Path>) -> Result<Option<Settings>> {
         let action = settings::ACTION;
         let body = envelope(action, settings::request());
-        let Some(answer) = self.send(session, action, &body, settings::LIMIT).await? else {
-            return Ok(None);
+        let answer = match self.send(session, action, &body, settings::LIMIT).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                if let Some(file) = trial {
+                    settings::note(file, &Told::Failed(&error), &Told::NotAsked);
+                }
+                return Err(error);
+            }
         };
-        let mut found = Settings::read(&answer)?;
-        if trial {
-            tracing::info!(fields = ?settings::about_limits(&answer), "what the mailbox's settings say of limits");
+        let found = Settings::read(&answer);
+        if let Some(file) = trial {
             // There may be more of them where none are chosen.
             let body = envelope(action, json!({ "Owaconfigs": [] }));
-            match self.send(session, action, &body, settings::LIMIT).await {
-                Ok(Some(all)) => {
-                    tracing::info!(fields = ?settings::about_limits(&all), "what all of them say of limits");
-                    found.limits = found.limits.or(settings::limits_in(&all));
-                }
+            let all = self.send(session, action, &body, settings::LIMIT).await;
+            let second = match &all {
+                Ok(Some(all)) => Told::Answer(all),
+                Ok(None) => Told::Refused,
+                Err(error) => Told::Failed(error),
+            };
+            settings::note(file, &Told::Answer(&answer), &second);
+            let mut found = found?;
+            match all {
+                Ok(Some(all)) => found.limits = found.limits.or(settings::limits_in(&all)),
                 Ok(None) => return Ok(None),
-                Err(error) => {
-                    tracing::info!(%error, "not all of the mailbox's settings could be read");
-                }
+                // Turned down, as it would be again.
+                Err(CoreError::Exchange(_)) => found.partial = true,
+                Err(error) => return Err(error),
             }
+            return Ok(Some(found));
         }
-        Ok(Some(found))
+        found.map(Some)
     }
 }
 
@@ -376,7 +389,7 @@ impl Client {
     pub(crate) async fn settings(
         owner: Owner,
         session: &Session,
-        trial: bool,
+        trial: Option<&Path>,
     ) -> Result<Option<Settings>> {
         match Requests(owner).settings(session, trial).await {
             Err(CoreError::Exchange(_)) => Ok(None),
@@ -418,7 +431,7 @@ impl Client {
         let Some(settings) = requests.settings(session, trial).await? else {
             return Ok(false);
         };
-        settings.admit(trial)?;
+        settings.admit(trial.is_some())?;
         self.sign_in.admit(session);
         Ok(true)
     }

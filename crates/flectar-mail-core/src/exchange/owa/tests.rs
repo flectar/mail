@@ -1,6 +1,7 @@
 use super::*;
 use crate::graph::test_server::{MockGraph, Request, Response, endpoint};
 use settings::Limits;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,6 +11,8 @@ struct Page {
     rejected: Mutex<Vec<Option<String>>>,
     admitted: AtomicBool,
     trial: bool,
+    dir: tempfile::TempDir,
+    file: PathBuf,
 }
 
 #[async_trait::async_trait]
@@ -28,8 +31,8 @@ impl SignIn for Page {
         self.admitted.store(true, Ordering::SeqCst);
     }
 
-    fn trial(&self) -> bool {
-        self.trial
+    fn trial(&self) -> Option<&Path> {
+        self.trial.then_some(self.file.as_path())
     }
 }
 
@@ -44,6 +47,7 @@ async fn client_of(
     trial: bool,
 ) -> (Client, MockGraph, Arc<Page>) {
     let server = MockGraph::start(answers).await;
+    let dir = tempfile::tempdir().unwrap();
     let page = Arc::new(Page {
         session: Session {
             origin: endpoint(&server.token).unwrap(),
@@ -53,6 +57,8 @@ async fn client_of(
         rejected: Mutex::default(),
         admitted: admitted.into(),
         trial,
+        file: dir.path().join(settings::TRIAL_FILE),
+        dir,
     });
     (Client::new(Owner::App, page.clone()), server, page)
 }
@@ -166,12 +172,51 @@ async fn a_limited_mailbox_stays_closed_in_a_trial_too() {
     }
 }
 
+/// What a trial finds out is in its file, also that an answer didn't come, and
+/// any other build writes none.
+#[tokio::test]
+async fn a_trial_writes_down_what_both_answers_say_of_limits() {
+    let first = || configured(json!({ "Policy": { "PrintEnabled": true } }));
+    let all = || configured(json!({ "Policy": { "DownloadEnabled": false } }));
+    let refused = || Response {
+        status: 500,
+        body: json!({ "Body": { "ExceptionName": "ErrorInvalidRequest" } }),
+    };
+    for (answers, trial, opens, said) in [
+        (vec![first()], false, false, None),
+        (
+            vec![first(), all(), empty_folder_list()],
+            true,
+            true,
+            Some("Policy.DownloadEnabled = false"),
+        ),
+        // There may be a limit in what didn't come.
+        (vec![first(), refused()], true, false, Some("no answer (")),
+        (vec![refused()], true, false, Some("not asked for")),
+    ] {
+        let (client, mut server, page) = client_of(answers, false, trial).await;
+        let answer = client.call("FindFolder", json!({}), ITEMS_LIMIT).await;
+        assert_eq!(answer.is_ok(), opens, "{answer:?}");
+        server.finish().await;
+        let Some(said) = said else {
+            assert_eq!(std::fs::read_dir(page.dir.path()).unwrap().count(), 0);
+            continue;
+        };
+        let text = std::fs::read_to_string(&page.file).unwrap();
+        let first = text.contains("Policy.PrintEnabled = true");
+        assert_eq!(first, said != "not asked for", "{text}");
+        assert!(text.contains(said), "{text}");
+        assert!(!text.to_lowercase().contains("ana"), "{text}");
+    }
+}
+
 /// Settings that aren't understood open nothing either.
 #[tokio::test]
 async fn settings_that_are_not_understood_open_nothing() {
     for answer in [json!({}), json!({ "SessionSettings": null }), json!([])] {
-        let (asked, first) = first_request(vec![Response::json(answer)], true).await;
-        assert_eq!(asked.len(), 1);
+        let answers = vec![Response::json(answer), configured(json!({}))];
+        let (asked, first) = first_request(answers, true).await;
+        assert_eq!(asked.len(), 2);
         assert!(matches!(first, Err(CoreError::Exchange(_))), "{first:?}");
     }
 }
@@ -229,6 +274,7 @@ fn a_limit_is_known_by_its_name() {
     let settings = |limits| Settings {
         address: None,
         limits,
+        partial: false,
     };
     assert!(settings(Limits::Free).admit(false).is_ok());
     assert!(settings(Limits::CantTell).admit(false).is_err());
@@ -581,11 +627,14 @@ async fn live_read_only() {
     let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let token = var("FLECTAR_OWA_TOKEN").expect("a token");
     let origin = var("FLECTAR_OWA_ORIGIN").expect("an origin");
+    let dir = tempfile::tempdir().unwrap();
     let page = Page {
         session: Session::new(&origin, token, var("FLECTAR_OWA_ANCHOR")).unwrap(),
         rejected: Mutex::default(),
         admitted: false.into(),
         trial: true,
+        file: dir.path().join(settings::TRIAL_FILE),
+        dir,
     };
     let client = Client::new(Owner::App, Arc::new(page));
     let tree = client.folders().await.unwrap();

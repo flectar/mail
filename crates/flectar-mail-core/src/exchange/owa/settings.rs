@@ -3,7 +3,10 @@
 //! such a limit leaves the mailbox alone.
 
 use super::{CoreError, Result, unusable};
+use crate::config::Paths;
 use serde_json::{Value, json};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 pub(super) const ACTION: &str = "GetOwaUserConfiguration";
 pub(super) const LIMIT: usize = 4 * 1024 * 1024;
@@ -39,13 +42,93 @@ pub(crate) struct Settings {
     /// The mailbox's own address.
     pub(crate) address: Option<String>,
     pub(crate) limits: Limits,
+    /// Not all of them came that a trial asks for, so there may be a limit
+    /// that nobody has seen.
+    pub(super) partial: bool,
 }
 
 /// Whether this build is for trying mailboxes of which nobody can tell whether
 /// they are limited. It is decided when the app is built, and no build that
 /// goes out is one.
-pub(crate) fn trial() -> bool {
+pub fn trial() -> bool {
     option_env!("FLECTAR_OUTLOOK_WEB_TRIAL") == Some("1")
+}
+
+/// What a trial finds out, in the folder of the log. The log itself takes no
+/// names that the app doesn't know, so people can read this before they send
+/// it.
+pub const TRIAL_FILE: &str = "outlook-web-settings.txt";
+/// The most it holds before it starts anew.
+const TRIAL_FILE_BYTES: u64 = 256 * 1024;
+
+/// Where a build for a [`trial`] writes [`TRIAL_FILE`], and none for any other.
+pub(crate) fn trial_file(paths: &Paths) -> Option<PathBuf> {
+    #[cfg(desktop)]
+    let dir = Paths::log_dir();
+    #[cfg(not(desktop))]
+    let dir = None;
+    trial().then(|| {
+        dir.unwrap_or_else(|| paths.data_dir.clone())
+            .join(TRIAL_FILE)
+    })
+}
+
+/// What came of one of the two questions of a trial.
+pub(super) enum Told<'a> {
+    Answer(&'a [u8]),
+    /// The token wasn't taken any more.
+    Refused,
+    Failed(&'a CoreError),
+    NotAsked,
+}
+
+/// Writes down for a trial what the two answers say of limits.
+pub(super) fn note(file: &Path, first: &Told<'_>, second: &Told<'_>) {
+    match written(file, first, second) {
+        Ok(()) => tracing::info!(
+            "outlook-web-settings.txt beside this log has what the mailbox's settings say of limits"
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "what the mailbox's settings say of limits couldn't be written down");
+        }
+    }
+}
+
+fn written(file: &Path, first: &Told<'_>, second: &Told<'_>) -> std::io::Result<()> {
+    let said = |told: &Told<'_>| match told {
+        Told::Answer(answer) => {
+            let fields = about_limits(answer);
+            match fields.is_empty() {
+                true => "nothing about limits".to_owned(),
+                false => fields.join("\n"),
+            }
+        }
+        Told::Refused => "no answer, as the sign-in wasn't taken any more".into(),
+        Told::Failed(error) => {
+            let error = crate::log_words::known(&error.to_string());
+            format!("no answer ({error})")
+        }
+        Told::NotAsked => "not asked for".into(),
+    };
+    let text = format!(
+        "{}\nThe settings that Outlook on the web asks for itself\n{}\nAll settings\n{}\n\n",
+        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC"),
+        said(first),
+        said(second),
+    );
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let full = std::fs::metadata(file).is_ok_and(|file| file.len() > TRIAL_FILE_BYTES);
+    let mut options = std::fs::File::options();
+    options
+        .create(true)
+        .write(true)
+        .append(!full)
+        .truncate(full);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(file)?.write_all(text.as_bytes())
 }
 
 pub(super) fn request() -> Value {
@@ -63,17 +146,18 @@ impl Settings {
         Ok(Self {
             address: address.and_then(crate::normalize_account_email),
             limits: limits(&answer),
+            partial: false,
         })
     }
 
     /// Fails unless the organization leaves the mailbox as it is. A build for
-    /// a `trial` also opens one whose limits it can't tell, and never one that
-    /// is limited.
+    /// a `trial` also opens one whose limits it can't tell once it has read all
+    /// there is, and never one that is limited.
     pub(crate) fn admit(&self, trial: bool) -> Result<()> {
         Err(CoreError::Exchange(
             match self.limits {
                 Limits::Free => return Ok(()),
-                Limits::CantTell if trial => return Ok(()),
+                Limits::CantTell if trial && !self.partial => return Ok(()),
                 Limits::Limited => {
                     "Your organization limits this mailbox in Outlook on the web, so Flectar Mail doesn't open it."
                 }

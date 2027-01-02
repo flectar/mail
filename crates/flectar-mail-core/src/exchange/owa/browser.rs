@@ -594,7 +594,7 @@ pub(crate) struct Account {
     windows: AtomicUsize,
     /// The account is removed.
     gone: AtomicBool,
-    trial: bool,
+    trial: Option<PathBuf>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -804,7 +804,7 @@ impl Account {
         }
         let mut running = self.start(browser, true, turn)?;
         let outcome = tokio::select! {
-            outcome = watch_window(&mut running, self.owner, self.browsers.limits(), self.trial) => outcome,
+            outcome = watch_window(&mut running, self.owner, self.browsers.limits(), self.trial.as_deref()) => outcome,
             () = self.stop.notified() => Err(CoreError::NeedsReauth),
         };
         let _turn = running.end().await;
@@ -860,8 +860,8 @@ impl SignIn for Account {
         lock(&self.state).admitted = Some(session.clone());
     }
 
-    fn trial(&self) -> bool {
-        self.trial
+    fn trial(&self) -> Option<&Path> {
+        self.trial.as_deref()
     }
 }
 
@@ -914,7 +914,7 @@ async fn watch_window(
     running: &mut Running,
     owner: Owner,
     limits: WaitLimits,
-    trial: bool,
+    trial: Option<&Path>,
 ) -> Result<NewMailbox> {
     let page = running.page()?;
     opened(page, limits).await?;
@@ -1016,8 +1016,8 @@ struct Shared {
     accounts: Mutex<HashMap<i64, Arc<Account>>>,
     /// See [`Account::hidden`].
     hidden: Arc<tokio::sync::Mutex<()>>,
-    /// See [`settings::trial`].
-    trial: bool,
+    /// See [`settings::trial_file`].
+    trial: Option<PathBuf>,
 }
 
 impl Shared {
@@ -1043,7 +1043,7 @@ impl Shared {
                 hidden: self.hidden.clone(),
                 windows: AtomicUsize::new(0),
                 gone: AtomicBool::new(false),
-                trial: self.trial,
+                trial: self.trial.clone(),
             })
         });
         Ok(account.clone())
@@ -1061,15 +1061,19 @@ const NEW: &str = "new";
 
 impl SignIns {
     pub(crate) fn new(browsers: Arc<dyn Browsers>, paths: &Paths) -> Self {
-        Self::of_build(browsers, paths, settings::trial())
+        Self::of_build(browsers, paths, settings::trial_file(paths))
     }
 
     pub(crate) fn trial(&self) -> bool {
-        self.shared.trial
+        self.shared.trial.is_some()
     }
 
-    /// The same in a build that is for a `trial` or not.
-    pub(crate) fn of_build(browsers: Arc<dyn Browsers>, paths: &Paths, trial: bool) -> Self {
+    /// The same in a build for a trial, which has a file, or in any other.
+    pub(crate) fn of_build(
+        browsers: Arc<dyn Browsers>,
+        paths: &Paths,
+        trial: Option<PathBuf>,
+    ) -> Self {
         let shared = Arc::new(Shared {
             browsers,
             data: paths.data_dir.join("outlook-web"),
@@ -1120,7 +1124,7 @@ impl SignIns {
             &mut running,
             Owner::App,
             browsers.limits(),
-            self.shared.trial,
+            self.shared.trial.as_deref(),
         )
         .await;
         let Some(turn) = running.end().await else {

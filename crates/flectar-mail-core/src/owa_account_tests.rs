@@ -327,7 +327,7 @@ async fn fixture_of(user: &str, signed_in: &[bool], trial: bool) -> Fixture {
     core.web_sign_ins = Arc::new(SignIns::of_build(
         browser::opening(&token, signed_in),
         &paths,
-        trial,
+        trial.then(|| dir.path().join(exchange::owa::settings::TRIAL_FILE)),
     ));
     let calendars = core.cal_tasks.clone();
     core.cal_tasks = calendars.with_web_sign_ins(core.web_sign_ins.clone());

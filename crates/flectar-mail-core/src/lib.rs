@@ -570,6 +570,9 @@ pub use crate::event_reminders::{
     ShownReminder,
 };
 pub use crate::exchange::owa::browser::{BrowserMissing, browser_usable};
+pub use crate::exchange::owa::settings::{
+    TRIAL_FILE as OUTLOOK_WEB_TRIAL_FILE, trial as outlook_web_trial,
+};
 pub use crate::graph_send::{SendPermission, SendPermissionRequest};
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
 pub use crate::open_drafts::DraftHold;

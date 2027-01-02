@@ -669,7 +669,9 @@ impl LogFiles {
 
     fn delete(&mut self) {
         self.open = None;
-        for path in self.paths() {
+        // What a build for trying Outlook on the web wrote down beside them.
+        let trial = self.dir.join(flectar_mail_core::OUTLOOK_WEB_TRIAL_FILE);
+        for path in self.paths().into_iter().chain([trial]) {
             let _ = fs::remove_file(path);
         }
     }
