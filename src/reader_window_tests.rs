@@ -1159,8 +1159,96 @@ fn the_source_is_of_the_message_open_in_the_conversation() {
     reader_window::close_all();
 }
 
+/// Ask about successive messages in the same conversation. A previous
+/// signature's text and details must never turn up on an unsigned message.
+#[test]
+fn smime_checks_only_the_message_open_in_each_reader() {
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    let signed = include_str!("../crates/flectar-mail-core/src/smime/examples/detached.eml");
+    keep_original(&inbox, 1, signed);
+    keep_original(&inbox, 3, "From: Bob <bob@example.test>\n\nNo signature\n");
+    keep_original(&inbox, 4, &signed.replace("Project notes.", "Edited."));
+    message_source::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+    );
+    in_both_readers(&inbox, &row, &[1, 3, 1, 4], |reader, id| {
+        let view = reader.global::<MessageSource>();
+        assert!(view.get_smime_available());
+        view.invoke_check_smime();
+        until(&inbox, &events, || !view.get_loading());
+        assert_eq!(view.get_error(), "");
+        assert!(view.get_smime() && view.get_shown());
+        let report = view.get_report();
+        if id == 1 {
+            assert_eq!(report.result, "match");
+            assert!(view.get_signature_note().contains("doesn't confirm"));
+            let details = view.invoke_signature_details();
+            assert!(details.contains("revocation not checked"));
+            assert!(
+                details.find("Anyone can make").unwrap()
+                    < details.find("pat@example.test").unwrap()
+            );
+            assert!(view.get_text().contains("Project notes."));
+            assert!(!view.get_text().contains("Subject:"));
+            assert!(report.from_listed);
+            view.set_signed_part(true);
+            assert!(
+                view.get_signature_note()
+                    .contains("subject, sender and date")
+            );
+            assert!(!view.invoke_part_text().contains("Content-Type:"));
+            view.set_raw_part(true);
+            assert!(view.invoke_part_text().contains("Content-Type:"));
+        } else {
+            assert!(!view.get_signed_part() && !view.get_raw_part());
+            assert!(report.addresses.is_empty() && view.get_text().is_empty());
+            assert_eq!(report.result, if id == 3 { "none" } else { "mismatch" });
+            if id == 4 {
+                assert!(view.get_signature_note().contains("doesn't match"));
+                assert!(view.invoke_signature_details().contains("Mailing lists"));
+            }
+        }
+        view.invoke_show();
+        until(&inbox, &events, || !view.get_loading());
+        assert!(!view.get_smime() && !view.get_signed_part());
+        assert!(view.get_report().result.is_empty());
+        assert!(view.get_text().starts_with("From:"));
+    });
+}
+
+#[test]
+fn smime_decodes_encapsulated_mail_in_both_readers() {
+    let (inbox, events) = inbox_with_events();
+    let row = mail_from_two_lists(&inbox);
+    message_source::install(
+        &inbox.app,
+        &inbox.state,
+        inbox.runtime.handle(),
+        documents::default_provider(),
+    );
+    let opaque = include_str!("../crates/flectar-mail-core/src/smime/examples/chain.eml");
+    keep_original(&inbox, 1, opaque);
+    in_both_readers(&inbox, &row, &[1], |reader, _| {
+        let view = reader.global::<MessageSource>();
+        view.invoke_check_smime();
+        until(&inbox, &events, || !view.get_loading());
+        assert_eq!(view.get_report().result, "match");
+        view.set_signed_part(true);
+        let decoded = view.invoke_part_text();
+        assert!(decoded.starts_with("Grüße."));
+        assert!(decoded.ends_with("notes.pdf"));
+        assert!(!decoded.contains("U2FtcGxl"));
+        view.set_raw_part(true);
+        assert!(view.invoke_part_text().contains("Gr=C3=BC"));
+    });
+}
+
 /// Keeps `mail` as the original of message `id`.
-fn keep_original(inbox: &Inbox, id: i64, mail: &str) {
+pub(crate) fn keep_original(inbox: &Inbox, id: i64, mail: &str) {
     let path = inbox._dir.path().join(format!("{id}.eml"));
     std::fs::write(&path, mail).unwrap();
     let path = path.to_string_lossy().into_owned();

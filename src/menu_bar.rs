@@ -559,7 +559,7 @@ impl Menus {
                 when(true, move || {
                     let source = reader.global::<MessageSource>();
                     if shown {
-                        source.set_shown(false);
+                        source.invoke_close();
                     } else {
                         source.invoke_show();
                     }

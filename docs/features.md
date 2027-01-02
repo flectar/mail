@@ -22,6 +22,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Frameless window](#frameless-window)
 - [Calendar, contacts, and files](#calendar-contacts-and-files)
 - [Signatures and OpenPGP](#signatures-and-openpgp)
+- [Checking an S/MIME signature](#checking-an-smime-signature)
 - [Automatic replies](#automatic-replies)
 - [Text formatting](#text-formatting)
 - [Spell check](#spell-check)
@@ -1537,7 +1538,26 @@ wide as they show. Nothing is loaded from the web when the signature is shown
 or sent, and CSS that would load something from the web, such as a background
 picture, is left out.
 
-S/MIME and mobile OpenPGP are not currently supported.
+## Checking an S/MIME signature
+
+On a computer, choose **Check S/MIME signature** in the message's menu.
+Flectar Mail gets the original from your mail server if needed, then checks
+the signed part against the key supplied with the message.
+
+**A match doesn't confirm who sent the message.** Anyone can make a
+certificate with any address in it. The details compare the From and Sender
+addresses with the certificate and show its dates and fingerprint. The
+signer supplies the signing time. Flectar Mail doesn't check certificate
+trust or revocation or install any certificates.
+
+When the signature matches, **Signed part** shows the text and attachment
+names. **Raw MIME** shows the same part in its original encoding. The
+subject, sender and date above it can change without affecting the signature.
+Mailing lists that add a footer can cause a mismatch.
+
+The check handles one detached or encapsulated signature on a message up
+to 32 MiB. Signing, encryption and decryption with S/MIME aren't available
+yet. Mobile builds don't offer S/MIME or OpenPGP.
 
 ## Automatic replies
 

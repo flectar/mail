@@ -2,6 +2,9 @@
 //! included, as mail clients show a message's source. A conversation shows
 //! the source of the message open in it.
 
+#[cfg(desktop)]
+mod smime;
+
 use super::*;
 use crate::mail::MailTarget;
 use slint::SharedString;
@@ -17,6 +20,9 @@ struct Source {
     asked: u64,
     /// The message asked for, once that is known.
     message_id: Option<i64>,
+    /// Only the fetch can be interrupted. A running signature check keeps
+    /// its permit until the worker finishes.
+    fetch: Option<tokio::task::AbortHandle>,
     /// The subject and the bytes of the original shown, which Save writes.
     shown: Option<(String, Vec<u8>)>,
 }
@@ -34,6 +40,21 @@ thread_local! {
 
 fn source(key: ReaderKey) -> Source {
     SOURCES.with(|sources| sources.get(key)).unwrap_or_default()
+}
+
+fn update_source(key: ReaderKey, update: impl FnOnce(&mut Source)) {
+    SOURCES.with(|sources| {
+        sources.with(key, |source| {
+            if let Some(source) = source {
+                update(source);
+            }
+        });
+    });
+}
+
+// Checking a request number mustn't clone the previous message's bytes.
+fn request_number(key: ReaderKey) -> u64 {
+    SOURCES.with(|sources| sources.with(key, |s| s.map_or(0, |s| s.asked)))
 }
 
 pub(super) fn install(
@@ -56,6 +77,23 @@ pub(super) fn attach(reader: &ReaderRef) {
         return;
     };
     let ui = reader.global::<MessageSource>();
+    let host = reader.host();
+    ui.on_close(move || {
+        if let Some(reader) = host.upgrade() {
+            hide(&reader);
+        }
+    });
+    #[cfg(desktop)]
+    {
+        ui.set_smime_available(true);
+        let env = Rc::clone(&env);
+        let host = reader.host();
+        ui.on_check_smime(move || {
+            if let Some(reader) = host.upgrade() {
+                show(&reader, &env.state, &env.runtime, true);
+            }
+        });
+    }
     {
         let env = Rc::clone(&env);
         let host = reader.host();
@@ -63,7 +101,7 @@ pub(super) fn attach(reader: &ReaderRef) {
             let Some(reader) = host.upgrade() else {
                 return;
             };
-            show(&reader, &env.state, &env.runtime);
+            show(&reader, &env.state, &env.runtime, false);
         });
     }
     let host = reader.host();
@@ -121,10 +159,48 @@ pub(super) fn export(
     })
 }
 
-/// A reader's window closed.
-#[cfg(desktop)]
+/// The reader closed or moved on. A slow fetch would otherwise hold up
+/// checks in every other window.
 pub(super) fn forget(key: ReaderKey) {
-    SOURCES.with(|sources| sources.remove(key));
+    if let Some(fetch) = SOURCES
+        .with(|sources| sources.remove(key))
+        .and_then(|s| s.fetch)
+    {
+        fetch.abort();
+    }
+}
+
+fn replace(key: ReaderKey, message_id: Option<i64>) -> u64 {
+    let asked = request_number(key).wrapping_add(1);
+    forget(key);
+    SOURCES.with(|sources| {
+        sources.set(
+            key,
+            Source {
+                asked,
+                message_id,
+                ..Default::default()
+            },
+        );
+    });
+    asked
+}
+
+async fn fetch<T>(
+    key: ReaderKey,
+    asked: u64,
+    task: tokio::task::JoinHandle<flectar_mail_core::error::Result<T>>,
+) -> Result<T, String> {
+    update_source(key, |s| s.fetch = Some(task.abort_handle()));
+    let result = task.await;
+    update_source(key, |s| {
+        if s.asked == asked {
+            s.fetch = None;
+        }
+    });
+    result
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// The file a message with `subject` saves as, named as a message forwarded
@@ -135,8 +211,20 @@ pub(super) fn saved_name(subject: &str) -> String {
     documents::safe_name(name.as_deref().unwrap_or("message.eml"), None)
 }
 
-/// Show the open message's original in place of the message.
-fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::runtime::Handle) {
+enum View {
+    Original(Vec<u8>),
+    #[cfg(desktop)]
+    Signature(Result<Box<flectar_mail_core::smime::Signature>, flectar_mail_core::smime::Failure>),
+}
+
+/// Both views use the original of the very same message, including in
+/// conversation windows. A signature check never uses the rendered body.
+fn show(
+    reader: &ReaderRef,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    signature: bool,
+) {
     let ui = reader.global::<MessageSource>();
     let key = reader.key();
     let selected =
@@ -150,87 +238,112 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
         return;
     };
     let (selected_id, subject) = (row.id, row.subject);
-    let asked = source(key).asked.wrapping_add(1);
-    SOURCES.with(|sources| {
-        sources.set(
-            key,
-            Source {
-                asked,
-                ..Default::default()
-            },
-        );
-    });
+    let known_id = match target {
+        MailTarget::Message { id, .. } => Some(id),
+        _ => None,
+    };
+    let asked = replace(key, known_id);
     ui.set_text(SharedString::default());
     ui.set_error(SharedString::default());
     ui.set_partial(false);
+    ui.set_smime(signature);
+    ui.set_report(Default::default());
+    ui.set_signed_part(false);
+    ui.set_raw_part(false);
     ui.set_loading(true);
     ui.set_shown(true);
     let host = reader.host();
     let state = Rc::clone(state);
-    let task = runtime.spawn(async move {
-        let message_id = match target {
-            MailTarget::Message { id, .. } => id,
-            MailTarget::Thread(thread_id)
-            | MailTarget::Drafts(thread_id)
-            | MailTarget::Scheduled(thread_id) => {
-                core.get_latest_thread_body(thread_id)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .id
-            }
-        };
-        let original = core.message_original(message_id).await;
-        Ok::<_, String>((message_id, original.map_err(|error| error.to_string())))
-    });
+    let runtime = runtime.clone();
     if slint::spawn_local(async move {
-        let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
-        let Some(reader) = host.upgrade() else {
-            return;
+        let current = || {
+            let reader = host.upgrade()?;
+            if request_number(key) != asked
+                || crate::reader_host::row(&state, key).map(|row| row.id) != Some(selected_id)
+                || (signature && !reader.global::<MessageSource>().get_shown())
+            {
+                return None;
+            }
+            if let Some(shown) = crate::reader_host::shown_conversation_message(&state, key)
+                && !opened(&reader, shown)
+            {
+                return None;
+            }
+            Some(reader)
         };
-        // Another message, or another ask, since.
-        if source(key).asked != asked
-            || crate::reader_host::row(&state, key).map(|row| row.id) != Some(selected_id)
-        {
+        // Wait before fetching the message. A queued check should hold no
+        // original, and may already have been replaced when its turn comes.
+        #[cfg(desktop)]
+        let permit = if signature {
+            let permit = smime::CHECK_SLOT
+                .acquire()
+                .await
+                .expect("slot never closed");
+            Some(permit)
+        } else {
+            None
+        };
+        if current().is_none() {
             return;
         }
-        let (message_id, original) = match result {
-            Ok((message_id, original)) => (Some(message_id), original),
-            Err(error) => (None, Err(error)),
+        // A request made while a conversation loads initially names just
+        // the thread. Record the ID before starting the slow server fetch so
+        // opening another message can cancel it too.
+        let id = if let Some(id) = known_id {
+            Ok(id)
+        } else {
+            let core = Arc::clone(&core);
+            let task = runtime.spawn(async move {
+                core.get_latest_thread_body(target.thread_id())
+                    .await
+                    .map(|body| body.id)
+            });
+            fetch(key, asked, task).await
         };
-        SOURCES.with(|sources| {
-            sources.set(
-                key,
-                Source {
-                    asked,
-                    message_id,
-                    shown: None,
-                },
-            );
-        });
-        // Asked for while the conversation loaded, which has opened on
-        // another message since.
-        if let Some(shown) = crate::reader_host::shown_conversation_message(&state, key)
-            && !opened(&reader, shown)
-        {
+        let original = match id {
+            Ok(id) => {
+                if request_number(key) != asked {
+                    return;
+                }
+                update_source(key, |s| s.message_id = Some(id));
+                if current().is_none() {
+                    return;
+                }
+                let task = runtime.spawn(async move { core.message_original(id).await });
+                fetch(key, asked, task).await
+            }
+            Err(error) => Err(error),
+        };
+        let original = match original {
+            #[cfg(desktop)]
+            Ok(bytes) if signature => {
+                if current().is_none() {
+                    return;
+                }
+                runtime
+                    .spawn_blocking(move || {
+                        // Closing a window cannot interrupt spawn_blocking.
+                        let _permit = permit;
+                        View::Signature(flectar_mail_core::smime::check(&bytes).map(Box::new))
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            other => other.map(View::Original),
+        };
+        let Some(reader) = current() else {
             return;
-        }
+        };
         let ui = reader.global::<MessageSource>();
         ui.set_loading(false);
         match original {
-            Ok(bytes) => {
+            #[cfg(desktop)]
+            Ok(View::Signature(checked)) => smime::show(&ui, checked),
+            Ok(View::Original(bytes)) => {
                 let (text, partial) = shown_text(&bytes);
                 ui.set_text(text.as_str().into());
                 ui.set_partial(partial);
-                SOURCES.with(|sources| {
-                    sources.set(
-                        key,
-                        Source {
-                            asked,
-                            message_id,
-                            shown: Some((subject.to_string(), bytes)),
-                        },
-                    );
-                });
+                update_source(key, |s| s.shown = Some((subject.to_string(), bytes)));
             }
             Err(error) => ui.set_error(translated(
                 reader.app(),
@@ -247,6 +360,10 @@ fn show(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>, runtime: &tokio::ru
 fn reset(ui: &MessageSource<'_>) {
     ui.set_loading(false);
     ui.set_shown(false);
+    ui.set_smime(false);
+    ui.set_report(Default::default());
+    ui.set_signed_part(false);
+    ui.set_raw_part(false);
 }
 
 /// `reader` shows message `id` of its conversation, so the original of
@@ -267,17 +384,7 @@ pub(super) fn opened(reader: &ReaderRef, id: i64) -> bool {
 
 /// Stop showing an original, as when another message opens.
 pub(super) fn hide(reader: &ReaderRef) {
-    let key = reader.key();
-    let asked = source(key).asked.wrapping_add(1);
-    SOURCES.with(|sources| {
-        sources.set(
-            key,
-            Source {
-                asked,
-                ..Default::default()
-            },
-        );
-    });
+    replace(reader.key(), None);
     let ui = reader.global::<MessageSource>();
     reset(&ui);
     ui.set_text(SharedString::default());

@@ -20,12 +20,19 @@ use std::cell::{Cell, RefCell};
 
 /// The text of `html`, a line for each block.
 pub(crate) fn html_to_text(html: &str) -> String {
-    render(html, false)
+    render(html, false, usize::MAX)
 }
 
 /// Calendar DESCRIPTION keeps the information in lists and named links too.
 pub(crate) fn html_description(html: &str) -> String {
-    render(html, true)
+    render(html, true, usize::MAX)
+}
+
+/// Read past leading markup, stopping when there is more visible text than
+/// fits. The caller clips the last chunk at a character boundary.
+#[cfg(desktop)]
+pub(crate) fn html_description_prefix(html: &str, limit: usize) -> String {
+    render(html, true, limit)
 }
 
 /// Whether a calendar DESCRIPTION, plain text in iCalendar (RFC 5545
@@ -125,7 +132,7 @@ fn has_markup(text: &str) -> bool {
     tokenizer.sink.0.get()
 }
 
-fn render(html: &str, description: bool) -> String {
+fn render(mut html: &str, description: bool, limit: usize) -> String {
     let tokenizer = Tokenizer::new(
         Sink(RefCell::new(Text {
             out: String::with_capacity(html.len().min(1 << 16)),
@@ -135,8 +142,18 @@ fn render(html: &str, description: bool) -> String {
         Default::default(),
     );
     let input = BufferQueue::default();
-    input.push_back(html.into());
-    let _ = tokenizer.feed(&input);
+    // Feed a preview in chunks so a large body needn't be copied in full.
+    let chunk = if limit == usize::MAX {
+        html.len()
+    } else {
+        16 * 1024
+    };
+    while !html.is_empty() && tokenizer.sink.0.borrow().out.len() <= limit {
+        let (part, rest) = html.split_at(html.floor_char_boundary(chunk));
+        input.push_back(part.into());
+        let _ = tokenizer.feed(&input);
+        html = rest;
+    }
     tokenizer.end();
     let mut text = tokenizer.sink.0.into_inner();
     text.end_link();

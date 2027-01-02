@@ -1,0 +1,2 @@
+# The line endings, spaces before them and final empty lines are test input.
+*.eml -text -whitespace

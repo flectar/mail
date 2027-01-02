@@ -1,0 +1,131 @@
+# Checking a signed message
+
+`check` answers one question. Does the signature cover these bytes under
+the public key supplied with the message? Anyone can put someone else's
+address in a certificate. A match must never grant trust, change a contact,
+authorize a sender logo or dismiss a sender warning.
+
+The desktop reader can fetch the original from the mail account. The check
+itself runs offline, one message at a time across all windows. It returns
+the signed MIME entity separately from the outer headers, which can
+change independently. Even when [protected
+headers](https://www.rfc-editor.org/rfc/rfc9788.html) occur inside the
+entity, the reader leaves the outer message as received. After a match,
+the reader joins the text parts, includes forwarded messages under their
+own headers and lists attachment names. The raw view keeps the MIME
+transfer encoding. Neither view loads remote content. Each shows up to
+512 KiB of text.
+
+## What the check accepts
+
+- One [detached or encapsulated signature](https://www.rfc-editor.org/rfc/rfc8551.html#section-3.5)
+  over `id-data` at the message root. A signature on a forwarded attachment
+  can't cover the enclosing message.
+- At most 32 MiB of original mail, 128 KiB per envelope header block,
+  16 certificate entries in 512 KiB and 64 KiB each for a certificate
+  or signer. The reader follows the message's own multipart boundaries
+  before building the MIME tree. The limit of 512 parts includes the
+  root and the parts inside forwarded messages, counted again after
+  transfer decoding.
+- The outer containers can use streamed BER. Definite lengths must use
+  the shortest encoding. Constructed OCTET STRINGs need an indefinite
+  length and primitive pieces. Certificates and the entire `SignerInfo`
+  must use DER. This is stricter than [CMS](https://www.rfc-editor.org/rfc/rfc5652.html#section-5.3).
+  For each, the decoder allows 16 nested levels and 128 entries per level.
+- The [issuer and serial number](https://www.rfc-editor.org/rfc/rfc8551.html#section-2.6)
+  must identify one certificate. Issuer names are compared as encoded.
+  For a subject key identifier, the check
+  skips identical copies and tries each distinct candidate. Only one may
+  succeed. Unrelated or unreadable certificates with well-formed outer
+  lengths still count against the limits but can be skipped.
+- RSA PKCS#1 v1.5 or RSA-PSS with SHA-256, SHA-384 or SHA-512 and a
+  2048–8192 bit modulus (rounded up to bytes). PSS requires MGF1 with
+  the same digest and a salt as long as that digest. The check also
+  accepts ECDSA on P-256 or P-384 with SHA-256 or SHA-384 and Ed25519
+  with SHA-512. MD5 and SHA-1 are unsupported.
+- When [SigningCertificateV2](https://www.rfc-editor.org/rfc/rfc5035.html#section-5.4.1)
+  is present, the first entry must match the signing certificate's SHA-2
+  hash and, if supplied, its issuer and serial number. The older
+  `SigningCertificate` uses SHA-1 and is unsupported.
+- The [address comparison](https://www.rfc-editor.org/rfc/rfc8550.html#section-3)
+  covers ASCII mailboxes in From and Sender separately. It prefers
+  `rfc822Name` and falls back to the subject's `emailAddress` when there is
+  no email name in the subject alternative names. The reader reports
+  [international mailboxes](https://www.rfc-editor.org/rfc/rfc9598.html)
+  it can't compare. Signing time is a claim made by the signer.
+
+## Library choice
+
+We pin [RustCrypto cms 0.3.0-rc.2](https://docs.rs/cms/0.3.0-rc.2/cms/)
+for streamed BER support in `der` 0.8. The 0.2.3 line uses
+[`der` 0.7](https://docs.rs/der/0.7.10/src/der/length.rs.html), whose ordinary
+length decoder rejects indefinite lengths. Using 0.8 avoids rewriting
+the signed message to fit a DER parser. We also pin `der` 0.8.3, `spki`
+0.8.1 and `x509-cert` 0.3.2 so changes to decoding can be tested together.
+
+The decoder and `x509-cert` read structures. We enforce
+the [CMS rules](https://www.rfc-editor.org/rfc/rfc5652.html#section-5),
+including [content and attribute checks](https://github.com/RustCrypto/formats/issues/2566),
+and pass the signed bytes or DER attribute set to
+[`ring`](https://docs.rs/ring/latest/ring/signature/). The
+[`webpki` parser](https://docs.rs/crate/rustls-webpki/0.103.16/source/src/cert.rs)
+requires v3 certificates. Mail also needs [its own usage checks](https://www.rfc-editor.org/rfc/rfc8550.html#section-4.4.2),
+including support for a certificate with only the nonRepudiation bit set.
+
+[OpenSSL CMS](https://docs.openssl.org/3.5/man3/CMS_verify/) also supports
+RSA-PSS and ECDSA. With a suitable trust store it can build a path, enforce
+[name constraints](https://docs.openssl.org/3.5/man3/X509_verify_cert/)
+and [S/MIME signing purpose](https://docs.openssl.org/3.5/man1/openssl-verification-options/),
+and check supplied CRLs. [OCSP](https://docs.openssl.org/3.5/man1/openssl-ocsp/)
+needs a separate check. Using it in the app would add a native library to
+package and update on every desktop platform, including offline Flatpak builds.
+
+This implementation has **no path validation, name constraint checks, CRL
+or OCSP checks**. The app's TLS verifier and web roots don't establish trust
+for email. [Certificate validation](https://www.rfc-editor.org/rfc/rfc8550.html#section-4)
+requires a separate decision about mail trust on each system.
+
+## Examples
+
+The signed bytes matched OpenSSL for all twelve signed messages from the
+[RFC 9788 sample site](https://www.rfc-editor.org/rfc/rfc9788.html#appendix-C),
+six detached and six encapsulated. All used definite outer lengths.
+[`examples/ber.eml`](examples/ber.eml) exercises indefinite-length streaming
+separately.
+
+To repeat the byte comparison from the repository root with Bash and
+OpenSSL 3, run the following in a fresh shell. `-noverify` skips certificate
+path validation. OpenSSL still checks the message signature.
+
+```bash
+set -eu
+FLECTAR_SMIME_SAMPLES=$(mktemp -d)
+export FLECTAR_SMIME_SAMPLES
+trap 'rm -rf -- "$FLECTAR_SMIME_SAMPLES"' EXIT
+base=https://header-protection.cmrg.net/header-protection.maildir/new
+for name in smime-{multipart,one-part}{,-complex}{,-wrapped,-injected}; do
+    file="$FLECTAR_SMIME_SAMPLES/$name"
+    curl --fail --silent --show-error --max-filesize 1048576 "$base/$name.eml" -o "$file.eml"
+    openssl cms -verify -noverify -inform SMIME -in "$file.eml" -out "$file.mime"
+done
+cargo test --locked -p flectar-mail-core --lib smime::tests::rfc9788_examples_match_openssl -- --ignored
+```
+
+GitHub-hosted Ubuntu runners generated all keys and certificates for the
+16 synthetic messages in [`examples/`](examples/). The following workflows
+give the exact commands. Run the generation steps only on GitHub Actions.
+
+- [OpenSSL commands](https://github.com/flectar/mail/blob/67f4cb39921d6883e13cfd462b648f38763c53c6/.github/workflows/check-smime-samples.yml)
+  for `detached`, `opaque`, `ber`, `sha1`, `ecdsa` and `direct`
+  ([run](https://github.com/flectar/mail/actions/runs/52805031654)).
+- [OpenSSL and Python commands](https://github.com/flectar/mail/blob/249462c878e6b59b610d0f2937b19882ef603051/.github/workflows/check-smime-verification.yml)
+  for `pss` and `ed25519`
+  ([run](https://github.com/flectar/mail/actions/runs/52807325797)).
+- [OpenSSL commands](https://github.com/flectar/mail/blob/5a0606123649f9b461c68bce495b3fbcf46f1888/.github/workflows/check-signed-examples.yml)
+  for `short`, `legacy`, `cades`, `critical`, `identified`, `renewal`,
+  `other` and `chain`
+  ([run](https://github.com/flectar/mail/actions/runs/52821631946)).
+
+Each generation step prints `sample-<name>` and the base64-encoded message.
+Decode the second field with `base64 --decode` to preserve whitespace and
+line endings. The tests need no private keys or installed roots.
