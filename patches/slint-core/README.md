@@ -461,6 +461,11 @@ release that has them.
 edited. The place of an undone edit could be gone by then, and Redo failed there.
 Slint's main branch doesn't have this on 1 January 2027.
 
+`0081-a-disabled-field-keeps-the-focus.patch` gives the focus back to a
+`TextInput` that was disabled while it had it, also when the window was away in
+between. It got the keys once it was enabled again, but showed no cursor and
+said it had no focus.
+
 `0082-a-selection-behind-a-composed-word.patch` works out where a selection made
 backwards ends while a word is composed at its start. The word wasn't counted
 in, so the place was too far in front, and a password field that counts its dots
@@ -515,8 +520,9 @@ how long ago a press was and which input it is on, asks the application where
 the text is that it draws itself, places each end of a selection beside its own
 letter, pastes a line without its line break and a password without any, keeps a
 held key from what gets the focus meanwhile, keeps the cursor in the text as an
-edit is undone, ends Redo with a new edit, asks the font for emoji first for an
-emoji and glides after a touchpad as other apps
+edit is undone, ends Redo with a new edit, gives a disabled field its focus back
+with the window, asks the font for emoji first for an emoji and glides after a
+touchpad as other apps
 do (the times of patch 0032 can go before that, once a release has slint#15678
 and its winit backend passes the time, which master doesn't yet, and GTK's
 measure and glide with slint#15680, though KDE's glide isn't in either), remove

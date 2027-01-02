@@ -1613,7 +1613,9 @@ impl Item for TextInput {
     ) -> FocusEventResult {
         match event {
             FocusEvent::FocusIn(_reason) => {
-                if !self.enabled() {
+                // A field that is disabled while it has the focus keeps it, also when the window
+                // was away in between. It gets the keys once it is enabled again.
+                if !self.enabled() && *_reason != FocusReason::WindowActivation {
                     return FocusEventResult::FocusIgnored;
                 }
                 self.has_focus.set(true);
