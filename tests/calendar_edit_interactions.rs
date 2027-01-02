@@ -22,6 +22,7 @@ slint::slint! {
     import { AppTheme } from "../ui/design-system.slint";
     export { Invitation } from "../ui/invitation.slint";
     export { MotionSettings } from "../ui/design-system.slint";
+    export { CancellationNotice, EventDeletion } from "../ui/event-deletion.slint";
     // The card above a message that carries an invitation.
     export component InvitationHarness inherits Window {
         preferred-width: 640px;
@@ -44,6 +45,8 @@ slint::slint! {
         in property <string> date-samples: "Wed, May 20, 2026";
         callback edited(int);
         callback deleted(int);
+        // The occurrence it is about, empty for the whole event.
+        out property <string> deleted-occurrence: "none";
         init => { Palette.color-scheme = ColorScheme.light; }
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
         FunctionalCalendarView {
@@ -73,7 +76,10 @@ slint::slint! {
             accent-color: AppTheme.accent;
             accent-background: AppTheme.accent-soft;
             edit-event(id) => { root.edited(id); }
-            delete-event(id) => { root.deleted(id); }
+            delete-event(id, occurrence) => {
+                root.deleted-occurrence = occurrence;
+                root.deleted(id);
+            }
         }
     }
 }
@@ -148,6 +154,7 @@ fn event_details_offer_the_actions_the_event_allows() {
     let mut event = CalendarEventRow {
         id: 42,
         editable: true,
+        deletable: true,
         title: "Appointment from another client".into(),
         source: "provider".into(),
         provider: "generic".into(),
@@ -163,17 +170,34 @@ fn event_details_offer_the_actions_the_event_allows() {
         ui.set_reveal(ui.get_reveal() + 1);
         render(&window, name);
         edited.set(0);
-        // A synced event must not acquire the local-only Delete action.
-        // If it did, this click would open a confirmation over Edit.
         click(&ui, 210., 648.);
+        render(&window, &format!("{name}-delete"));
+        assert_eq!(deleted.get(), 0);
+        activate(&ui, AccessibleRole::Button, "Keep event");
+        render(&window, &format!("{name}-kept"));
         click(&ui, 500., 648.);
         assert_eq!(edited.get(), 42);
         assert_eq!(deleted.get(), 0);
     }
+    ui.set_reveal(ui.get_reveal() + 1);
+    render(&window, "synced-reopened");
+    activate(&ui, AccessibleRole::Button, "Delete");
+    render(&window, "synced-confirm");
+    assert_eq!(deleted.get(), 0);
+    activate(&ui, AccessibleRole::Button, "Delete event");
+    assert_eq!(deleted.replace(0), 42);
+
     event.editable = false;
+    event.deletable = false;
     ui.set_event(event.clone());
     ui.set_reveal(ui.get_reveal() + 1);
     render(&window, "read-only");
+    let buttons = shown_with_role(&ui, AccessibleRole::Button);
+    assert!(
+        !buttons
+            .iter()
+            .any(|label| label == "Delete" || label == "Edit")
+    );
     edited.set(0);
     click(&ui, 210., 648.);
     click(&ui, 500., 648.);
@@ -198,6 +222,146 @@ fn event_details_offer_the_actions_the_event_allows() {
     press(&ui, Key::Return);
     render(&window, "local-deleted");
     assert_eq!(deleted.get(), 42);
+    ui.hide().unwrap();
+}
+
+/// The question before an event is deleted: what it says of the guests, and
+/// that a series this app can't read the rule of goes whole.
+#[test]
+fn the_question_says_who_hears_of_it_and_when_a_series_goes_whole() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(800, 720));
+    ui.global::<MotionSettings>().set_enabled(false);
+    let notice = Rc::new(Cell::new(CancellationNotice::NoGuests));
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (answer, asking) = (notice.clone(), asked.clone());
+    ui.global::<EventDeletion>()
+        .on_notice(move |id, occurrence| {
+            asking.borrow_mut().push((id, occurrence.to_string()));
+            answer.get()
+        });
+    ui.show().unwrap();
+
+    let appointment = CalendarEventRow {
+        id: 42,
+        editable: true,
+        deletable: true,
+        title: "Planning".into(),
+        source: "provider".into(),
+        provider: "generic".into(),
+        calendar: "Personal (CalDAV)".into(),
+        account: "owner@calendar.example".into(),
+        date_label: "10 December 2026".into(),
+        detail: "09:00 – 10:00".into(),
+        ..Default::default()
+    };
+    let meeting = CalendarEventRow {
+        organizer: "owner@calendar.example".into(),
+        attendees: "Guest".into(),
+        ..appointment.clone()
+    };
+    let unread = CalendarEventRow {
+        recurrence: "RSCALE=CHINESE;FREQ=YEARLY".into(),
+        ..appointment.clone()
+    };
+    let one_of_many = CalendarEventRow {
+        recurrence: "FREQ=WEEKLY".into(),
+        recurrence_id: "1796893200000".into(),
+        ..meeting.clone()
+    };
+    let told = "Its guests will be told that it's cancelled.";
+    let not_told = "Its guests won't be told that it's cancelled.";
+    let may_be_told = "Its guests may be told that it's cancelled.";
+    let (once, repeating) = ("Delete this event?", "Delete a repeating event?");
+    let cases = [
+        (
+            "appointment",
+            &appointment,
+            CancellationNotice::NoGuests,
+            "",
+            once,
+            "Delete event",
+            None,
+        ),
+        (
+            "meeting-told",
+            &meeting,
+            CancellationNotice::Told,
+            told,
+            once,
+            "Delete event",
+            None,
+        ),
+        (
+            "meeting-not-told",
+            &meeting,
+            CancellationNotice::NotTold,
+            not_told,
+            once,
+            "Delete event",
+            None,
+        ),
+        (
+            "meeting-may-be-told",
+            &meeting,
+            CancellationNotice::MayBeTold,
+            may_be_told,
+            once,
+            "Delete event",
+            None,
+        ),
+        (
+            "unread-series",
+            &unread,
+            CancellationNotice::NoGuests,
+            "",
+            repeating,
+            "Delete all events",
+            None,
+        ),
+        (
+            "one-of-a-series",
+            &one_of_many,
+            CancellationNotice::Told,
+            told,
+            repeating,
+            "Delete this event",
+            Some("Delete all events"),
+        ),
+    ];
+    for (width, screen) in [(800, ""), (360, "-phone")] {
+        ui.set_compact(width < 800);
+        ui.window().set_size(slint::PhysicalSize::new(width, 720));
+        for (name, event, answer, sentence, title, confirm, alternative) in &cases {
+            let name = format!("question-{name}{screen}");
+            notice.set(*answer);
+            ui.set_event((*event).clone());
+            ui.set_reveal(ui.get_reveal() + 1);
+            render(&window, &format!("{name}-details"));
+            asked.borrow_mut().clear();
+            activate(&ui, AccessibleRole::Button, "Delete");
+            render(&window, &name);
+            // It is asked anew for each question, about what it offers.
+            let occurrence = event.recurrence_id.to_string();
+            assert_eq!(*asked.borrow(), [(42, occurrence.clone())], "{name}");
+            let words = shown_with_role(&ui, AccessibleRole::Text).join("\n");
+            assert!(words.contains(title), "{name}: {words}");
+            for other in [told, not_told, may_be_told] {
+                assert_eq!(words.contains(other), other == *sentence, "{name}: {words}");
+            }
+            let buttons = shown_with_role(&ui, AccessibleRole::Button);
+            for label in ["Delete event", "Delete this event", "Delete all events"] {
+                let offered = label == *confirm || Some(label) == *alternative;
+                let shown = buttons.iter().any(|button| button == label);
+                assert_eq!(shown, offered, "{name}: {label}");
+            }
+            activate(&ui, AccessibleRole::Button, confirm);
+            render(&window, &format!("{name}-deleted"));
+            assert_eq!(ui.get_deleted_occurrence(), occurrence, "{name}");
+        }
+    }
     ui.hide().unwrap();
 }
 

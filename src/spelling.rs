@@ -712,7 +712,7 @@ pub(crate) fn unchecked_ranges(
             .map(|run| run.range.clone()),
     );
     if let Some(signature) = signature
-        && let Some(start) = crate::account_mail_preferences::managed_signature(text, signature)
+        && let Some(start) = flectar_mail_core::signatures::managed_signature(text, signature)
     {
         ranges.push(start..start + signature.len());
     }

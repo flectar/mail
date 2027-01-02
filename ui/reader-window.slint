@@ -18,6 +18,7 @@ import { MailLimitsUi } from "mail-limits.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { BlockSender } from "block-sender.slint";
 import { RemoteImages, RemoteImageDialog } from "remote-images.slint";
+import { ScreenSharing } from "screen-sharing.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { Icons } from "look.slint";
 
@@ -48,7 +49,10 @@ export component ReaderWindow inherits Window {
     // The reader's close button or Escape.
     callback request-close();
 
-    title: ReaderUi.selected_subject != "" ? ReaderUi.selected_subject : @tr("(No subject)");
+    out property <string> name: ScreenSharing.hidden ? @tr("Flectar Mail")
+        : ReaderUi.selected_subject != "" ? ReaderUi.selected_subject : @tr("(No subject)");
+    // The title shows in the taskbar, which the system shares with the screen.
+    title: root.name;
     icon: AppIcon.logo(AppIcon.variant);
     default-font-family: Typeface.family;
     default-font-size: root.interface-text-size;
@@ -103,12 +107,11 @@ export component ReaderWindow inherits Window {
         }
 
         pane := BoundReadingPane {
+            got-keys => { self.focus-content(); }
             x: 0px;
             y: 0px;
             width: parent.width;
             height: parent.height;
-            full-width: true;
-            window-width: root.width;
             list-navigation: false;
             print_supported: root.print-supported;
             browser_supported: root.browser-supported;

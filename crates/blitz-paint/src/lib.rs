@@ -14,7 +14,7 @@ mod render;
 mod sizing;
 mod text;
 
-pub use text::text_selection_rects;
+pub use text::{KeepsText, RunText, text_selection_rects};
 
 use std::collections::HashMap;
 

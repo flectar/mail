@@ -80,6 +80,13 @@
             <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
           </uap3:Protocol>
         </uap3:Extension>
+        <!-- Links to a message, passed the same way. -->
+        <uap3:Extension Category="windows.protocol">
+          <uap3:Protocol Name="mid" Parameters="--mailto &quot;%1&quot;">
+            <uap:DisplayName>mid</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+          </uap3:Protocol>
+        </uap3:Extension>
         <!-- New-mail notifications: Windows starts the app through this class
              when a notification or one of its buttons is clicked, also after
              the app has quit (src/notifications/windows.rs). The package has a

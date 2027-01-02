@@ -1,0 +1,22 @@
+// How large the text of a message shows while it is written
+// (src/compose_zoom.rs). Every window has its own copy.
+export global ComposeZoom {
+    in property <float> factor: 1;
+    // As MIN_COMPOSE_ZOOM and MAX_COMPOSE_ZOOM in the core's models.rs.
+    out property <float> least: 1;
+    out property <float> most: 2;
+    // Takes "zoom-in", "zoom-out" or "zoom-reset".
+    callback change(action: string);
+    // Which of them a pressed key asks for, or "".
+    pure callback action-of(text: string, control: bool, alt: bool, shift: bool, meta: bool) -> string;
+
+    // Whether `event` was a key of the zoom, which has changed then.
+    public function takes-key(event: KeyEvent) -> bool {
+        let action = action-of(event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+        if action == "" {
+            return false;
+        }
+        change(action);
+        return true;
+    }
+}

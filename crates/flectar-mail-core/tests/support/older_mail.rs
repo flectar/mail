@@ -421,7 +421,8 @@ impl Server {
     }
 }
 
-/// Starts an IMAP server without encryption and without IDLE.
+/// Starts an IMAP server without encryption and without IDLE. It opens no
+/// folder named "Refused".
 pub async fn imap_server(folders: &[&'static str]) -> Server {
     let (server, listener) = Server::bind(folders).await;
     let serving = server.clone();
@@ -462,6 +463,9 @@ async fn serve_imap(server: Server, stream: TcpStream, connection: usize) -> std
                     + &ok
             }
             "NAMESPACE" => format!("* NAMESPACE ((\"\" \"/\")) NIL NIL\r\n{ok}"),
+            "SELECT" | "EXAMINE" if arguments.trim_matches('"') == "Refused" => {
+                format!("{tag} NO can't open it\r\n")
+            }
             "SELECT" | "EXAMINE" => {
                 selected = arguments.trim_matches('"').to_owned();
                 let count = server.mail_in(&selected).len();

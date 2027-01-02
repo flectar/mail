@@ -53,17 +53,28 @@ impl EmailAppearance {
         Self::of(&app.global::<crate::MessageColors>())
     }
 
-    /// The colors a reader's window shows messages in.
+    /// The colors a reader's window shows its open message in.
     pub fn of(colors: &crate::MessageColors<'_>) -> Self {
+        Self::from_look(colors.get_shown())
+    }
+
+    /// The colors messages show in as the setting says, whatever the button
+    /// for one message did to the open one.
+    pub fn of_setting(app: &crate::AppWindow) -> Self {
+        use slint::ComponentHandle;
+        Self::from_look(app.global::<crate::MessageColors>().get_setting())
+    }
+
+    fn from_look(look: crate::MessageLook) -> Self {
         let convert = |value: slint::Color| {
             Color::from_rgba8(value.red(), value.green(), value.blue(), value.alpha())
         };
         Self {
-            original: colors.get_original(),
-            dark: colors.get_dark(),
-            background: convert(colors.get_background()),
-            foreground: convert(colors.get_foreground()),
-            link: convert(colors.get_link()),
+            original: look.original,
+            dark: look.dark,
+            background: convert(look.background),
+            foreground: convert(look.foreground),
+            link: convert(look.link),
         }
     }
 

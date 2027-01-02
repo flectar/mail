@@ -1,0 +1,15 @@
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 4e6c71217a..e7f1fcc49c 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -1604,7 +1604,9 @@ impl Item for TextInput {
+     ) -> FocusEventResult {
+         match event {
+             FocusEvent::FocusIn(_reason) => {
+-                if !self.enabled() {
++                // A field that is disabled while it has the focus keeps it, also when the window
++                // was away in between. It gets the keys once it is enabled again.
++                if !self.enabled() && *_reason != FocusReason::WindowActivation {
+                     return FocusEventResult::FocusIgnored;
+                 }
+                 self.has_focus.set(true);

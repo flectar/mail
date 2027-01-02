@@ -37,10 +37,10 @@ mod tests {
         let d = get(&c).unwrap();
         assert!(d.notifications_enabled);
         assert_eq!(d.sync_interval_minutes, 5);
-        assert!(d.auto_advance);
         assert!(d.auto_labels_enabled);
         assert_eq!(d.mark_read, MarkRead::Immediately);
         assert!(!d.load_remote_images);
+        assert!(!d.hide_from_screen_sharing);
         assert!(!d.monochrome_sidebar_icons);
         assert_eq!(d.app_icon, crate::models::AppIcon::Orange);
         assert!(d.show_avatars);
@@ -125,6 +125,7 @@ mod tests {
         s.spelling_enabled = false;
         s.spelling_languages = Some(vec!["en_GB".into(), "de_DE".into()]);
         s.remove_link_tracking = false;
+        s.hide_from_screen_sharing = true;
         s.single_key_shortcuts = false;
         s.keyboard_shortcuts.insert(
             "linux".into(),
@@ -165,6 +166,7 @@ mod tests {
         assert!(!back.spelling_enabled);
         assert_eq!(back.spelling_languages, s.spelling_languages);
         assert!(!back.remove_link_tracking);
+        assert!(back.hide_from_screen_sharing);
         assert!(!back.single_key_shortcuts);
         assert_eq!(back.keyboard_shortcuts, s.keyboard_shortcuts);
         assert_eq!(
@@ -213,7 +215,6 @@ mod tests {
         assert_eq!(s.custom_theme, crate::models::CustomTheme::default());
         assert!(s.notifications_enabled);
         assert_eq!(s.sync_interval_minutes, 5);
-        assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.ai_automation_rules.is_empty());
         assert!(s.mail_profiles.is_empty());

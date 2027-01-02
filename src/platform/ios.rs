@@ -2,6 +2,7 @@
 //! build.rs; this module owns their Rust side.
 mod documents;
 mod edge_swipe;
+mod feedback;
 mod fonts;
 mod oauth;
 mod qr_scanner;
@@ -12,6 +13,7 @@ mod window;
 #[cfg(uikit_look)]
 pub(crate) use edge_swipe::system_menu_closes;
 pub(crate) use edge_swipe::watch_edge_swipes;
+pub(crate) use feedback::{hold_time, touch_feedback};
 pub(crate) use fonts::bundled_chinese_font;
 pub(crate) use spelling::spell_checker;
 pub(crate) use window::appearance_changed;

@@ -17,6 +17,7 @@ pub(crate) mod edit;
 pub mod editor;
 pub(crate) mod file;
 pub(crate) mod lone_occurrence;
+pub(crate) mod stored_times;
 mod timezones;
 pub use timezones::{WrittenZone, written_zone};
 pub(crate) use timezones::{local_zone, vtimezone};
@@ -582,7 +583,8 @@ fn offset_for(obs: &[TzObservance], local: NaiveDateTime) -> Option<i32> {
 
 /// Resolve a DTSTART/DTEND value honoring its TZID against the invite's
 /// VTIMEZONE table. UTC (`…Z`) and date-only values ignore the TZID; a floating
-/// value with a known TZID is converted from that zone's offset; anything else
+/// value with a known TZID is converted from that zone's offset, also when only
+/// the zone's name is known, an IANA one or Windows'; anything else
 /// falls back to [`parse_dt`]'s machine-local interpretation.
 fn resolve_dt(
     value: &str,
@@ -601,7 +603,7 @@ fn resolve_dt(
         let as_utc = Utc.from_utc_datetime(&naive).timestamp_millis();
         return Some((as_utc - off as i64 * 1000, false));
     }
-    if let Some(zone) = tzid.and_then(|id| jiff::tz::db().get(id).ok())
+    if let Some(zone) = tzid.and_then(|id| windows_zones::clock(id).ok())
         && let Ok(wall) = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S")
     {
         return iana_instant(&zone, wall).map(|ms| (ms, false));
@@ -1550,13 +1552,13 @@ impl SeriesClock {
     /// The clock of the time zone `id`, in a calendar that defines the time
     /// zones `zones`.
     fn named(id: &str, zones: &HashMap<String, Vec<TzObservance>>) -> Self {
-        // A time zone the calendar doesn't define is read as this device's
-        // (see `resolve_dt`).
+        // A time zone the calendar doesn't define goes by its name, an IANA
+        // one or Windows', and otherwise as this device's (see `resolve_dt`).
         match zones.get(id) {
             Some(observances) => Self(Clock::Zone(observances.clone())),
-            None => jiff::tz::db()
-                .get(id)
-                .map_or(Self(Clock::Device), |zone| Self(Clock::Iana(zone))),
+            None => {
+                windows_zones::clock(id).map_or(Self(Clock::Device), |zone| Self(Clock::Iana(zone)))
+            }
         }
     }
 
@@ -2231,7 +2233,9 @@ const SERIES_ONLY: &[&str] = &[
 /// series', with the occurrence's times, as RFC 6638 appendix B.7 shows an
 /// attendee declining one instance. The series and its other occurrences
 /// keep their answers. None when the calendar has neither that occurrence
-/// nor the series, or doesn't list the attendee.
+/// nor the series, or doesn't list the attendee. One made for an occurrence
+/// that the series no longer has would put it back (see
+/// [`lacks_occurrence`]).
 pub(crate) fn with_occurrence_partstat(
     calendar: &str,
     original: i64,
@@ -2268,6 +2272,27 @@ pub(crate) fn with_occurrence_partstat(
     }
     parts.components.insert(master + 1, occurrence);
     Some(parts.render())
+}
+
+/// Whether the repeating event in `calendar` has no occurrence that
+/// `original` names (its RECURRENCE-ID), as once its organizer took that one
+/// out, or has it only as cancelled (RFC 5546 section 3.2.5). Not where its
+/// dates can't be told here (see [`edit::may_repeat_at`]).
+pub(crate) fn lacks_occurrence(calendar: &str, original: i64) -> bool {
+    let events = parse_ics(calendar);
+    let own = events.iter().find(|event| {
+        event
+            .recurrence_id_ms
+            .is_some_and(|id| (id - original).abs() < 60_000)
+    });
+    if let Some(own) = own {
+        let status = own.status.as_deref();
+        return status.is_some_and(|status| status.eq_ignore_ascii_case("CANCELLED"));
+    }
+    !events
+        .iter()
+        .find(|event| event.recurrence_id_ms.is_none())
+        .is_some_and(|series| edit::may_repeat_at(calendar, series, original))
 }
 
 /// A VEVENT of its own for the occurrence `original` names of `series`,
@@ -3328,6 +3353,34 @@ mod tests {
         );
     }
 
+    /// Some calendars name a time zone as Windows does and leave
+    /// out its definition.
+    #[test]
+    fn a_windows_time_zone_is_known_by_its_name() {
+        for (zone, january, july) in [
+            ("Pacific Standard Time", 18, 17),
+            ("British Columbia Standard Time", 17, 17),
+            ("Central Standard Time", 16, 15),
+            ("W. Europe Standard Time", 9, 8),
+            ("Tokyo Standard Time", 1, 1),
+        ] {
+            for (day, hour) in [("20270105", january), ("20270706", july)] {
+                let ics = format!(
+                    "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:one\r\nDTSTART;TZID={zone}:{day}T100000\r\nEND:VEVENT\r\nEND:VCALENDAR"
+                );
+                let at = parse_dt(&format!("{day}T{hour:02}0000Z")).unwrap().0;
+                assert_eq!(parse_ics(&ics)[0].starts_at_ms, at, "{zone} on {day}");
+                let clock = SeriesClock::named(zone, &HashMap::new());
+                let wall = clock.wall(at).unwrap();
+                assert_eq!(
+                    wall.format("%Y%m%dT%H%M%S").to_string(),
+                    format!("{day}T100000")
+                );
+                assert_eq!(clock.instant(wall), Some(at), "{zone} on {day}");
+            }
+        }
+    }
+
     #[test]
     fn durations_follow_rfc_5545() {
         assert_eq!(parse_duration("PT1H30M"), Some(90 * 60_000));
@@ -3803,6 +3856,38 @@ mod tests {
         );
         assert_eq!(occurrence_start(&answered, second), Some(second));
         assert_eq!(stands_for(&answered), None);
+    }
+
+    #[test]
+    fn an_occurrence_taken_out_of_its_series_is_lacking() {
+        let rule = "RRULE:FREQ=WEEKLY;COUNT=5";
+        let with = |dates: &str| WEEKLY.replace(rule, dates);
+        let out = with(&format!(
+            "{rule}\r\nEXDATE;TZID=Europe/Madrid:20261123T100000"
+        ));
+        let [second, third, never] = ["20261123T090000Z", "20261130T090000Z", "20261124T090000Z"]
+            .map(|date| parse_dt(date).unwrap().0);
+        assert!(!lacks_occurrence(WEEKLY, second));
+        assert!(lacks_occurrence(&out, second));
+        assert!(!lacks_occurrence(&out, third));
+        assert!(lacks_occurrence(WEEKLY, never));
+        // One that was answered before has a VEVENT of its own.
+        let own = with_occurrence_partstat(WEEKLY, second, "me@test.dev", "DECLINED", 0);
+        let own = own.unwrap().replace(rule, "RRULE:FREQ=WEEKLY;COUNT=1");
+        assert!(!lacks_occurrence(&own, second));
+        let cancelled = own.replacen("RECURRENCE-ID", "STATUS:CANCELLED\r\nRECURRENCE-ID", 1);
+        assert!(lacks_occurrence(&cancelled, second));
+        // Which dates these have can't be told here, by a rule that isn't
+        // read or a list.
+        for dates in [
+            "RRULE:FREQ=WEEKLY;BYEASTER=1",
+            "RDATE;TZID=Europe/Madrid:20261123T100000",
+        ] {
+            assert!(!lacks_occurrence(&with(dates), second), "{dates}");
+        }
+        // The organizer made it a single event.
+        let once = WEEKLY.replace(&format!("{rule}\r\n"), "");
+        assert!(lacks_occurrence(&once, second));
     }
 
     #[test]

@@ -5704,6 +5704,19 @@ msgstr ""
 "التي لا تتم مزامنتها على الخادم."
 
 #: ui/calendars.slint
+#, fuzzy
+#| msgid ""
+#| "The calendars on this account's server. New events go to the default one, "
+#| "and events only in calendars that don't sync stay on the server."
+msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+"التقاويم الموجودة على خادم هذا الحساب. تذهب الأحداث الجديدة إلى التقويم "
+"الافتراضي، وتبقى الأحداث الموجودة فقط في تقاويم لا تتم مزامنتها على الخادم."
+
+#: ui/calendars.slint
 msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
@@ -5962,7 +5975,8 @@ msgstr "ربط تقويم Outlook"
 msgid "Add CalDAV calendar"
 msgstr "إضافة تقويم CalDAV"
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr "تُرسل الدعوات الخاصة بالأحداث التي تنشئها هنا من {}."
 
@@ -7401,6 +7415,12 @@ msgid ""
 msgstr ""
 "لا توجد تقاويم بعد. اتصل بـ Google Calendar أو Outlook أو أي خادم CalDAV في "
 "الإعدادات."
+
+#: ui/components/calendar.slint
+#, fuzzy
+#| msgid "Read by {}"
+msgid "Shared by {}"
+msgstr "قرأه {}"
 
 #: ui/components/calendar.slint
 msgid "Read only"
@@ -15824,10 +15844,6 @@ msgstr "إعدادات CardDAV"
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
-msgstr "تعديل حساب البريد"
-
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint
 msgid "Connect a mail account"
 msgstr "ربط حساب بريد"
@@ -19950,6 +19966,9 @@ msgstr ""
 #: ui/window-chrome.slint
 msgid "Restore"
 msgstr "استعادة"
+
+#~ msgid "Edit mail account"
+#~ msgstr "تعديل حساب البريد"
 
 #~ msgid "OAuth app credentials"
 #~ msgstr "بيانات اعتماد تطبيق OAuth"

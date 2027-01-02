@@ -30,6 +30,7 @@ use reqwest::{Client, Method, StatusCode, header::CONTENT_TYPE};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -4079,21 +4080,56 @@ async fn store_hydrated_body(
             attachment_id,
         )
         .await?;
-        tokio::fs::create_dir_all(&dir).await?;
-        let path = dir.join("gmail-inline-part");
+        let writing = ctx.attachment_cache.writing().await;
+        let path = inline_part_path(ctx, attachment_id, dir).await?;
+        if let Some(dir) = path.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
         crate::file_io::write_atomic(&path, &bytes, "Gmail inline attachment cache").await?;
         let path = path.to_string_lossy().to_string();
-        ctx.db
+        let told = ctx
+            .db
             .write(move |conn| {
-                conn.execute(
+                Ok(conn.execute(
                     "UPDATE attachments SET file_path = ?2 WHERE id = ?1",
                     params![attachment_id, path],
-                )?;
-                Ok(())
+                )?)
             })
             .await?;
+        drop(writing);
+        if told == 0 {
+            ctx.attachment_cache.look_at(attachment_id);
+        }
     }
     Ok(thread_ids)
+}
+
+/// Where the bytes of attachment `id` go that came within its message, in
+/// its folder `dir`. A message read again brings them again, to the file they
+/// are in. Called while the attachment cache is written to.
+async fn inline_part_path(ctx: &SyncCtx, id: i64, dir: PathBuf) -> Result<PathBuf> {
+    const NAME: &str = "gmail-inline-part";
+    let kept: Option<String> = ctx
+        .db
+        .read(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT file_path FROM attachments WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten())
+        })
+        .await?;
+    if let Some(kept) = kept.map(PathBuf::from)
+        && kept.starts_with(&dir)
+        && kept.file_name().is_some_and(|name| name == NAME)
+    {
+        return Ok(kept);
+    }
+    let dir = ctx.attachment_cache.folder_for(id, dir, NAME).await?;
+    Ok(dir.join(NAME))
 }
 
 /// Read new read receipts whole, so what they report shows on the sent
@@ -7300,6 +7336,46 @@ mod tests {
         );
     }
 
+    /// SQLite gives the number of a deleted attachment to the next one, whose
+    /// bytes can come within its message too.
+    #[tokio::test]
+    async fn a_part_within_a_message_leaves_a_file_in_use_alone() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let with_bytes = |bytes: &str| {
+            let mut resource = with_file("report", false);
+            resource["payload"]["parts"][1]["body"] =
+                json!({"size": bytes.len(), "data": URL_SAFE_NO_PAD.encode(bytes)});
+            resource
+        };
+        let stored = async |bytes: &str| {
+            let files = read_files(&ctx, &config, &with_bytes(bytes)).await;
+            let [(id, _, Some(path))] = files.as_slice() else {
+                panic!("{files:?}");
+            };
+            (*id, PathBuf::from(path))
+        };
+        let (id, old) = stored("the old report").await;
+        let held = ctx.attachment_cache.hold(id);
+        // The message read again has its file in the same place.
+        assert_eq!(stored("the old report").await, (id, old.clone()));
+
+        ctx.db
+            .write(|conn| {
+                conn.execute("DELETE FROM messages WHERE gm_msgid = 'files'", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (next, new) = stored("the new report").await;
+        assert_eq!(next, id, "it has the number of the deleted one");
+        assert_eq!(std::fs::read(&old).unwrap(), b"the old report");
+        assert_eq!(std::fs::read(&new).unwrap(), b"the new report");
+        assert_eq!(stored("the new report").await, (id, new.clone()));
+        drop(held);
+        assert_eq!(stored("the new report").await, (id, new));
+        assert_eq!(std::fs::read(&old).unwrap(), b"the old report");
+    }
+
     #[tokio::test]
     async fn a_drafts_files_follow_gmails_names() {
         let (_dir, ctx, config) = gmail_account().await;
@@ -9857,6 +9933,21 @@ mod catch_up_tests {
             let went_out = tokio::time::timeout(Duration::from_secs(20), asked(2)).await;
             assert!(went_out.is_ok(), "it waited for the page's room");
             assert_eq!(sync.remote().asked, [["new"], ["modify m-a"]]);
+            // Its answer is in too, or the minute would run out on it.
+            let waiting = async || {
+                let left = sync.ctx.db.read(|conn| {
+                    let left = "SELECT COUNT(*) FROM pending_actions WHERE state != 'done'";
+                    Ok(conn.query_row(left, [], |row| row.get::<_, i64>(0))?)
+                });
+                left.await.unwrap()
+            };
+            let answered = async {
+                while waiting().await > 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            let answered = tokio::time::timeout(Duration::from_secs(20), answered).await;
+            assert!(answered.is_ok(), "the answer didn't come");
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(61)).await;
             tokio::time::resume();

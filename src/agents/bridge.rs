@@ -2179,6 +2179,102 @@ mod tests {
         assert_eq!(names_in(archive.path()), ["2026-11 invoice.pdf"]);
     }
 
+    /// A link does for an agent what the id of its message does. One that
+    /// fits several messages reads the first and changes none, and one to a
+    /// message that agents can't read is answered as one to no message.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agents_name_messages_by_their_links() {
+        const NOBODYS: &str = "mid:nobody@supplier.example";
+        let profile = tempfile::tempdir().unwrap();
+        let mut host = ConnectedHost::start(profile.path()).await;
+        host.core
+            .update_agent_access(|access| access.can_mark = true)
+            .await
+            .unwrap();
+        let first = receive_invoice(&mut host, "Invoice", "Hello.").await;
+        let link = "mid:Invoice@supplier.example";
+        let read = host.call("read_message", json!({ "message_id": link }));
+        let read = read.await.unwrap();
+        assert_eq!((&read["id"], &read["link"]), (&json!(first), &json!(link)));
+        let text = read["text"].as_str().unwrap();
+        assert!(text.contains(&format!("\nLink: {link}\n")), "{text}");
+        let folder_id = host.core.agent_folder_ids(first).await.unwrap()[0];
+        for (tool, arguments) in [
+            ("list_messages", json!({ "folder_id": folder_id })),
+            ("search_messages", json!({ "query": link })),
+            (
+                "read_conversation",
+                json!({ "conversation_id": read["conversation_id"] }),
+            ),
+        ] {
+            let listed = host.call(tool, arguments).await.unwrap();
+            assert_eq!(listed["messages"][0]["link"], link, "{tool}");
+        }
+
+        // By a link, a message changes once, also when it is named twice.
+        let flag = |ids: Value| json!({ "message_ids": ids, "flagged": true });
+        let flagged = host.call("mark_messages", flag(json!([link, first])));
+        flagged.await.unwrap();
+        assert!(host.core.stored_message(first).await.unwrap().is_starred);
+
+        let error = host
+            .call("read_message", json!({ "message_id": NOBODYS }))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "No message that agents can read on this device has that link."
+        );
+        let second = receive_invoice(&mut host, "Other", "Hello.").await;
+        host.core
+            .db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET message_id = 'Invoice@supplier.example' WHERE id = ?1",
+                    [second],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let read = host.call("read_message", json!({ "message_id": link }));
+        assert_eq!(read.await.unwrap()["id"], first);
+        for (tool, arguments) in [
+            ("mark_messages", flag(json!([link]))),
+            (
+                "create_draft",
+                json!({ "reply_to_message_id": link, "text": "Hi" }),
+            ),
+        ] {
+            assert_eq!(
+                host.call(tool, arguments).await.unwrap_err(),
+                format!(
+                    "More than one message has that link: {first}, {second}. Pass the id of the \
+                     one you mean."
+                ),
+                "{tool}"
+            );
+        }
+        assert!(!host.core.stored_message(second).await.unwrap().is_starred);
+
+        let account_id = read_account(&mut host, first).await;
+        host.core
+            .update_agent_access(move |access| access.hidden_accounts = vec![account_id])
+            .await
+            .unwrap();
+        for (tool, link) in [("read_message", link), ("read_message", NOBODYS)] {
+            let hidden = host.call(tool, json!({ "message_id": link }));
+            assert_eq!(hidden.await.unwrap_err(), error);
+        }
+        let hidden = host.call("mark_messages", flag(json!([link])));
+        assert_eq!(hidden.await.unwrap_err(), error);
+    }
+
+    async fn read_account(host: &mut ConnectedHost, message_id: i64) -> i64 {
+        let read = host.call("read_message", json!({ "message_id": message_id }));
+        read.await.unwrap()["account_id"].as_i64().unwrap()
+    }
+
     /// An agent can save an attachment only where `read_message` shows it.
     #[tokio::test(flavor = "multi_thread")]
     async fn agents_cannot_save_the_attachments_of_messages_they_cannot_read() {
@@ -2768,7 +2864,10 @@ mod tests {
         );
         assert_eq!(schema["additionalProperties"], false);
         let properties = &schema["properties"];
-        assert_eq!(properties["message_id"]["type"], "integer");
+        assert_eq!(
+            properties["message_id"]["type"],
+            json!(["integer", "string"])
+        );
         assert_eq!(properties["attachment_id"]["type"], "integer");
         assert!(
             properties["attachment_id"]["description"]

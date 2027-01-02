@@ -3,7 +3,7 @@
 //! composer shows each in its place as the reader would show it.
 
 use super::{
-    build_email_font_ctx, content_bottom, content_surface_width, cpu_scene,
+    build_email_font_ctx, content_bottom, content_surface_width, cpu_scene, device_pixels,
     prepare_email_html_at_with_font_ctx,
 };
 use crate::email_document::ScannedHtml;
@@ -54,21 +54,24 @@ impl NetProvider for EmbeddedPictures {
 }
 
 /// Paints `html`, a layout block's HTML, the way the reader shows a message in a window `width`
-/// logical pixels wide at `scale`, lined up as `align` says, in `colors`. Its unstyled text is
-/// as large as the composer's, as the original below a reply is, and content laid out wider
-/// than the window is scaled down to fit it whole. One whose pixels take more than `room` bytes
-/// is painted smaller, as a very long one is. One that can't be laid out, or would be too small
-/// to read, shows as its text.
+/// logical pixels wide at `scale` and zoomed to `zoom`, lined up as `align` says, in `colors`. Its
+/// unstyled text is as large as the composer's, as the original below a reply is, and content laid
+/// out wider than the window is scaled down to fit it whole. One whose pixels take more than `room`
+/// bytes is painted smaller, as a very long one is. One that can't be laid out, or would be too
+/// small to read, shows as its text.
 pub(crate) fn paint_layout_block(
     html: &str,
     align: &str,
     width: f32,
     scale: f32,
+    zoom: f32,
     colors: EmailAppearance,
     room: usize,
 ) -> Result<LayoutPicture, String> {
-    let width = width.max(1.0);
-    let scale = scale.clamp(0.5, 4.0);
+    let width = (width / zoom).max(1.0);
+    let scale = scale.clamp(0.5, 4.0) * zoom;
+    // Zoomed, it has less room and shows as large as before, so it can be read as well.
+    let smallest = MIN_BLOCK_ZOOM / zoom;
     let html = if align == "left" {
         format!(
             "<body style=\"margin:0;font-size:{}px\">{html}</body>",
@@ -81,29 +84,29 @@ pub(crate) fn paint_layout_block(
             crate::compose_editor::FONT_SIZE_LOGICAL
         )
     };
-    let painted = |html: &ScannedHtml, any_scale: bool| {
+    let painted = |html: &ScannedHtml, smallest: Option<f32>| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            paint(html, width, scale, colors, room, any_scale)
+            paint(html, width, scale, colors, room, smallest)
         }))
         .unwrap_or_else(|_| Err("The layout could not be shown".into()))
     };
     let html = ScannedHtml::new(&html);
-    painted(&html, false).or_else(|error| {
+    painted(&html, Some(smallest)).or_else(|error| {
         tracing::warn!(%error, "layout block shown as its text");
-        painted(&ScannedHtml::new(&html.as_text()), true)
+        painted(&ScannedHtml::new(&html.as_text()), None)
     })
 }
 
-/// Paints `html`, one that would be too small to read only if `any_scale` says so.
+/// Paints `html`, unless it would need a scale below `smallest`, too small to read.
 fn paint(
     html: &ScannedHtml,
     width: f32,
     scale: f32,
     colors: EmailAppearance,
     room: usize,
-    any_scale: bool,
+    smallest: Option<f32>,
 ) -> Result<LayoutPicture, String> {
-    let physical_width = (width * scale).ceil().max(1.0) as u32;
+    let physical_width = device_pixels(width * scale).max(1);
     let mut email = prepare_email_html_at_with_font_ctx(
         html,
         Some(Arc::new(EmbeddedPictures)),
@@ -132,8 +135,8 @@ fn paint(
     email.appearance.resolve(&mut email.document);
     let natural = content_surface_width(&email.document, width);
     let zoom = (width / natural.max(1.0)).min(1.0);
-    let too_wide = zoom < MIN_BLOCK_ZOOM || zoom < 1.0 && natural >= MAX_BLOCK_WIDTH;
-    if too_wide && !any_scale {
+    let too_wide = |smallest| zoom < smallest || zoom < 1.0 && natural >= MAX_BLOCK_WIDTH;
+    if smallest.is_some_and(too_wide) {
         return Err("The layout is too wide to be read".into());
     }
     let mut painted_scale = scale * zoom;
@@ -211,6 +214,18 @@ fn tear_off(rgba: &mut [u8], (width, height): (u32, u32), tooth: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At 100%.
+    fn paint_layout_block(
+        html: &str,
+        align: &str,
+        width: f32,
+        scale: f32,
+        colors: EmailAppearance,
+        room: usize,
+    ) -> Result<LayoutPicture, String> {
+        super::paint_layout_block(html, align, width, scale, 1.0, colors, room)
+    }
 
     const ROOM: usize = 64_000_000;
 
@@ -294,6 +309,30 @@ mod tests {
             pixel(&picture, 290, 10)[1] > 200,
             "it reaches the right edge"
         );
+    }
+
+    #[test]
+    fn a_zoomed_block_is_as_sharp_and_reads_as_long_as_before() {
+        let zoomed = |html: &str, scale: f32, zoom: f32| {
+            let colors = EmailAppearance::default();
+            super::paint_layout_block(html, "left", 300.0, scale, zoom, colors, ROOM).unwrap()
+        };
+        // A phone's display has three pixels for each.
+        for scale in [1.0, 3.0] {
+            let [plain, large] = [1.0, 2.0].map(|zoom| zoomed(&signature(), scale, zoom));
+            assert_eq!(plain.width, (300.0 * scale) as u32);
+            assert_eq!(large.width, plain.width);
+            assert_eq!(large.painted, (large.width, large.height));
+            let grown = large.height as f32 / plain.height as f32;
+            assert!((1.9..=2.1).contains(&grown), "{grown} at {scale}");
+        }
+        // What only fits scaled down has no more room when zoomed, so it stays as it is.
+        let wide = "<div style=\"width:1000px;height:200px;background-color:#00ff00\">Wide</div>";
+        for zoom in [1.0, 2.0] {
+            let picture = zoomed(wide, 1.0, zoom);
+            assert!((59..=61).contains(&picture.height), "{}", picture.height);
+            assert!(pixel(&picture, 290, 30)[1] > 200, "no layout at {zoom}");
+        }
     }
 
     #[test]
@@ -427,7 +466,7 @@ mod tests {
         let is_text = |html: &str, width: f32| {
             let shown = paint_layout_block(html, "left", width, 2.0, colors, ROOM).unwrap();
             let text = ScannedHtml::new(html).as_text();
-            let text = paint(&ScannedHtml::new(&text), width, 2.0, colors, ROOM, true).unwrap();
+            let text = paint(&ScannedHtml::new(&text), width, 2.0, colors, ROOM, None).unwrap();
             (shown.height, shown.pixels) == (text.height, text.pixels)
         };
         let far = "<div style=\"margin-left:1000px;padding-left:1000px;text-indent:1000px\">\

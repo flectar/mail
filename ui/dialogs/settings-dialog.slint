@@ -32,11 +32,12 @@ import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { OAuthSetupDialog } from "oauth-setup-dialog.slint";
 import { AboutSlint, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { ScrollView } from "../scroll-view.slint";
-import { AccountProblem, AccountRow, CalendarConnectionRow, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
+import { AccountProblem, AccountRow, CalendarConnectionRow, MailAttachments, MailProfileRow, ProfileMemberRow, StorageUsageRow } from "../models.slint";
 import { AccountCalendars } from "../components/account-calendars.slint";
 import { InviteDeviceDialog, JoinDeviceDialog, RecoveryWordsDialog, RedeemCodeDialog, SyncSettingsPage, SyncUi } from "../device-sync.slint";
 import { AccountStatusText } from "../components/account-status.slint";
 import { ReadReceipts } from "../read-receipts.slint";
+import { AfterRemoval } from "../after-removal.slint";
 import { Avatar } from "../components/avatar.slint";
 import { CertificateExceptionList, CertificateTrust, CertificateTrustPanel } from "../certificate-trust.slint";
 import { OlderEncryption, OlderEncryptionList, OlderEncryptionPanel } from "../older-encryption.slint";
@@ -48,6 +49,7 @@ import { IconButton, LineEdit, RadioButton, Switch } from "../components/control
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } from "../account-discovery.slint";
 import { NewSenderName, NewSenderNameField } from "../new-sender-name.slint";
+import { FittingSize } from "../components/fitting-size.slint";
 import { FittingTitle } from "../components/fitting-title.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { GmailAppPassword, GmailAppPasswordFields, GmailAppPasswordLink, GmailAppPasswordNeeded } from "../components/gmail-app-password.slint";
@@ -59,6 +61,8 @@ import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { ShortcutEditor } from "shortcut-editor.slint";
 import { LinkTracking } from "../link-tracking.slint";
+import { ScreenSharing } from "../screen-sharing.slint";
+import { OpenQuote } from "../open-quote.slint";
 import { QuickReply } from "../quick-reply.slint";
 import { SendAndArchive } from "../send-and-archive.slint";
 import { ReaderWindows } from "../reader-ui.slint";
@@ -74,6 +78,7 @@ import { SharedMailboxes, SharedMailboxDialog } from "../shared-mailboxes.slint"
 import { SenderPicker } from "../components/search-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
 import { InterfaceText, TypeScale } from "../typography.slint";
+import { ToolbarNames } from "../components/toolbar-names.slint";
 import { FontPicker, InstalledFonts } from "../components/font-picker.slint";
 import { AppTheme, ControlMetrics, DialogMetrics, LayoutMetrics, LookSettings, MotionSettings, SettingsIconPalette, SettingsMetrics, ServiceIconPalette, SidebarMetrics, TabStripMetrics } from "../design-system.slint";
 import { CompactPageHeader, DrawerMetrics, WorkspaceSidebarSurface } from "../components/workspace-layout.slint";
@@ -193,18 +198,16 @@ component WorkspaceLayoutChoice inherits FocusVisibleScope {
             x: 8px; y: 47px; width: parent.width - 16px; height: max(17px, self.preferred-height);
             text: root.name; color: root.selected ? AppTheme.accent-text : AppTheme.body;
             // A name a little wider than its card gets smaller.
-            font-size: TypeScale.caption * clamp((root.width - 16px) / max(1px, layout-width.preferred-width), 0.75, 1);
+            font-size: layout-size.fitted;
             font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
-        layout-width := Text {
-            x: 0px;
-            y: 0px;
-            visible: false;
+        layout-size := FittingSize {
             text: root.name;
-            font-size: TypeScale.caption;
-            font-weight: 700;
-            accessible-role: none;
+            size: TypeScale.caption;
+            weight: 700;
+            room: root.width - 16px;
+            least: 0.75;
         }
         layout-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: ControlMetrics.press-cursor; }
     }
@@ -326,7 +329,7 @@ component StorageUsageCard inherits Rectangle {
                 color: root.body-text;
                 font-size: TypeScale.body;
                 font-weight: 600;
-                overflow: elide;
+                wrap: word-wrap;
             }
             usage-description := Text {
                 x: 20px;
@@ -724,6 +727,9 @@ export component SettingsDialog inherits Rectangle {
     private property <string> caldav-account-email: "";
     // The connection's server refused its password.
     private property <bool> caldav-signed-out: false;
+    // A connection left without a password keeps the saved one, unless that
+    // one was refused.
+    private property <bool> keeps-caldav-password: root.caldav_connection_id > 0 && !root.caldav-signed-out;
     in-out property <int> carddav_account_id: -1;
     in-out property <string> carddav_url: "";
     in-out property <string> carddav_username: "";
@@ -1062,6 +1068,17 @@ export component SettingsDialog inherits Rectangle {
     private property <int> mark-read-index: root.mark_read == "never" ? 3
         : root.mark_read == "afterFiveSeconds" ? 2
         : root.mark_read == "afterTwoSeconds" ? 1 : 0;
+    // What the reader shows once the open message has left the list.
+    private property <[string]> after-removal-options: [
+        @tr("Open the next message"),
+        @tr("Open the previous message"),
+        @tr("Open the next unread message"),
+        @tr("Go back to the list"),
+    ];
+    private property <[string]> after-removal-values: ["next", "previous", "nextUnread", "list"];
+    private property <int> after-removal-index: AfterRemoval.choice == "list" ? 3
+        : AfterRemoval.choice == "nextUnread" ? 2
+        : AfterRemoval.choice == "previous" ? 1 : 0;
     // What a swipe across a message can do, by the names SwipeSettings keeps.
     private property <[string]> swipe-options: [
         @tr("Archive"),
@@ -1087,6 +1104,10 @@ export component SettingsDialog inherits Rectangle {
         @tr("message view" => "Original"),
         @tr("Reader mode"),
         @tr("Plain text"),
+    ];
+    private property <[string]> attachments-place-options: [
+        @tr("Below the message"),
+        @tr("Above the message"),
     ];
     private property <[string]> message-view-values: ["original", "reader", "plainText"];
     private property <int> message-view-index: root.message_view == "plainText" ? 2
@@ -1277,6 +1298,8 @@ export component SettingsDialog inherits Rectangle {
     // What a search finds a card of the General page by: the titles of its
     // settings, and words for what they do. A card the platform doesn't
     // show has none.
+    // The last one's leave out its heading, "Privacy", by which people look for
+    // remote images too. The page's own words have it.
     pure function general-card-terms(card: int) -> string {
         return card == 0 ? @tr("Message appearance")
                 + (LookSettings.omarchy-available || LookSettings.system-look != "" ? " " + @tr("Look") : "")
@@ -1292,16 +1315,20 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("Message list density") + " " + @tr("Message preview") + " " + @tr("Tabs")
                 + (WindowChrome.available ? " " + @tr("Frameless window") : "")
                 + " " + @tr("Reduce motion") + " " + @tr("Interface text size")
+                + (root.compact ? "" : " " + @tr("Toolbar buttons"))
                 + (!SettingsMetrics.offers-palette || LookSettings.follows-system-theme ? "" : " " + @tr("Corners"))
                 + " " + @tr("Workspace layout")
                 + " " + @tr("message list density compact comfortable rows preview lines")
             : card == 4 ? @tr("Sidebar")
                 + " " + @tr("sidebar mailboxes show hide more if not empty starred snoozed sent scheduled archive spam junk trash drafts")
+                + " " + @tr("Show the Categories section") + " " + @tr("Categories")
                 + " " + @tr("Include Spam and Trash in account unread counts")
                 + " " + @tr("spam trash unread count collapsed account badge exclude")
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
-                + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
+                + " " + @tr("After deleting or archiving") + " " + @tr("Open the next message")
+                + " " + @tr("Open the previous message") + " " + @tr("Open the next unread message") + " " + @tr("Go back to the list")
+                + " " + @tr("Show messages as") + " " + @tr("Attachments") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
                 + (root.compact ? " " + @tr("Swipe left") + " " + @tr("Swipe right")
                     + " " + @tr("swipe gesture actions archive trash delete read unread star move snooze spam") : "")
@@ -1313,6 +1340,7 @@ export component SettingsDialog inherits Rectangle {
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") + " " + @tr("Reply under the open message") : "")
+                + " " + @tr("Show the quoted message in replies")
                 + " " + @tr("Send and archive")
                 + " " + @tr("Format Markdown as you type")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
@@ -1335,7 +1363,9 @@ export component SettingsDialog inherits Rectangle {
             : card == 14 ? @tr("Sync and notifications") + " " + @tr("Check for new mail")
                 + (SystemNotifications.availability != "" ? " " + root.notifications-title : "")
             : card == 15 ? (RendererSettings.available ? @tr("Renderer") : "")
-            : (root.download_directory_available ? @tr("Download location") : "");
+            : card == 16 ? (root.download_directory_available ? @tr("Download location") : "")
+            : (ScreenSharing.offered ? @tr("Hide from screen sharing")
+                + " " + @tr("Keeps Flectar Mail out of screenshots, recordings and remote control too. Your system doesn't guarantee this.") : "");
     }
 
     // The tab a card of the General page is on.
@@ -1358,7 +1388,7 @@ export component SettingsDialog inherits Rectangle {
                 || root.general-card-matches(8)
             : tab == 2 ? root.general-card-matches(9) || root.general-card-matches(10) || root.general-card-matches(11)
             : root.general-card-matches(12) || root.general-card-matches(13) || root.general-card-matches(14)
-                || root.general-card-matches(15) || root.general-card-matches(16);
+                || root.general-card-matches(15) || root.general-card-matches(16) || root.general-card-matches(17);
     }
 
     // Whether a search found any card of the General page, rather than the
@@ -1394,7 +1424,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + root.general-card-terms(6) + " " + root.general-card-terms(7) + " " + root.general-card-terms(8)
                 + " " + root.general-card-terms(9) + " " + root.general-card-terms(10) + " " + root.general-card-terms(11)
                 + " " + root.general-card-terms(12) + " " + root.general-card-terms(13) + " " + root.general-card-terms(14)
-                + " " + root.general-card-terms(15) + " " + root.general-card-terms(16)
+                + " " + root.general-card-terms(15) + " " + root.general-card-terms(16) + " " + root.general-card-terms(17)
             : section == "Accounts"
             ? @tr("accounts profiles personal work colors providers gmail outlook imap pop3 jmap caldav carddav mail history server oauth security signatures")
                 + " " + @tr("signature separator line dashes --")
@@ -1997,6 +2027,8 @@ export component SettingsDialog inherits Rectangle {
     changed forms-closed => {
         if !root.overlay-open { root.return-focus(true); }
     }
+    private property <int> keys-lost: FormFocus.keys-lost;
+    changed keys-lost => { if !root.overlay-open { settings-keys.focus(); } }
     function return-focus(to-opener: bool) {
         if !FormFocus.page-returned(to-opener) && to-opener { settings-keys.focus(); }
         returned-check.running = true;
@@ -2272,14 +2304,15 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Message appearance");
-                                            description: @tr("Choose the background and text colors used to read messages.");
-                                            choices: [@tr("Follow app theme"), @tr("Light"), @tr("Dark")];
+                                            description: @tr("Choose the background and text colors used to read messages. Original keeps the sender's colors.");
+                                            choices: [@tr("Follow app theme"), @tr("Light"), @tr("Dark"), @tr("message view" => "Original")];
                                             selected-index: MessageColors.preference == "light" ? 1
-                                                : MessageColors.preference == "dark" ? 2 : 0;
+                                                : MessageColors.preference == "dark" ? 2
+                                                : MessageColors.preference == "original" ? 3 : 0;
                                             title-color: root.body-text;
                                             description-color: root.secondary-text;
                                             selected(index, value) => {
-                                                MessageColors.choose(index == 1 ? "light" : index == 2 ? "dark" : "system");
+                                                MessageColors.choose(index == 1 ? "light" : index == 2 ? "dark" : index == 3 ? "original" : "system");
                                             }
                                         }
                                     }
@@ -2440,6 +2473,24 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        // A phone's toolbar has no room for a name.
+                                        if !root.compact : SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Toolbar buttons");
+                                            description: @tr("Show names beside the icons where there is room.");
+                                            choices: [@tr("Icons only"), @tr("Names on the main buttons"), @tr("Names on all buttons")];
+                                            selected-index: ToolbarNames.shown == "main" ? 1
+                                                : ToolbarNames.shown == "all" ? 2 : 0;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                ToolbarNames.choose(index == 1 ? "main" : index == 2 ? "all" : "icons");
+                                                // A choice that could not be saved doesn't show.
+                                                self.selected-index = ToolbarNames.shown == "main" ? 1
+                                                    : ToolbarNames.shown == "all" ? 2 : 0;
+                                            }
+                                        }
+                                        if !root.compact : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         if SettingsMetrics.offers-palette && !LookSettings.follows-system-theme : SettingsSelectRow {
                                             compact: root.compact;
                                             title: @tr("Corners");
@@ -2457,7 +2508,7 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                         }
                                         if SettingsMetrics.offers-palette && !LookSettings.follows-system-theme : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
-                                        Text { height: max(20px, self.preferred-height); text: @tr("Workspace layout"); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; }
+                                        Text { height: max(20px, self.preferred-height); text: @tr("Workspace layout"); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
                                         HorizontalBox {
                                             padding: 0px;
                                             spacing: 8px;
@@ -2502,6 +2553,18 @@ export component SettingsDialog inherits Rectangle {
                                                 monochrome: root.monochrome_sidebar_icons;
                                                 title-color: root.body-text;
                                                 neutral-icon-color: root.secondary-text;
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Show the Categories section");
+                                            description: @tr("Hiding it changes only the sidebar. Mail stays in its categories.");
+                                            checked <=> SidebarViewsUi.show-categories;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                SidebarViewsUi.choose-categories(checked);
                                             }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
@@ -2626,6 +2689,17 @@ export component SettingsDialog inherits Rectangle {
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSelectRow {
                                             compact: root.compact;
+                                            title: @tr("After deleting or archiving");
+                                            description: @tr("What shows when the message you're reading leaves the list, also when you move it, snooze it or mark it as spam.");
+                                            choices: root.after-removal-options;
+                                            selected-index: root.after-removal-index;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { AfterRemoval.choose(root.after-removal-values[index]); }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
                                             title: @tr("Show messages as");
                                             description: @tr("How messages show when you open them. Each one can switch to plain text or back in its menu.");
                                             choices: root.message-view-options;
@@ -2636,6 +2710,17 @@ export component SettingsDialog inherits Rectangle {
                                                 root.message_view = root.message-view-values[index];
                                                 root.save_message_view(root.message_view);
                                             }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Attachments");
+                                            description: @tr("Where files show when you read a message.");
+                                            choices: root.attachments-place-options;
+                                            selected-index: MailAttachments.above ? 1 : 0;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => { MailAttachments.choose-place(index == 1); }
                                         }
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSwitchRow {
@@ -2723,7 +2808,7 @@ export component SettingsDialog inherits Rectangle {
                                             compact: root.compact;
                                             title: @tr("Load images from all senders");
                                             description: !root.remote-images-available ? @tr("Unavailable in this minimal build.")
-                                                : @tr("Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
+                                                : @tr("Leaves out mail in Spam and from blocked senders. Includes sender icons and tracking pixels. When off, images load automatically only in mail from your allowed senders.");
                                             enabled: root.remote-images-available;
                                             checked: root.remote-images-enabled;
                                             title-color: root.body-text;
@@ -2850,6 +2935,16 @@ export component SettingsDialog inherits Rectangle {
                                                 root.compose_in_window = checked;
                                                 root.save_compose_in_window(checked);
                                             }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Show the quoted message in replies");
+                                            description: @tr("Replies start with the quoted message open, as forwards do.");
+                                            checked <=> OpenQuote.in-replies;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { OpenQuote.set-in-replies(checked); }
                                         }
                                         if WindowChrome.available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         if WindowChrome.available : SettingsSwitchRow {
@@ -3164,6 +3259,29 @@ export component SettingsDialog inherits Rectangle {
                                                 text: @tr("Quit Flectar Mail");
                                                 clicked => { root.quit_app(); }
                                             }
+                                        }
+                                    }
+                                }
+
+                                if ScreenSharing.offered && root.general-card-shown(17) : CardSurface {
+                                    height: self.preferred-height;
+                                    fill: root.surface;
+                                    edge: root.border-subtle;
+                                    VerticalBox {
+                                        padding-top: 18px;
+                                        padding-right: 20px;
+                                        padding-bottom: 18px;
+                                        padding-left: 20px;
+                                        spacing: 7px;
+                                        Text { text: @tr("Privacy"); color: SettingsMetrics.accent-headings ? AppTheme.accent-text : root.heading; font-size: TypeScale.subtitle; font-weight: SettingsMetrics.heading-weight; wrap: word-wrap; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Hide from screen sharing");
+                                            description: @tr("Keeps Flectar Mail out of screenshots, recordings and remote control too. Your system doesn't guarantee this.");
+                                            checked <=> ScreenSharing.hidden;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { ScreenSharing.choose(checked); }
                                         }
                                     }
                                 }
@@ -4167,11 +4285,11 @@ export component SettingsDialog inherits Rectangle {
                                 // Between the texts or controls of one setting and the next.
                                 private property <length> gap: root.compact ? 24px : 26px;
                                 // How far a row's texts sit below its top, and how far its
-                                // texts or control end above (or past) its bottom: select
+                                // texts or control end above its bottom: select
                                 // and switch rows pad themselves.
                                 private property <length> select-top: root.compact ? 8px : 16px;
                                 private property <length> select-end: root.compact ? 8px : 5px;
-                                private property <length> switch-end: root.compact ? 9px : -4px;
+                                private property <length> switch-end: root.compact ? 9px : 5px;
                                 // Controls sit on their title's line, as select rows put
                                 // their selects.
                                 private property <length> switch-shift: 6px;
@@ -5370,9 +5488,13 @@ export component SettingsDialog inherits Rectangle {
                             // Each action's row opens the editor for its keys. The
                             // order is the one `src/shortcuts.rs` lists them in.
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: TabStripMetrics.layered ? TabStripMetrics.content : root.surface; card-border-color: root.border-subtle; heading: root.heading;
-                                for action in ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive",
-                                    "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
-                                    "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
+                                for action in ReaderWindows.available
+                                    ? ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "open-in-browser", "undo", "send-and-archive",
+                                        "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
+                                        "archive", "move-to", "copy-to", "spam", "trash"]
+                                    : ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive",
+                                        "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
+                                        "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
                                     action: action;
                                     compact: root.compact;
                                     title-color: root.body-text;
@@ -6092,11 +6214,12 @@ export component SettingsDialog inherits Rectangle {
                                 caldav-password-input := FormField {
                                     enabled: !root.caldav_connecting;
                                     height: self.preferred-height;
-                                    label: root.caldav_connection_id > 0 ? @tr("New app password · Optional") : @tr("App password");
+                                    label: root.keeps-caldav-password ? @tr("New app password · Optional") : @tr("App password");
                                     value <=> root.caldav_password;
-                                    placeholder: root.caldav_connection_id > 0 ? @tr("Leave blank to keep the current password") : @tr("Stored securely in your system keyring");
+                                    placeholder: root.keeps-caldav-password ? @tr("Leave blank to keep the current password") : @tr("Stored securely in your system keyring");
                                     input-type: password;
                                     label-color: root.secondary-text;
+                                    accepted => { if caldav-answers.can-confirm { caldav-answers.confirmed(); } }
                                 }
                                 Text {
                                     height: self.preferred-height;
@@ -6119,7 +6242,7 @@ export component SettingsDialog inherits Rectangle {
                             cancel-room: 0px;
                             confirm-label: root.caldav_connecting ? @tr("Connecting…") : root.caldav_connection_id > 0 ? @tr("Reconnect") : @tr("Connect");
                             confirm-room: 0px;
-                            can-confirm: !root.caldav_connecting && caldav-url-input.has-text && (root.caldav_connection_id > 0 || caldav-password-input.has-text) && (root.caldav_connection_id > 0 || DavLookup.ready(root.caldav_url));
+                            can-confirm: !root.caldav_connecting && caldav-url-input.has-text && (root.keeps-caldav-password || caldav-password-input.has-text) && (root.caldav_connection_id > 0 || DavLookup.ready(root.caldav_url));
                             cancelled => { root.close-caldav-settings(); }
                             confirmed => { root.connect_caldav(root.caldav_account_id, root.caldav_connection_id, root.caldav_url, root.caldav_username, root.caldav_password); }
                         }
@@ -6237,6 +6360,7 @@ export component SettingsDialog inherits Rectangle {
                                     placeholder: @tr("Stored securely in your system keyring");
                                     input-type: password;
                                     label-color: root.secondary-text;
+                                    accepted => { if carddav-answers.can-confirm { carddav-answers.answered(2); } }
                                 }
 
                                 if root.sync_status != "" : Text { text: root.sync_status; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height; }
@@ -6643,7 +6767,7 @@ export component SettingsDialog inherits Rectangle {
                         if account-panel.buttons-stacked : VerticalLayout {
                             spacing: 8px;
                             Button {
-                                height: max(LayoutMetrics.touch-target, self.label-height);
+                                height: max(LayoutMetrics.touch-target, self.label-height + 8px);
                                 wrap-label: true;
                                 text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
                                 primary: true;
@@ -6665,7 +6789,7 @@ export component SettingsDialog inherits Rectangle {
                                 enabled: root.oauth_in_progress || (root.ready_without_password && !root.account_setup_in_progress);
                                 clicked => { root.sign-in-through-organization(); }
                             }
-                            Button { height: max(LayoutMetrics.touch-target, self.label-height); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                            Button { height: max(LayoutMetrics.touch-target, self.label-height + 8px); wrap-label: true; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
                         }
                     }
                 // The two labels whole, as the face measures them. Hidden, so

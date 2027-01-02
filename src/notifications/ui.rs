@@ -673,7 +673,13 @@ pub(crate) fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, route: Ro
     };
     match row {
         Some(row) if listed && !searching => app.invoke_select_email(row),
-        _ => mail_view_model::go_to(app, state, scope, "", row),
+        row => {
+            let next = row.map_or(
+                mail_view_model::OpensNext::First,
+                mail_view_model::OpensNext::Row,
+            );
+            mail_view_model::go_to(app, state, scope, "", next);
+        }
     }
 }
 

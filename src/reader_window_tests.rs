@@ -8,7 +8,7 @@ use crate::mail_window_tests::{Event, Events};
 use crate::reader_host::ChangedMail;
 use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
 use flectar_mail_core::models::{ActionKind, ActionParams, ArchiveFrom};
-use flectar_mail_core::repeated_text::RepeatedEnd;
+use flectar_mail_core::repeated_text::{Quotes, RepeatedEnd};
 use slint::platform::{
     Platform, WindowAdapter,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -107,11 +107,10 @@ fn mixed_message_actions_stay_in_their_reader_window() {
         host.ui()
             .invoke_email_key_event("c".into(), true, false, true, false, false, false);
         assert_eq!(host.ui().get_clipboard_request(), "Ada");
-        assert!(
-            renderer
-                .borrow()
-                .selected_html()
-                .starts_with(r#"<p dir="ltr""#)
+        // Unlike the first one, it is no link in an Arabic paragraph.
+        assert_eq!(
+            renderer.borrow().selected_html(),
+            r#"<span style="white-space:pre-wrap">Ada</span>"#
         );
         assert_eq!(other.ui().get_selected_text(), untouched);
         assert_eq!(other.email().get_zoom(), other_zoom);
@@ -259,7 +258,7 @@ fn settle(app: &AppWindow, runtime: &tokio::runtime::Runtime, state: &Rc<RefCell
 }
 
 /// The window of conversation window `id`.
-fn window(id: u64) -> ReaderWindow {
+pub(crate) fn window(id: u64) -> ReaderWindow {
     match reader_window::host(id).and_then(|host| host.upgrade()) {
         Some(ReaderRef::Window { window, .. }) => window,
         _ => panic!("window {id} is not open"),
@@ -405,6 +404,40 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     // The window's own close button closes it too.
     second.invoke_request_close();
     assert_eq!(reader_window::open_windows(), 0);
+}
+
+/// The names beside the toolbar's buttons are saved as they are chosen, and
+/// the windows that are open follow at once, as do those opened later.
+#[test]
+fn every_window_shows_the_toolbar_names_that_are_chosen() {
+    use flectar_mail_core::models::ToolbarNames as Names;
+    let inbox = inbox();
+    let app = &inbox.app;
+    crate::register_settings_preference_callbacks(app, &inbox.state, inbox.runtime.handle());
+    let weak = app.as_weak();
+    app.on_appearance_changed(move || reader_window::appearance_changed(&weak.unwrap()));
+    app.show().unwrap();
+    slint::platform::update_timers_and_animations();
+    let rows = inbox.state.borrow().messages.clone();
+    app.global::<ReaderWindows>().invoke_open(rows[0].id);
+    let shown = |id| window(id).global::<crate::ToolbarNames>().get_shown();
+    assert_eq!(shown(1), "icons");
+
+    let main = app.global::<crate::ToolbarNames>();
+    for names in [Names::All, Names::Main] {
+        main.invoke_choose(names.as_str().into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(main.get_shown(), names.as_str());
+        assert_eq!(shown(1), names.as_str());
+        let core = inbox.core.file_core();
+        let saved = inbox.runtime.block_on(core.get_settings()).unwrap();
+        assert_eq!(saved.toolbar_names, names);
+    }
+    app.global::<ReaderWindows>().invoke_open(rows[1].id);
+    assert_eq!(shown(2), "main");
+
+    main.invoke_choose("future".into());
+    assert_eq!(main.get_shown(), "main");
 }
 
 /// Settings names the language messages are translated into from the start, and
@@ -750,6 +783,87 @@ fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
     for id in 1..=3 {
         window(id).invoke_request_close();
     }
+}
+
+/// A double click on a message of a conversation opened in the list shows that
+/// one in the conversation's window, which goes on to the next one clicked.
+#[test]
+fn a_message_opened_in_the_list_shows_in_the_conversation_s_window() {
+    let (inbox, events) = inbox_with_events();
+    add_answer(&inbox);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let opened = crate::mail::OpenedRow::of(&row).unwrap();
+    let messages = inbox.runtime.block_on(inbox.core.read_opened(&opened));
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.opened_threads = opened_threads::OpenedThreads::with(row.id, messages.unwrap());
+        state.messages = vec![row];
+    }
+    let windows = inbox.app.global::<ReaderWindows>();
+    for message in [1, 5] {
+        windows.invoke_open(opened_threads::row_id(message));
+        assert_eq!(reader_window::open_windows(), 1);
+        until(&inbox, &events, || {
+            reader_window::shown_conversation_message(1) == Some(i64::from(message))
+        });
+    }
+    // A double click on the conversation leaves it at the message it shows.
+    windows.invoke_open(1);
+    assert_eq!(reader_window::shown_conversation_message(1), Some(5));
+    window(1).invoke_request_close();
+}
+
+/// A window that a link opens marks only the messages read that are opened in
+/// it.
+#[test]
+fn a_window_of_a_link_marks_its_message_alone() {
+    let inbox = inbox();
+    let (core, runtime) = (&inbox.core, &inbox.runtime);
+    inbox.state.borrow_mut().mark_read = flectar_mail_core::models::MarkRead::Immediately;
+    runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute_batch(
+                "UPDATE messages SET is_read = 0 WHERE id = 1;
+                 INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+                 VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',3,0,'cached'),
+                        (4,1,1,1,4,'Re: Quarterly plan','sender@example.test',4,0,'cached');
+                 UPDATE threads SET message_count=3, unread_count=3, last_message_at=4 WHERE id=1;",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    // Until something was marked, as that runs beside the window.
+    let unread = |before: usize| {
+        let mut left = Vec::new();
+        for _ in 0..400 {
+            left = runtime
+                .block_on(async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    core.file_core().unread_in_thread(1).await
+                })
+                .unwrap()
+                .into_iter()
+                .collect();
+            if left.len() < before {
+                break;
+            }
+        }
+        left.sort_unstable();
+        left
+    };
+    let row = runtime
+        .block_on(core.notification_row(1, 1, 1))
+        .unwrap()
+        .unwrap();
+    assert!(reader_window::open_linked(row.clone(), 1));
+    assert_eq!(unread(3), [3, 4]);
+    let loaded = runtime
+        .block_on(core.load_conversation(&row, Some(1)))
+        .unwrap();
+    reader_window::with_messages(1, |messages| *messages = loaded.messages).unwrap();
+    window(1).invoke_select_thread_message(1);
+    assert_eq!(unread(2), [4]);
+    window(1).invoke_request_close();
 }
 
 /// The star and the reminder above an open message are the conversation's as
@@ -1103,6 +1217,147 @@ fn show_in_window(inbox: &Inbox, id: i64) {
     reader_window::load_now(1, &inbox.runtime);
 }
 
+/// Finding a sender's mail fills in the main window's search as if typed, and
+/// what is typed next goes on behind it, whatever the window showed. On a
+/// phone a message fills the window, and the list comes back for it.
+#[test]
+fn a_senders_mail_is_found_in_the_main_window_with_the_cursor_behind_it() {
+    use slint::platform::WindowEvent;
+    let inbox = inbox();
+    let app = &inbox.app;
+    app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
+        id: 1,
+        ..Default::default()
+    }])));
+    app.set_startup_hydrated(true);
+    app.show().unwrap();
+    crate::sender_search::attach(&ReaderRef::main(app));
+    let searched = Rc::new(RefCell::new(Vec::new()));
+    let list = Rc::clone(&searched);
+    app.on_search_changed(move |query| list.borrow_mut().push(query.to_string()));
+    let id = inbox.state.borrow().messages[0].id;
+    app.global::<ReaderWindows>().invoke_open(id);
+    let own = window(1);
+
+    let settle = || {
+        for _ in 0..3 {
+            slint::platform::update_timers_and_animations();
+            let position = slint::LogicalPosition::new(200.0, 1.0);
+            app.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+        }
+    };
+    for (width, view) in [
+        (1200, "mail"),
+        (1200, "calendar"),
+        (390, "mail"),
+        (390, "calendar"),
+    ] {
+        app.window().set_size(slint::PhysicalSize::new(width, 800));
+        for from_its_window in [false, true] {
+            app.set_active_view(view.into());
+            app.set_search_query("plan".into());
+            let tabs = app.global::<TabsUi>();
+            tabs.set_shown_conversation(true);
+            tabs.set_shown(tabs.get_shown() + 1);
+            settle();
+            assert_eq!(app.get_mail_compact_page(), "message");
+            let address = "sender@example.test".into();
+            if from_its_window {
+                own.global::<SenderSearch>().invoke_find(address);
+            } else {
+                app.global::<SenderSearch>().invoke_find(address);
+            }
+            settle();
+            let place = format!("{width}, over {view}, from its own window: {from_its_window}");
+            assert_eq!(app.get_active_view(), "mail", "{place}");
+            if width == 390 {
+                assert_eq!(app.get_mail_compact_page(), "list", "{place}");
+            }
+            assert_eq!(searched.take(), ["from:sender@example.test"], "{place}");
+            for text in [" ", "x"] {
+                app.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+            }
+            assert_eq!(
+                app.get_search_query(),
+                "from:sender@example.test x",
+                "{place}"
+            );
+            assert!(!app.global::<SenderSearch>().get_filled(), "{place}");
+            searched.take();
+        }
+    }
+}
+
+/// Images from all senders leave out the one message of a conversation that is
+/// in Spam, for as long as it is there.
+#[test]
+fn a_message_in_spam_keeps_its_images_from_the_web() {
+    let inbox = inbox();
+    inbox.state.borrow_mut().remote_images_enabled = true;
+    // An address the app never asks, so the test needs no network.
+    write(
+        &inbox,
+        "INSERT INTO folders (id,account_id,path,role) VALUES (4,1,'Spam','spam');
+         INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+         VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',3,1,'cached');
+         UPDATE threads SET message_count=2 WHERE id=1;
+         INSERT INTO message_bodies (message_id,html_body)
+         VALUES (1,'<p>One</p><img src=\"http://127.0.0.1:9/a.png\">'),
+                (3,'<p>Two</p><img src=\"http://127.0.0.1:9/b.png\">');",
+    );
+    let rows = inbox.state.borrow().messages.clone();
+    let row = rows.iter().find(|row| row.thread_id == Some(1)).unwrap();
+    inbox.app.global::<ReaderWindows>().invoke_open(row.id);
+    let loads = |id: i64| {
+        show_in_window(&inbox, id);
+        window(1).global::<ReaderUi>().get_remote_images_shown()
+    };
+    let web = cfg!(feature = "remote-content");
+    assert_eq!([loads(1), loads(3)], [web; 2]);
+    write(&inbox, "UPDATE messages SET folder_id=4 WHERE id=3");
+    assert_eq!([loads(1), loads(3)], [web, false]);
+    write(&inbox, "UPDATE messages SET folder_id=1 WHERE id=3");
+    assert_eq!([loads(1), loads(3)], [web; 2]);
+}
+
+/// Settings' place for a message's files (#1593) shows at once in the open
+/// windows and in those that open later, and is kept.
+#[test]
+fn the_place_for_files_changes_in_every_window_and_is_kept() {
+    use flectar_mail_core::models::AttachmentsPlace;
+    let (inbox, _events) = inbox_with_events();
+    let app = &inbox.app;
+    settings_controller::register_settings_preference_callbacks(
+        app,
+        &inbox.state,
+        inbox.runtime.handle(),
+    );
+    let rows = inbox.state.borrow().messages.clone();
+    let open = |row: usize| app.global::<ReaderWindows>().invoke_open(rows[row].id);
+    let main = app.global::<MailAttachments>();
+    let above = |id| window(id).global::<MailAttachments>().get_above();
+    let kept = || {
+        let settings = inbox
+            .runtime
+            .block_on(inbox.core.file_core().get_settings());
+        settings.unwrap().attachments_place
+    };
+    open(0);
+    assert!(!main.get_above() && !above(1));
+
+    main.invoke_choose_place(true);
+    assert!(main.get_above() && above(1));
+    assert_eq!(kept(), AttachmentsPlace::Above);
+    open(1);
+    assert!(above(2));
+
+    main.invoke_choose_place(false);
+    assert!(!main.get_above() && !above(1) && !above(2));
+    assert_eq!(kept(), AttachmentsPlace::Below);
+}
+
 /// The source view (#253) is of the message open in the conversation, also
 /// when that isn't the newest one, in both readers.
 #[test]
@@ -1437,12 +1692,9 @@ fn nothing_read_at_the_start_outlives_deleting_all_data() {
         };
         core.save_mail_rule(rule).await.unwrap();
         core.block_sender("spam@example.test").await.unwrap();
-        let ai = flectar_mail_core::models::AiSettings {
-            url: "http://localhost:9/v1".into(),
-            model: "a-model".into(),
-            ..Default::default()
-        };
-        core.set_ai_settings(ai).await.unwrap();
+        core.set_ai_server("http://localhost:9/v1".into(), "a-model".into())
+            .await
+            .unwrap();
         let translation = flectar_mail_core::models::TranslationSettings {
             service: "libretranslate".into(),
             libretranslate_url: "http://localhost:9".into(),
@@ -3311,7 +3563,7 @@ fn a_windows_try_again_asks_for_the_body_again() {
 }
 
 /// A picker that always gives the same folder.
-struct InFolder(std::path::PathBuf);
+pub(crate) struct InFolder(pub(crate) std::path::PathBuf);
 impl documents::DocumentProvider for InFolder {
     fn import(&self) -> documents::DocumentFuture<Option<documents::ImportedDocument>> {
         Box::pin(async { Ok(None) })
@@ -3700,6 +3952,46 @@ fn a_reply_folds_the_message_it_repeats_and_a_forward_does_not() {
     ));
 }
 
+/// Then its button says what it is.
+#[test]
+fn a_quote_that_repeats_no_message_folds_with_its_reason() {
+    let inbox = inbox();
+    let ben = "<p>Would Tuesday or Wednesday suit you? We meet at the station.</p>";
+    let on = "<p>On Tue, Dec 1, 2026 at 10:05, Ben wrote:</p>";
+    let quoting = |text: &str| format!("<p>Fine!</p>{on}<blockquote>{text}</blockquote>");
+    let html = |html: &str| (Some(html.to_owned()), None);
+    let struck = ben.replace("Wednesday", "<s>Wednesday</s>");
+    let linked = |site: &str| ben.replace("station", &format!("<a href='{site}'>station</a>"));
+    let (one, two) = (linked("https://example.com"), linked("https://example.org"));
+    let garden = "<p>The garden needs water every evening in July.</p>";
+    for (at, first, quote, expected) in [
+        (0, ben, ben.to_owned(), Some(Quotes::Same)),
+        (
+            1,
+            ben,
+            ben.replace("Tuesday", "Monday"),
+            Some(Quotes::Changed),
+        ),
+        // The same words, but not as they were.
+        (2, ben, struck, Some(Quotes::Changed)),
+        (3, one.as_str(), two, Some(Quotes::Changed)),
+        (4, garden, ben.to_owned(), Some(Quotes::NotHere)),
+        (5, ben, format!("{ben}<p>Tuesday!</p>"), None),
+    ] {
+        let row = reply_row(
+            &inbox,
+            at,
+            "Re: Plan",
+            [html(first), html(&quoting(&quote))],
+        );
+        show(&inbox, &row);
+        // The second time it comes from what was found.
+        for _ in 0..2 {
+            assert_eq!(quoted(&inbox, &row), expected, "{quote}");
+        }
+    }
+}
+
 /// A hidden window lets go of the message it shows. A reply that showed whole
 /// comes back so, although what it repeats was found meanwhile, and folds when
 /// it is opened another time.
@@ -3977,16 +4269,22 @@ fn on_screen(inbox: &Inbox, row: &MailMessage) {
     ends.shown(i64::from(row.id), Some(&Default::default()));
 }
 
-/// Whether the newest message of a conversation repeats an earlier one, once
-/// the search for that is over.
+/// Whether the quote that the newest message of a conversation ends with folds,
+/// once the search for that is over.
 fn repeats(inbox: &Inbox, row: &MailMessage) -> bool {
+    quoted(inbox, row).is_some()
+}
+
+/// What that quote is, where it folds.
+fn quoted(inbox: &Inbox, row: &MailMessage) -> Option<Quotes> {
     let wait = Duration::from_secs(20);
     let loaded = inbox
         .runtime
         .block_on(inbox.core.load_stored_conversation(row, wait))
         .unwrap()
         .unwrap();
-    loaded.messages.last().unwrap().repeated_end.html.is_some()
+    let end = loaded.messages.last().unwrap().repeated_end.html.clone();
+    end.map(|end| end.quotes)
 }
 
 /// Opening a conversation marks all of it as read, often before the search
@@ -4086,19 +4384,20 @@ fn a_message_that_showed_in_part_is_not_known() {
 #[test]
 fn what_was_found_holds_for_the_bodies_that_were_compared() {
     let inbox = inbox();
-    let changed = |html: String| html.replace("Wednesday", "Thursday");
     for (number, of_reply) in [(1, false), (2, true)] {
         let row = reply_row(&inbox, number, "Re: Plan", meeting());
         show(&inbox, &row);
         assert!(repeats(&inbox, &row));
         let [(ben, _), (ana, _)] = meeting();
-        let (id, html) = if of_reply {
-            (i64::from(row.id), ana)
+        let (id, html, now) = if of_reply {
+            // Someone wrote below the quote.
+            let ana = ana.unwrap() + "<p>See you there!</p>";
+            (i64::from(row.id), ana, None)
         } else {
-            (row.thread_id.unwrap(), ben)
+            let ben = ben.unwrap().replace("Wednesday", "Thursday");
+            (row.thread_id.unwrap(), ben, Some(Quotes::Changed))
         };
         let before = opened_message(&inbox, &row);
-        let html = changed(html.unwrap());
         inbox
             .runtime
             .block_on(inbox.core.file_core().db.write(move |conn| {
@@ -4125,7 +4424,7 @@ fn what_was_found_holds_for_the_bodies_that_were_compared() {
             assert_eq!(loaded[0].repeated_end, end);
             assert!(!folds(&loaded[0], &loaded[0].repeated_end));
         }
-        assert!(!repeats(&inbox, &row), "of the reply: {of_reply}");
+        assert_eq!(quoted(&inbox, &row), now, "of the reply: {of_reply}");
     }
 }
 

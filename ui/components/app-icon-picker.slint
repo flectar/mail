@@ -2,6 +2,7 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { AppIcon, AppIconOption, AppIconVariant } from "../app-icon.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { FittingSize } from "fitting-size.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 
 component AppIconChoice inherits FocusVisibleScope {
@@ -48,20 +49,18 @@ component AppIconChoice inherits FocusVisibleScope {
             text: root.option.name;
             color: root.selected ? AppTheme.accent-text : AppTheme.body;
             // A name a little wider than its box gets smaller.
-            font-size: TypeScale.caption * clamp((root.width - 8px) / max(1px, name-width.preferred-width), 0.75, 1);
+            font-size: name-size.fitted;
             font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
         }
-        name-width := Text {
-            x: 0px;
-            y: 0px;
-            visible: false;
+        name-size := FittingSize {
             text: root.option.name;
-            font-size: TypeScale.caption;
-            font-weight: 700;
-            accessible-role: none;
+            size: TypeScale.caption;
+            weight: 700;
+            room: root.width - 8px;
+            least: 0.75;
         }
         choice-hit := TouchArea {
             clicked => { root.pointer-activated(); root.chosen(); }
@@ -110,6 +109,7 @@ export component AppIconPicker inherits Rectangle {
                 font-size: TypeScale.subtitle;
                 font-weight: 700;
                 vertical-alignment: center;
+                wrap: word-wrap;
             }
             Text {
                 height: max(17px, self.preferred-height);

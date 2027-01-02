@@ -745,7 +745,6 @@ fn fill(conn: &Connection, kind: StoreKind) -> std::result::Result<Built, Stop> 
         )
     };
     let page_size = setting("page_size")?;
-    let auto_vacuum = setting("auto_vacuum")?;
     let user_version = setting("user_version")?;
     let application_id = setting("application_id")?;
     // The new file can be made again until it is whole, so SQLite writes it
@@ -755,7 +754,7 @@ fn fill(conn: &Connection, kind: StoreKind) -> std::result::Result<Built, Stop> 
     // writes nothing more until that one ends.
     conn.execute_batch(&format!(
         "PRAGMA main.page_size = {page_size};
-         PRAGMA main.auto_vacuum = {auto_vacuum};
+         PRAGMA main.auto_vacuum = INCREMENTAL;
          PRAGMA main.journal_mode = MEMORY;
          PRAGMA main.synchronous = OFF;
          PRAGMA foreign_keys = OFF;

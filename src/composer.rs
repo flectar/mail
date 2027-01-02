@@ -16,6 +16,9 @@ use slint::SharedString;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use std::rc::Weak;
 
+mod agent_draft;
+#[cfg(all(test, desktop))]
+mod agent_draft_tests;
 mod answered;
 #[cfg(all(test, desktop))]
 mod answered_tests;
@@ -36,6 +39,9 @@ mod kept_drafts_tests;
 mod link_block;
 mod links;
 mod message_spelling;
+mod open_quote;
+#[cfg(all(test, desktop))]
+mod open_quote_tests;
 mod original_text;
 #[cfg(all(test, desktop))]
 mod original_text_tests;
@@ -54,6 +60,9 @@ mod signature_search;
 mod suggestions;
 mod template_from_message;
 mod text_field;
+mod zoom;
+#[cfg(all(test, desktop))]
+mod zoom_tests;
 pub(crate) use answered::{
     Archived, answer_keys, is_offered, not_archived, offer as offer_archive, open_answer_archives,
     sent, takes,
@@ -63,6 +72,7 @@ pub(crate) use kept::{OwnSave, tell_what_came_back};
 pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
 pub(crate) use message_spelling::spelling_changed;
 use message_spelling::{MessageSpelling, apply_spelling_state};
+pub(crate) use open_quote::show_in_replies as show_quote_in_replies;
 use photos::MessagePhotos;
 use plain_text::PlainEdit;
 pub(crate) use reader_reply::*;
@@ -217,6 +227,10 @@ pub(super) struct ComposeSession {
     quote: RefCell<Option<ComposeQuote>>,
     /// Draws the original read-only while it is shown, as the reader does.
     quote_renderer: RefCell<Option<GpuEmailRenderer>>,
+    /// The zoom the original was last painted at.
+    quote_zoom: Cell<f32>,
+    /// The zoom changed while the window was out of sight.
+    zoomed_away: Cell<bool>,
     /// The original could not be drawn, even as text; it is not tried again
     /// until it changes.
     quote_unavailable: Cell<bool>,
@@ -251,6 +265,10 @@ pub(super) struct ComposeSession {
     signature_separator: Cell<bool>,
     /// Whether the signature a draft came with was looked for.
     signature_search: Cell<SignatureSearch>,
+    /// An AI agent wrote the draft, and nobody saved it since.
+    by_agent: Cell<bool>,
+    /// Such a draft hasn't got the account's signature yet.
+    agent_draft: Cell<bool>,
     /// Where the cursor of a saved reply went as it opened, until its signature is looked for.
     reopened_at: Cell<Option<usize>>,
     /// The signature this composer writes, in place of a message.
@@ -262,6 +280,8 @@ pub(super) struct ComposeSession {
     preferences_generation: Cell<u64>,
     /// The account's settings are being read.
     preferences_loading: Cell<bool>,
+    /// The original opens once those are here (open_quote.rs).
+    quote_opens_soon: Cell<bool>,
     /// The copies mail from each of the sending account's identities starts
     /// with, by the identity's address in lowercase (#252).
     copies: RefCell<HashMap<String, AutomaticCopies>>,
@@ -505,6 +525,7 @@ pub(super) fn install(
     });
     COMPOSERS.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&composers)));
     answered::install(app, state, runtime);
+    open_quote::install(app, state, runtime);
     #[cfg(desktop)]
     crate::agents::on_send_review(|draft_id, agent| {
         let posted = slint::invoke_from_event_loop(move || {
@@ -589,6 +610,19 @@ pub(super) fn appearance_changed(app: &AppWindow) {
             }
         }
     });
+}
+
+/// Messages being written show at another zoom, which the main window has already.
+pub(super) fn zoom_changed() {
+    let sessions = with_composers(|composers| composers.sessions.borrow().clone());
+    for session in sessions.unwrap_or_default() {
+        #[cfg(desktop)]
+        if let Host::Window(window) = &*session.host.borrow() {
+            let factor = crate::compose_zoom::factor();
+            window.global::<ComposeZoom>().set_factor(factor);
+        }
+        session.zoomed();
+    }
 }
 
 /// The day or the date formats changed: the date and time fields of the
@@ -1066,6 +1100,7 @@ pub(super) fn main_window_suspended(suspended: bool) {
                 session.render_quote(&host);
             } else if host.ui().get_open() {
                 session.apply_document(&host);
+                session.back_in_sight(&host);
             }
         }
     });
@@ -1093,6 +1128,7 @@ fn new_window(app: &AppWindow) -> Option<Host> {
     copy_appearance(app, &window);
     crate::motion::blink_as_the_system_does(&window);
     crate::form_focus::connect(&window);
+    window.global::<crate::FormFocus>().set_page_has_keys(false);
     // Menus show their keys as this platform names them.
     window
         .global::<crate::KeyboardKeys>()
@@ -1102,6 +1138,9 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         crate::look::apple::show(&window);
         crate::look::apple::serve(&window);
     }
+    window
+        .global::<crate::PopupMenuSpace>()
+        .on_popup_place(crate::popup_place::on_top(&window));
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     crate::installed_fonts::connect(&window);
@@ -1136,7 +1175,7 @@ fn new_window(_app: &AppWindow) -> Option<Host> {
 /// improves the message.
 fn own_text(text: &str, signature: Option<&str>) -> std::ops::Range<usize> {
     let end = signature
-        .and_then(|block| account_mail_preferences::managed_signature(text, block))
+        .and_then(|block| flectar_mail_core::signatures::managed_signature(text, block))
         .or_else(|| text.rfind("\n-- \n"))
         .filter(|at| !text[..*at].trim().is_empty())
         .unwrap_or(text.len());
@@ -1276,7 +1315,6 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_active_image_size(from.get_active_image_size());
     to.set_active_image_alt(from.get_active_image_alt());
     to.set_active_image_width(from.get_active_image_width());
-    to.set_active_image_shown_width(from.get_active_image_shown_width());
     to.set_active_layout(from.get_active_layout());
     to.set_quote(from.get_quote());
     to.set_quote_left_out(from.get_quote_left_out());
@@ -1310,6 +1348,8 @@ fn copy_appearance(app: &AppWindow, window: &ComposerWindow) {
     crate::window_chrome::follow_theme(window.window());
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
+    let hidden = app.global::<ScreenSharing>().get_hidden();
+    window.global::<ScreenSharing>().set_hidden(hidden);
 }
 
 impl Composers {
@@ -1471,6 +1511,8 @@ impl Composers {
             kept: kept::Kept::default(),
             quote: RefCell::default(),
             quote_renderer: RefCell::default(),
+            quote_zoom: Cell::new(1.0),
+            zoomed_away: Cell::new(false),
             quote_unavailable: Cell::new(false),
             left_out_quote: RefCell::default(),
             edited_quote: RefCell::default(),
@@ -1488,11 +1530,14 @@ impl Composers {
             signatures: RefCell::default(),
             signature_separator: Cell::new(true),
             signature_search: Cell::default(),
+            by_agent: Cell::default(),
+            agent_draft: Cell::default(),
             reopened_at: Cell::default(),
             signature_target: RefCell::default(),
             layout_pictures: RefCell::default(),
             preferences_generation: Cell::new(0),
             preferences_loading: Cell::new(false),
+            quote_opens_soon: Cell::new(false),
             copies: RefCell::default(),
             added_copies: RefCell::default(),
             sender_chosen: Cell::new(false),
@@ -2027,6 +2072,9 @@ impl Composers {
         }
         #[cfg(desktop)]
         session.show_window();
+        if quotes {
+            session.open_quote_soon();
+        }
         let images = session.photos.image_bytes(&session.document.borrow());
         if action == "edit_as_new" && images > MAX_COMPOSE_ATTACHMENT_BYTES {
             ui.set_notice(
@@ -2560,6 +2608,7 @@ impl Composers {
                     filename: attachment.filename.clone(),
                     size,
                     _import: None,
+                    _held: None,
                     original: None,
                 }
             })
@@ -2571,6 +2620,18 @@ impl Composers {
         *session.foreign_draft.borrow_mut() = opened.foreign.map(std::sync::Arc::new);
         session.set_quote(&ui, opened.quote);
         session.start_format(opened.plain);
+        let by_agent = draft
+            .draft_id
+            .zip(self.core())
+            .is_some_and(|(draft_id, core)| {
+                self.runtime
+                    .block_on(core.file_core().agent_draft_unchanged(draft_id))
+                    .inspect_err(|error| tracing::warn!(%error, "whether an agent wrote a draft"))
+                    .unwrap_or_default()
+            });
+        if by_agent {
+            session.start_agent_draft();
+        }
         if mode == "draft" {
             let answers = matches!(draft.mode.as_str(), "reply" | "reply_all")
                 && session.foreign_draft.borrow().is_none();
@@ -2615,10 +2676,14 @@ impl Composers {
         session.show_window();
         // A forward saved before all of its original's files were here gets them now.
         if let Some(core) = self.core() {
+            if by_agent {
+                session.quote_for_agent(&core);
+            }
             let (texts, files): (Vec<_>, Vec<_>) =
                 missing_files.into_iter().partition(|file| file.is_text());
             session.attach_originals(&core, files);
             if let Some(text) = texts.into_iter().next() {
+                core.file_core().ask_for_credentials_again();
                 session.go_on_without_text(&core, text);
             }
         }
@@ -2921,9 +2986,12 @@ impl ComposeSession {
         let Some(app) = composers.app.upgrade() else {
             return;
         };
-        let width = ui.get_editor_width();
-        let viewport = ui.get_editor_viewport_height();
-        let scale = view.window.scale_factor();
+        // Laid out in less room and painted larger, as the text above it is.
+        let zoom = crate::compose_zoom::factor();
+        let shown_width = ui.get_editor_width();
+        let width = shown_width / zoom;
+        let viewport = ui.get_editor_viewport_height() / zoom;
+        let scale = view.window.scale_factor() * zoom;
         let mut slot = self.quote_renderer.borrow_mut();
         if slot.is_none() {
             let mut renderer = GpuEmailRenderer::default();
@@ -2973,9 +3041,12 @@ impl ComposeSession {
         let Some(renderer) = slot.as_mut() else {
             return;
         };
+        // With less room to lay it out in, it may be made smaller by as much.
+        renderer.set_least_fit(crate::renderer::MIN_EMAIL_ZOOM / zoom);
+        self.quote_zoom.set(zoom);
         // Content laid out wider, even zoomed out, is scaled down to the
         // editor's width whole rather than squeezed sideways.
-        let top = ui.get_editor_scroll_y() - ui.get_quote_top();
+        let top = (ui.get_editor_scroll_y() - ui.get_quote_top()) / zoom;
         match renderer.render_scaled_to_width(top, width, viewport, scale) {
             Ok(Some(rendered)) => {
                 // Tiles come normalized to the laid-out width.
@@ -2984,14 +3055,16 @@ impl ComposeSession {
                     .into_iter()
                     .map(|tile| ComposeEditorTile {
                         image: tile.image,
-                        y: tile.y * width,
-                        height: tile.height * width,
+                        y: tile.y * shown_width,
+                        height: tile.height * shown_width,
                     })
                     .collect::<Vec<_>>();
                 show_tiles(ui.get_quote_tiles(), tiles, |model| {
                     ui.set_quote_tiles(model)
                 });
-                ui.set_quote_height(width * rendered.height as f32 / rendered.width.max(1) as f32);
+                ui.set_quote_height(
+                    shown_width * rendered.height as f32 / rendered.width.max(1) as f32,
+                );
             }
             Ok(None) => {}
             Err(error) => ui.set_notice(
@@ -3355,6 +3428,7 @@ impl ComposeSession {
             self.render_quote(&host);
         } else if host.ui().get_open() {
             self.apply_document(&host);
+            self.back_in_sight(&host);
         }
     }
 
@@ -3497,9 +3571,9 @@ impl ComposeSession {
     }
 
     fn should_save_on_quit(&self, ui: &ComposerUi<'_>, body: &str) -> bool {
-        // A saved draft is one already, and a message edited as new leaves nothing behind
-        // until something in it changes, its formatting too.
-        if ui.get_mode() == "edit_as_new"
+        // A saved draft is one already. A message edited as new leaves nothing behind until
+        // something in it changes, its formatting too, and an agent's draft stays the agent's.
+        if (ui.get_mode() == "edit_as_new" || self.by_agent.get())
             && self.document.borrow().text() == body
             && let Some(as_opened) = self.host().and_then(|host| self.is_as_opened(&host))
         {
@@ -3668,6 +3742,7 @@ impl ComposeSession {
         if let Some(composers) = self.composers() {
             answer_keys(&host.global(), &composers.app);
         }
+        crate::compose_zoom::attach(&host.global());
         let weak = self.reference();
         ui.on_schedule_send(move || {
             if let Some(session) = weak.upgrade() {
@@ -4057,8 +4132,9 @@ impl ComposeSession {
                 .as_ref()
                 .map_or_else(SharedString::new, |quote| quote.plain.as_str().into()),
         );
-        // A reply's original stays out of the way; a forward is what the
-        // message is about, so it starts open.
+        // A reply's original stays out of the way, unless Settings open it
+        // (open_quote.rs); a forward is what the message is about, so it
+        // starts open.
         ui.set_quote_expanded(quote.as_ref().is_some_and(|quote| quote.forward));
         ui.set_quote_tiles(ModelRc::default());
         ui.set_quote_height(0.0);
@@ -4169,7 +4245,16 @@ impl ComposeSession {
             return;
         };
         self.set_quote(&host.ui(), Some(quote));
+        self.open_reply_quote(&host.ui());
+        if self.by_agent.get() {
+            host.ui().set_quote_expanded(true);
+        }
         self.render_quote(&host);
+        if self.by_agent.get() {
+            // It was left out as the draft opened, and takes its place only now.
+            self.quote_unplaced.set(true);
+            self.place_late_quote();
+        }
         self.refresh_links();
     }
 
@@ -4297,6 +4382,7 @@ impl ComposeSession {
                 &mut self.editor.borrow_mut(),
             );
         }
+        ui.set_view_keeps("".into());
         ui.set_view_stays_at(ui.get_editor_caret_y());
         ui.set_view_shift(ui.get_editor_caret_y() - caret_y);
         ui.set_view_stays(true);
@@ -5181,8 +5267,8 @@ impl ComposeSession {
 
     /// Shows the system's magnifier while a finger drags the selection, as
     /// text fields do for touch: once the finger has left where it pressed,
-    /// at its x on the line it selects, until it lifts. A mouse or touchpad
-    /// drag gets none.
+    /// at its x on the line it selects, until it lifts. Past the end of that
+    /// line it keeps to the last letter. A mouse or touchpad drag gets none.
     fn magnify(
         &self,
         host: &HostRef,
@@ -5207,14 +5293,20 @@ impl ComposeSession {
                 {
                     return;
                 }
-                self.magnifying.set(true);
                 // The caret is the end the finger drags, so its line is the one
                 // the finger selects.
+                let Some((left, right)) = self.editor.borrow().line_ends() else {
+                    return;
+                };
+                self.magnifying.set(true);
                 let ui = host.ui();
                 let line_middle =
                     window_y - y + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
                 let scale = host.window().scale_factor();
-                crate::platform::show_magnifier(window_x * scale, line_middle * scale);
+                crate::platform::show_magnifier(
+                    (window_x - x + x.clamp(left, right)) * scale,
+                    line_middle * scale,
+                );
             }
             "up" | "cancel" => {
                 self.touch_down.set(None);
@@ -5265,6 +5357,9 @@ impl ComposeSession {
         let view = host.view();
         if !view.ui.get_open() || view.suspended {
             return;
+        }
+        if view.ui.get_quote_expanded() {
+            self.quote_opened();
         }
         // The word may be done. Its text still goes into the message as this is called, so the
         // changes that waited for it come right after.
@@ -5504,6 +5599,7 @@ impl ComposeSession {
                 filename,
                 size: metadata.len(),
                 _import: document.import.map(Rc::new),
+                _held: None,
                 original: None,
             };
             // A photo going out shrunk goes in at the size it'll have.
@@ -6574,17 +6670,26 @@ impl ComposeSession {
             if session.preferences_generation.get() != expected {
                 return;
             }
-            session.preferences_loading.set(false);
-            session.apply_preferences(account_id, result);
-            session.take_reply_step();
-            if session.is_under_message() {
-                crate::quick_reply::replies_changed();
-            }
+            session.preferences_loaded(account_id, result);
         })
         .is_err()
         {
             self.preferences_loading.set(false);
             abort.abort();
+        }
+    }
+
+    fn preferences_loaded(
+        self: &Rc<Self>,
+        account_id: i32,
+        result: Result<(Settings, Vec<AccountConfig>, Vec<SenderIdentity>), String>,
+    ) {
+        self.preferences_loading.set(false);
+        self.apply_preferences(account_id, result);
+        self.open_waiting_quote();
+        self.take_reply_step();
+        if self.is_under_message() {
+            crate::quick_reply::replies_changed();
         }
     }
 
@@ -6617,6 +6722,8 @@ impl ComposeSession {
         else {
             return;
         };
+        // What an agent's draft gets is how it opens, not an edit that makes it the user's.
+        let agents_as_opened = self.is_agents_as_opened(&host);
         // How the message starts, before its signature goes in to match.
         self.choose_starting_format(&config.settings);
         // A draft, and a message edited as new, keep their own request.
@@ -6677,6 +6784,9 @@ impl ComposeSession {
         // that is known gives way to that of another account.
         let written = matches!(ui.get_mode().as_str(), "draft" | "edit_as_new");
         if written && self.keeps_opened_signature() {
+            if agents_as_opened {
+                self.opened_whole(&host);
+            }
             return;
         }
         // A cleared composer starts a fresh insertion lifecycle.
@@ -6713,6 +6823,9 @@ impl ComposeSession {
         if below_quote {
             // The original and the signature are how the reply starts, not edits to undo.
             self.document.borrow_mut().forget_history();
+        }
+        if agents_as_opened {
+            self.opened_whole(&host);
         }
     }
 
@@ -6983,7 +7096,7 @@ impl ComposeSession {
         let at = flectar_mail_core::signatures::insertion_point(&body);
         let place = old
             .as_deref()
-            .and_then(|old| account_mail_preferences::managed_signature(&current, old))
+            .and_then(|old| flectar_mail_core::signatures::managed_signature(&current, old))
             .unwrap_or(at);
         // The line goes in where the signature ends the message. Above an original, mail
         // apps would take the original for part of the signature, and leave it out when
@@ -7253,7 +7366,7 @@ mod tests {
         setup_on(current_thread())
     }
 
-    fn current_thread() -> tokio::runtime::Runtime {
+    pub(super) fn current_thread() -> tokio::runtime::Runtime {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
@@ -7273,8 +7386,8 @@ mod tests {
         (setup, received)
     }
 
-    fn setup_with(
-        platform: Windows,
+    pub(super) fn setup_with(
+        platform: impl Platform + 'static,
         documents: Arc<dyn documents::DocumentProvider>,
         runtime: tokio::runtime::Runtime,
     ) -> Setup {
@@ -7327,6 +7440,37 @@ mod tests {
             _runtime: runtime,
             _dir: dir,
         }
+    }
+
+    /// The name shows in the taskbar, which others see on a shared screen.
+    #[test]
+    fn a_window_hidden_from_screen_sharing_is_not_named_by_its_subject() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.set_compose_in_window(true);
+        let sharing = app.global::<ScreenSharing>();
+        let name = |number: usize| {
+            let host = composers.sessions.borrow()[number].host().unwrap();
+            let HostRef::Window(window) = host else {
+                panic!("the message is in the main window");
+            };
+            window.global::<ComposerUi>().set_subject("Plans".into());
+            window.get_name()
+        };
+        app.invoke_open_compose("first@example.com".into());
+        assert_eq!(name(0), "Plans");
+        sharing.set_hidden(true);
+        appearance_changed(&app);
+        assert_eq!(name(0), "Flectar Mail");
+        app.invoke_open_compose("second@example.com".into());
+        assert_eq!(name(1), "Flectar Mail");
+        sharing.set_hidden(false);
+        appearance_changed(&app);
+        assert_eq!([name(0), name(1)], ["Plans", "Plans"]);
     }
 
     /// With "Write in a new window" on, each new message and each draft
@@ -9021,7 +9165,13 @@ mod tests {
         assert!(!main.get_open(), "the main window's composer is free again");
         assert_eq!(main.get_to(), "");
         let popped = first.host().unwrap();
-        assert!(matches!(popped, HostRef::Window(_)));
+        let HostRef::Window(window) = &popped else {
+            panic!("it has no window of its own");
+        };
+        assert!(
+            !window.global::<crate::FormFocus>().get_page_has_keys(),
+            "its buttons take the keyboard"
+        );
         assert!(popped.ui().get_open());
         assert_eq!(
             popped.ui().get_openings(),
@@ -9444,16 +9594,39 @@ mod tests {
         pointer("move", true, 305.0, 9.0);
         assert!(taken().is_empty(), "a finger that stays put shows none");
 
-        pointer("move", true, 60.0, 40.0);
+        pointer("move", true, 40.0, 40.0);
         assert!(
             ui.get_editor_caret_y() > 0.0,
             "the finger is on a later line"
         );
         let scale = host.window().scale_factor();
         let line_middle = 200.0 + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
-        assert_eq!(taken(), vec![Some((160.0 * scale, line_middle * scale))]);
-        pointer("up", true, 60.0, 40.0);
+        assert_eq!(taken(), vec![Some((140.0 * scale, line_middle * scale))]);
+        // Nothing stands that far to the right. The line's last letter shows.
+        pointer("move", true, 500.0, 40.0);
+        let last = 100.0 + ui.get_editor_caret_x();
+        assert!(last < 400.0, "the line is short");
+        assert_eq!(taken(), vec![Some((last * scale, line_middle * scale))]);
+        pointer("up", true, 500.0, 40.0);
         assert_eq!(taken(), vec![None]);
+
+        // After two taps the selection grows by words, and the magnifier still
+        // goes along with the finger.
+        let words = "In internationalization";
+        session.document.borrow_mut().load(words, 0, 0);
+        for kind in ["down", "up", "down"] {
+            pointer(kind, true, 4.0, 4.0);
+        }
+        for x in [40.0, 60.0, 80.0] {
+            pointer("move", true, x, 4.0);
+            let selected = (ui.get_selection_start(), ui.get_selection_end());
+            assert_eq!(selected, (0, words.len() as i32), "at {x}");
+            let line_middle = 200.0 + ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
+            assert_eq!(
+                taken(),
+                vec![Some(((100.0 + x) * scale, line_middle * scale))]
+            );
+        }
     }
 
     pub(super) fn signature(html: &str) -> Signature {

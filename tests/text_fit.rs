@@ -10,7 +10,8 @@
 // subjects and addresses may.
 // Compared with the English layout at the fallback size, a text must not
 // spill out of a surface that held it or overlap its neighbors more, and an
-// input that keeps its width must still show its whole value.
+// input that keeps its width must still show its whole value. Nor may a field
+// cover a text beside it, such as the label of the next one.
 //
 // Build with SLINT_EMIT_DEBUG_INFO=1 to name the offending elements. Set
 // FLECTAR_TEXT_FIT_SNAPSHOTS to a directory to save a render of each state.
@@ -149,6 +150,7 @@ fn calendar(
         calendar_count,
         enabled,
         error: error.into(),
+        error_detail: Default::default(),
         switches_to_jmap: false,
     }
 }
@@ -191,6 +193,10 @@ fn accounts() -> Vec<AccountRow> {
                     true,
                     "Holidays: caldav error: calendar-query: HTTP 403",
                 ),
+                CalendarConnectionRow {
+                    error_detail: "jmap error: CalendarEvent/get failed: requestTooLarge".into(),
+                    ..calendar(5, "jmap", "mail.example.com", "", 3, true, "too_large")
+                },
             ]),
             carddav_connected: true,
             carddav_enabled: true,
@@ -602,7 +608,7 @@ fn apply_fixture(app: &AppWindow) {
             (MailboxRole::Snoozed, SidebarVisibility::IfNotEmpty, true),
             (MailboxRole::Sent, SidebarVisibility::UnderMore, false),
             (MailboxRole::Scheduled, SidebarVisibility::IfNotEmpty, true),
-            (MailboxRole::Archive, SidebarVisibility::UnderMore, false),
+            (MailboxRole::Archive, SidebarVisibility::UnderMore, true),
             (MailboxRole::Spam, SidebarVisibility::UnderMore, true),
             (MailboxRole::Trash, SidebarVisibility::UnderMore, true),
             (MailboxRole::Drafts, SidebarVisibility::Always, true),
@@ -612,6 +618,7 @@ fn apply_fixture(app: &AppWindow) {
                 role,
                 visibility,
                 offers_if_not_empty,
+                offers_never: role == MailboxRole::Starred,
             },
         )
         .to_vec(),
@@ -769,6 +776,8 @@ fn apply_fixture(app: &AppWindow) {
             id: 1,
             account_id: 1,
             group_start: true,
+            list_key: "calendars-mine:1".into(),
+            list_start: true,
             name: "Work".into(),
             account_name: "Alex Morgan".into(),
             email: "alex.morgan@example.com".into(),
@@ -778,6 +787,18 @@ fn apply_fixture(app: &AppWindow) {
             enabled: true,
             is_default: true,
             last_synced: "Synced 2 minutes ago".into(),
+            ..Default::default()
+        },
+        CalendarSourceRow {
+            id: 3,
+            account_id: 1,
+            list_key: "calendars-other:1".into(),
+            list_others: true,
+            list_start: true,
+            name: "Holidays".into(),
+            provider: "CalDAV".into(),
+            read_only: true,
+            enabled: true,
             ..Default::default()
         },
         CalendarSourceRow {
@@ -984,6 +1005,7 @@ fn reset(app: &AppWindow) {
     app.set_custom_oauth_open(false);
     app.set_account_form_open(false);
     app.global::<AppTheme>().set_preset("default".into());
+    app.global::<MailAttachments>().set_above(false);
     app.global::<MailAttachments>().set_rows(model(Vec::new()));
     app.global::<AccountImport>().set_open(false);
     app.global::<FilesUi>().set_transfers_open(false);
@@ -1315,6 +1337,28 @@ fn unsent_reply() -> String {
     format!("{from}, {draft}, Thanks, I added two questions.")
 }
 
+/// A message with files, one with no type of its own, and the button for the
+/// rest of them.
+fn show_attachments(app: &AppWindow, above: bool) {
+    let files = [
+        ("Plan.pdf", "PDF", "2.4 MB"),
+        ("Launch.docx", "DOCX", "88 KB"),
+        ("Notes", "", ""),
+    ];
+    let rows = files.into_iter().cycle().take(12).enumerate();
+    let rows = rows.map(|(index, (name, format, size))| MailAttachment {
+        id: index.to_string().into(),
+        name: name.into(),
+        format: format.into(),
+        size: size.into(),
+        previewable: index == 0,
+        ..Default::default()
+    });
+    let attachments = app.global::<MailAttachments>();
+    attachments.set_above(above);
+    attachments.set_rows(model(rows.collect()));
+}
+
 fn states() -> Vec<State> {
     let mut states = vec![
         state("mail", |_| {}),
@@ -1350,23 +1394,9 @@ fn states() -> Vec<State> {
                 app.set_mail_list_entries(model(entries));
             })
         },
-        state("mail attachments", |app| {
-            app.global::<MailAttachments>().set_rows(model(
-                [
-                    ("Quarterly plan.pdf", "PDF · 2.4 MB"),
-                    ("Launch notes.docx", "Document · 88 KB"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(index, (name, detail))| MailAttachment {
-                    id: index.to_string().into(),
-                    name: name.into(),
-                    detail: detail.into(),
-                    previewable: index == 0,
-                    ..Default::default()
-                })
-                .collect(),
-            ))
+        state("mail attachments", |app| show_attachments(app, false)),
+        state("mail attachments above the text", |app| {
+            show_attachments(app, true)
         }),
         State {
             desktop_only: true,
@@ -2241,6 +2271,9 @@ type Overlaps = BTreeMap<(Instance, Instance), (f32, String, String)>;
 struct Ink {
     instance: Instance,
     backdrop: (usize, Option<ItemRc>),
+    /// The box of the field it is the value or the hint of.
+    field: Option<LogicalRect>,
+    scroll_view: Option<ItemRc>,
     rect: LogicalRect,
     text: String,
 }
@@ -2399,16 +2432,53 @@ fn is_column_head(item: &ItemRc) -> bool {
     false
 }
 
+/// The nearest scroll view around the item.
+fn scroll_view(item: &ItemRc) -> Option<ItemRc> {
+    iter::successors(
+        item.parent_item(ParentItemTraversalMode::StopAtPopups),
+        |item| item.parent_item(ParentItemTraversalMode::StopAtPopups),
+    )
+    .find(|item| item.downcast::<Flickable>().is_some())
+}
+
+/// Whether the text is on the page that the field is on, such as the label of
+/// the next field. What a dialog covers is on another.
+fn beside_field(text: &Ink, field: &Ink) -> bool {
+    let ((text_root, Some(page)), (field_root, Some(field))) = (&text.backdrop, &field.backdrop)
+    else {
+        return false;
+    };
+    text_root == field_root
+        && iter::successors(
+            field.parent_item(ParentItemTraversalMode::StopAtPopups),
+            |item| item.parent_item(ParentItemTraversalMode::StopAtPopups),
+        )
+        .any(|around| around == *page)
+        && scroll_view(field) == text.scroll_view
+}
+
 fn overlaps(inks: &[Ink]) -> Overlaps {
     let mut overlaps = Overlaps::new();
     for (index, ink) in inks.iter().enumerate() {
-        for other in inks[index + 1..]
-            .iter()
-            .filter(|other| other.backdrop == ink.backdrop)
-        {
-            let Some(shared) = ink.rect.intersection(&other.rect) else {
+        for other in &inks[index + 1..] {
+            let same = other.backdrop == ink.backdrop;
+            // A field may not cover a text beside it either, even where its
+            // own text stays clear of it.
+            let (text, field, rect, other_rect) = match (ink.field, other.field) {
+                _ if same => (ink, other, ink.rect, other.rect),
+                (Some(field), _) => (other, ink, field, other.rect),
+                (_, Some(field)) => (ink, other, ink.rect, field),
+                _ => continue,
+            };
+            let Some(shared) = rect.intersection(&other_rect) else {
                 continue;
             };
+            // What lies in the field as a whole belongs to it, such as Cc at the
+            // end of the recipients.
+            let holds = |area: LogicalRect| area.contains_rect(&text.rect);
+            if !same && (!beside_field(text, field) || field.field.is_some_and(holds)) {
+                continue;
+            }
             // A shared strip wider than it is tall is between stacked lines;
             // otherwise the texts are side by side.
             let (depth, allowed) = if shared.height() <= shared.width() {
@@ -2484,6 +2554,8 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
             if !text.input && text.overflow == TextOverflow::Clip {
                 let needed = match text.wrap {
                     TextWrap::NoWrap => width.preferred,
+                    // An address can be of any length, so it breaks anywhere.
+                    _ if text.text.contains('@') => 0.0,
                     _ => width.min,
                 };
                 if geometry.width() + TOLERANCE < needed {
@@ -2540,9 +2612,17 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
                 }
             }
             if let Some(ink) = ink.intersection(&clip_area(item, window)) {
+                let backdrop = backdrop(item);
+                let in_field = field || text.overflow == TextOverflow::Elide && is_hint(item);
+                let field = backdrop
+                    .as_ref()
+                    .filter(|_| in_field)
+                    .and_then(|field| window_rect(field).intersection(&clip_area(field, window)));
                 inks.push(Ink {
                     instance,
-                    backdrop: (root_index, backdrop(item)),
+                    backdrop: (root_index, backdrop),
+                    field,
+                    scroll_view: scroll_view(item),
                     rect: ink,
                     text: text.text.clone(),
                 });

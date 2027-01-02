@@ -95,6 +95,10 @@ impl CredentialStore for MigratingCredentialStore {
         self.previous.ask_again();
         self.previous_unreachable.store(false, Ordering::Relaxed);
     }
+
+    fn repeats_prompts(&self) -> bool {
+        self.current.repeats_prompts() || self.previous.repeats_prompts()
+    }
 }
 
 fn is_absent(error: &CoreError) -> bool {

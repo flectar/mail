@@ -458,6 +458,10 @@ impl CredentialStore for SystemCredentialStore {
     fn ask_again(&self) {
         self.prompts.ask_again();
     }
+
+    fn repeats_prompts(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
 }
 
 #[cfg(test)]

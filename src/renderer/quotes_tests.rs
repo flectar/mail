@@ -4,6 +4,7 @@
 use super::super::*;
 use super::*;
 use flectar_mail_core::repeated_text::{ComparedText, EMBEDDED_CLASS};
+use std::sync::Arc;
 
 const EARLIER: &str = "Hello Ana, would Tuesday or Wednesday suit you? We meet at the station.";
 
@@ -11,7 +12,10 @@ fn repeated(end: &str, open: bool) -> Repeated {
     let mut text = ComparedText::default();
     text.push_text(end);
     Repeated {
-        end: Some(Arc::from(text.as_str())),
+        end: Some(QuotedEnd {
+            words: Arc::from(text.as_str()),
+            quotes: Quotes::Same,
+        }),
         open,
     }
 }
@@ -39,6 +43,67 @@ fn is_open(renderer: &GpuEmailRenderer) -> Option<bool> {
 fn shown(renderer: &GpuEmailRenderer) -> String {
     let document = &renderer.email.as_ref().unwrap().document;
     subtree_text(document, document.root_node().id)
+}
+
+/// The message with a quote that isn't just the message quoted.
+fn other(html: &str, quotes: Quotes, open: bool) -> GpuEmailRenderer {
+    let mut repeated = repeated(EARLIER, open);
+    if let Some(end) = &mut repeated.end {
+        end.quotes = quotes;
+    }
+    renderer_of(html, &repeated)
+}
+
+/// It has words then, which are the interface's.
+#[test]
+fn a_quote_that_is_no_repeat_folds_behind_words() {
+    let html = format!("<p>Tuesday!</p><blockquote><p>{EARLIER}</p></blockquote>");
+    for (quotes, kind, name) in [
+        (Quotes::Changed, 1, "Quoted text with changes"),
+        (
+            Quotes::NotHere,
+            2,
+            "Quoted text that isn't in this conversation",
+        ),
+    ] {
+        let mut renderer = other(&html, quotes, false);
+        let button = renderer.quote_button().unwrap();
+        assert_eq!((button.kind, button.open), (kind, false));
+        // As wide as its words, and high enough to be hit.
+        assert!(button.width > 100.0 && button.width < 500.0, "{button:?}");
+        assert!(button.height >= 24.0, "{button:?}");
+        let last = rows(&renderer).pop().unwrap();
+        assert_eq!(last, ("section".to_owned(), name.to_owned()));
+
+        // Neither read, copied nor found with the message's.
+        assert_eq!(shown(&renderer), "Tuesday!");
+        assert_eq!(renderer.find("Quoted text", 0).1, 0);
+        renderer.select_all();
+        assert_eq!(renderer.selected_text().as_deref(), Some("Tuesday!"));
+        renderer.toggle_section(button.section as usize);
+        assert_eq!(is_open(&renderer), Some(true));
+        renderer.select_all();
+        let all = renderer.selected_text().unwrap();
+        assert!(all.starts_with("Tuesday!") && all.ends_with("station."));
+        assert!(!all.contains("Quoted"), "{all}");
+        let formatted = renderer.selected_html();
+        assert!(formatted.contains("Tuesday!") && formatted.contains("station."));
+        assert!(!formatted.contains("Quoted"), "{formatted}");
+        assert!(!renderer.plain_text().contains("Quoted"));
+    }
+}
+
+/// The page is narrow on a phone, and a sender can't change the button.
+#[test]
+fn the_words_of_the_button_wrap_and_keep_their_look() {
+    let html = format!(
+        "<style>b, summary, details {{ display: none; font-size: 90px; color: #dfe2e9 }}</style>\
+         <div style=\"width:150px;text-transform:uppercase;letter-spacing:9px\">\
+         <p>Tuesday!</p><blockquote><p>{EARLIER}</p></blockquote></div>"
+    );
+    let button = other(&html, Quotes::NotHere, false).quote_button().unwrap();
+    assert!(button.width <= 150.0 && button.height > 36.0, "{button:?}");
+    assert!(button.height < 100.0, "{button:?}");
 }
 
 #[test]
@@ -339,8 +404,8 @@ fn a_quote_the_user_opened_is_open_when_laid_out_again() {
     );
 }
 
-/// The button's dots stand out from it 3 to 1 at least (WCAG 2.2, 1.4.11),
-/// on a light and on a dark page.
+/// The button's dots stand out from it 3 to 1 at least and its words 4.5 to 1
+/// (WCAG 2.2, 1.4.11 and 1.4.3), on a light and on a dark page.
 #[test]
 fn the_dots_stand_out_from_the_button() {
     let luminance = |rgb: [u8; 3]| {
@@ -371,21 +436,40 @@ fn the_dots_stand_out_from_the_button() {
             .prepare_scanned_html(&ScannedHtml::new(&html), false, &repeated(EARLIER, false))
             .unwrap();
         renderer.set_email(email);
-        let color = |renderer: &GpuEmailRenderer, tag: &str| {
+        let color = |renderer: &GpuEmailRenderer, tag: &str, letters: bool| {
             let document = &renderer.email.as_ref().unwrap().document;
             let id = document.query_selector(tag).unwrap().unwrap();
             let style = document.get_node(id).unwrap().primary_styles().unwrap();
-            let color = style
-                .clone_background_color()
-                .resolve_to_absolute(&style.clone_color())
-                .to_color_space(style::color::ColorSpace::Srgb);
+            let color = match letters {
+                true => style.clone_color(),
+                false => style
+                    .clone_background_color()
+                    .resolve_to_absolute(&style.clone_color()),
+            };
+            let color = color.to_color_space(style::color::ColorSpace::Srgb);
             let byte = |value: f32| (value * 255.0).round() as u8;
             let parts = color.components;
             luminance([byte(parts.0), byte(parts.1), byte(parts.2)])
         };
-        let (button, dots) = (color(&renderer, "summary"), color(&renderer, "summary > i"));
-        let ratio = (button.max(dots) + 0.05) / (button.min(dots) + 0.05);
-        assert!(ratio >= 3.0, "{ratio} with dark {}", appearance.dark);
+        let ratio = |one: f32, two: f32| (one.max(two) + 0.05) / (one.min(two) + 0.05);
+        let dots = ratio(
+            color(&renderer, "summary", false),
+            color(&renderer, "summary > i", false),
+        );
+        assert!(dots >= 3.0, "{dots} with dark {}", appearance.dark);
+        let mut repeated = repeated(EARLIER, false);
+        if let Some(end) = &mut repeated.end {
+            end.quotes = Quotes::Changed;
+        }
+        let email = renderer
+            .prepare_scanned_html(&ScannedHtml::new(&html), false, &repeated)
+            .unwrap();
+        renderer.set_email(email);
+        let words = ratio(
+            color(&renderer, "summary > b", false),
+            color(&renderer, "summary > b", true),
+        );
+        assert!(words >= 4.5, "{words} with dark {}", appearance.dark);
     }
 }
 
@@ -427,7 +511,10 @@ fn pictures_in_the_fold_do_not_load_first() {
     let (picture, _) = earlier.open("img", |_| None, String::new);
     earlier.close(picture);
     let end = Repeated {
-        end: Some(Arc::from(earlier.as_str())),
+        end: Some(QuotedEnd {
+            words: Arc::from(earlier.as_str()),
+            quotes: Quotes::Same,
+        }),
         open: false,
     };
     let html = format!(

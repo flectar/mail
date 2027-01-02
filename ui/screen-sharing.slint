@@ -1,0 +1,9 @@
+// Whether the app's windows stay out of screen sharing, recordings and
+// screenshots (#1577, src/screen_sharing.rs).
+export global ScreenSharing {
+    // Only Windows and Android can do it.
+    in property <bool> offered: false;
+    // The switch sets it, and Rust takes it back when the system refuses.
+    in-out property <bool> hidden: false;
+    callback choose(hidden: bool);
+}

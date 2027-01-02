@@ -2654,6 +2654,55 @@ async fn a_folder_stays_while_mail_that_never_left_it_waits_to_move_on() {
     assert_eq!(server.mailboxes(), before);
 }
 
+/// Mail that is on its way into a folder when that is deleted here is still
+/// where it was on the server, so it is shown there again, with its star. One
+/// that the server may have moved can be gone with the folder, and waits for
+/// the next sync to tell.
+#[tokio::test]
+async fn mail_on_its_way_into_a_deleted_folder_is_back_where_it_was() {
+    for tried in [false, true] {
+        let (_temp, core, config, server, [trips, plans]) = plans_in("Trips", 10).await;
+        let moved = moved_to(&core, plans, 5).await;
+        core.perform_action(PerformActionArgs {
+            kind: ActionKind::Star,
+            target: ActionTarget::Messages(vec![plans]),
+            params: None,
+        })
+        .await
+        .unwrap();
+        if tried {
+            core.db
+                .write(move |conn| repo::actions::note_may_have_run(conn, moved))
+                .await
+                .unwrap();
+        }
+        core.delete_folder(5).await.unwrap();
+        assert!(!server.mailboxes().contains_key("Projects"));
+        assert_eq!(outcome(&core, moved).await.0, "cancelled");
+        let shown = core.db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT folder_id, uid, is_starred, relink_pending FROM messages WHERE id = ?1",
+                [plans],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?)
+        });
+        let shown: (i64, Option<i64>, bool, bool) = shown.await.unwrap();
+        let uid = (!tried).then_some(5);
+        assert_eq!(shown, (trips, uid, true, tried), "tried: {tried}");
+
+        let mut session = server.connect().await;
+        run_queue(&core, &config, &mut session).await;
+        drop(session);
+        assert_eq!(
+            server.mailbox("Trips"),
+            [stored(5, "plans@test.dev", &["\\Flagged"])]
+        );
+        // Who deletes that folder now sees what is in it.
+        core.delete_folder(trips).await.unwrap();
+        assert_eq!(folder_of(&core, plans).await, None);
+    }
+}
+
 /// Signing in can take a while. Mail that starts to leave in that time keeps
 /// its folder too.
 #[tokio::test]

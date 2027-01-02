@@ -1571,6 +1571,35 @@ pub(crate) fn server_words(reason: &str) -> Option<&str> {
     (!words.is_empty()).then_some(words)
 }
 
+/// What comes before the type of a refusal that the server didn't describe.
+pub(crate) const REFUSED_CHANGE: &str = "the server refused the change: ";
+
+/// Stands for a change that the server doesn't let the user make, without a
+/// word on it, for the interface to say so (see [`change_text`]).
+pub const NOT_ALLOWED: &str = "not_allowed";
+
+/// Why a change of the account's calendars failed with `error`, for the
+/// user: what the server said of it, [`NOT_ALLOWED`] when it only said
+/// `forbidden` or `accountReadOnly`, and the error text otherwise.
+pub fn change_text(error: &CoreError) -> String {
+    let CoreError::JmapRefused(reason) = error else {
+        return error.to_string();
+    };
+    if let Some(words) = server_words(reason) {
+        return words.to_owned();
+    }
+    let not_allowed = ["forbidden", "accountReadOnly"].iter().any(|kind| {
+        reason
+            .strip_suffix(kind)
+            .is_some_and(|before| before == REFUSED_CHANGE || before.ends_with(" failed: "))
+    });
+    if not_allowed {
+        NOT_ALLOWED.to_owned()
+    } else {
+        reason.clone()
+    }
+}
+
 /// What went wrong in an HTTP exchange, in place of reqwest's generic "error
 /// sending request": no answer in time, or the innermost cause, such as a
 /// refused connection, a failed DNS lookup or an untrusted certificate. A
@@ -1608,6 +1637,31 @@ pub fn supports_mail(client: &Client) -> bool {
 pub(crate) mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn a_refused_change_reads_in_the_servers_words() {
+        let refused = |reason: &str| change_text(&CoreError::JmapRefused(reason.into()));
+        assert_eq!(refused("Not yours to change"), "Not yours to change");
+        assert_eq!(
+            refused("Calendar/set failed: forbidden: Ask the owner"),
+            "Ask the owner"
+        );
+        // Without a word from the server, the interface says it.
+        for unsaid in [
+            "the server refused the change: forbidden",
+            "the server refused the change: accountReadOnly",
+            "Calendar/set failed: accountReadOnly",
+        ] {
+            assert_eq!(refused(unsaid), NOT_ALLOWED, "{unsaid}");
+        }
+        // Another reason isn't a missing right.
+        let quota = "the server refused the change: overQuota";
+        assert_eq!(refused(quota), quota);
+        assert_eq!(
+            change_text(&CoreError::Jmap("the server always keeps it synced".into())),
+            "jmap error: the server always keeps it synced"
+        );
+    }
 
     #[test]
     fn the_longest_hold_comes_from_the_account_capability() {

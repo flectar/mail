@@ -9,8 +9,8 @@
 use super::calendars::{Opened, same_site};
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use super::methods::{
-    self, Changes, Kind, SetAnswer, done, list, objects, page_size, read_changes, set_answer,
-    set_limits, state_after, strings, text, took,
+    self, Changes, Kind, Page, SetAnswer, done, gets_of_changes, list, objects, read_changes,
+    set_answer, set_limits, state_after, strings, text, took,
 };
 use crate::carddav::vcard::Card;
 use crate::db::repo::{
@@ -236,7 +236,7 @@ async fn sync_with(
         account_id,
         c,
         remote,
-        page: page_size(c),
+        page: Page::of(c),
     };
     let mut changed = source.pull().await?;
     let mut tried = HashSet::new();
@@ -475,7 +475,7 @@ struct Source<'a> {
     account_id: i64,
     c: &'a ConnectedClient,
     remote: &'a str,
-    page: usize,
+    page: Page,
 }
 
 impl Source<'_> {
@@ -499,10 +499,16 @@ impl Source<'_> {
             let (changed, _) = self.store_books(self.list_books().await?, true).await?;
             return Ok(self.list_cards().await? || changed);
         };
-        // One request asks for the changes of both.
-        let mut calls = self.change_calls(&BOOKS, &book_state, 0);
-        calls.extend(self.change_calls(&CARDS, &card_state, 3));
-        let mut answers = self.calls(calls).await?.into_iter();
+        // One request asks for the changes of both, again with fewer of
+        // them when their objects are too large to send at once.
+        let mut answers = loop {
+            let mut calls = self.change_calls(&BOOKS, &book_state, 0);
+            calls.extend(self.change_calls(&CARDS, &card_state, 3));
+            let answers = self.calls(calls).await?;
+            if !self.page.smaller_after(gets_of_changes(&answers)) {
+                break answers.into_iter();
+            }
+        };
         let books = read_changes(&BOOKS, &mut answers)?;
         let cards = read_changes(&CARDS, &mut answers)?;
         let (mut changed, widened) = match books {
@@ -735,7 +741,7 @@ impl Source<'_> {
     /// whether that changed the contacts.
     async fn link_duplicates(&self, duplicates: Vec<(Sending, Value)>) -> Result<bool> {
         let mut changed = false;
-        for chunk in duplicates.chunks(self.page) {
+        for chunk in duplicates.chunks(self.page.get()) {
             let conditions = chunk
                 .iter()
                 .filter_map(|(sending, _)| match &sending.kind {
@@ -843,7 +849,7 @@ impl Source<'_> {
     /// A /changes call of `kind` since `since` and gets of what it created
     /// and updated, to go at position `first` of a request.
     fn change_calls(&self, kind: &Kind, since: &str, first: usize) -> Vec<(&'static str, Value)> {
-        methods::change_calls(kind, self.remote, self.page, since, first)
+        methods::change_calls(kind, self.remote, self.page.get(), since, first)
     }
 
     /// Every address book of the account, as changes that leave none out.
@@ -928,8 +934,12 @@ impl Source<'_> {
                 ));
             }
             since = state;
-            let calls = self.change_calls(&CARDS, &since, 0);
-            let mut answers = self.calls(calls).await?.into_iter();
+            let mut answers = loop {
+                let answers = self.calls(self.change_calls(&CARDS, &since, 0)).await?;
+                if !self.page.smaller_after(gets_of_changes(&answers)) {
+                    break answers.into_iter();
+                }
+            };
             changes = match read_changes(&CARDS, &mut answers)? {
                 Some(changes) => changes,
                 None => return Ok(None),
@@ -943,6 +953,8 @@ impl Source<'_> {
     /// Lists every card in pages, starting over when the listing changes
     /// underneath, and removes those the server no longer has. The state
     /// is read first, so changes made while paging come next time.
+    /// A page whose cards are too large to send at once comes again with
+    /// fewer (see [`Page`]).
     async fn list_cards(&self) -> Result<bool> {
         let mut changed = false;
         'restart: for _ in 0..MAX_LISTING_RESTARTS {
@@ -960,8 +972,8 @@ impl Source<'_> {
                 calls.push((
                     "ContactCard/query",
                     json!({
-                        "accountId": self.remote, "position": position, "limit": self.page,
-                        "calculateTotal": true,
+                        "accountId": self.remote, "position": position,
+                        "limit": self.page.get(), "calculateTotal": true,
                     }),
                 ));
                 calls.push((
@@ -971,11 +983,18 @@ impl Source<'_> {
                         "#ids": {"resultOf": query, "name": "ContactCard/query", "path": "/ids"},
                     }),
                 ));
-                let mut answers = self.calls(calls).await?.into_iter();
+                let answers = self.calls(calls).await?;
+                // The state read with the first page stays, as it was read
+                // before the page.
+                let too_large = self.page.smaller_after(answers.last());
+                let mut answers = answers.into_iter();
                 let mut answer = || answers.next().expect("calls answers every call");
                 if state.is_none() {
                     let response = done(answer(), CARDS.get)?;
                     state = Some(text(&response, "state", CARDS.get)?);
+                }
+                if too_large {
+                    continue;
                 }
                 let response = done(answer(), "ContactCard/query")?;
                 let cards = objects(answer(), CARDS.get)?;

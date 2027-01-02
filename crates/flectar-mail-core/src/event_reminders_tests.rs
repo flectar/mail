@@ -1819,3 +1819,34 @@ async fn outlook_is_asked_only_of_reminders_it_may_have_dismissed_or_snoozed_els
         .collect();
     assert_eq!(events, [lunch]);
 }
+
+#[tokio::test]
+async fn a_reminder_dismissed_at_the_wrong_time_shows_at_the_right_one() {
+    let (_tmp, core) = core().await;
+    let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+        SUMMARY:Review\r\nDTSTART;TZID=Pacific Standard Time:20270105T100000\r\n\
+        DTEND;TZID=Pacific Standard Time:20270105T110000\r\n\
+        BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let id = from_server(&core, 1, "a.ics", raw.into()).await;
+    // Stored before the zone was known, on a clock an hour ahead of UTC.
+    let at = |value: &str| crate::calendar::parse_dt(value).unwrap().0;
+    let (wrong, right) = (at("20270105T090000Z"), at("20270105T180000Z"));
+    edit(
+        &core,
+        format!("UPDATE calendar_events SET starts_at = {wrong}, ends_at = {wrong} + {HOUR}"),
+    )
+    .await;
+    assert_eq!(keys(&shown_at(&core, wrong).await.0), [(id, 0)]);
+    core.dismiss_reminder(id, 0).await.unwrap();
+    core.calendar_db
+        .write(|conn| crate::db::repo::calendar::reread_windows_times(conn))
+        .await
+        .unwrap();
+    assert!(shown_at(&core, wrong + MINUTE).await.0.is_empty());
+    assert_eq!(
+        keys(&shown_at(&core, right - 15 * MINUTE).await.0),
+        [(id, 0)]
+    );
+    assert!(shown_at(&core, right).await.0.is_empty());
+}

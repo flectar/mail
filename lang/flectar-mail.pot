@@ -311,6 +311,13 @@ msgid ""
 msgstr ""
 
 #: ui/ai.slint
+#: ui/app.slint
+msgid ""
+"The system keyring is locked or can't be used, so the AI server's key can't "
+"be read or saved. Unlock it and try again."
+msgstr ""
+
+#: ui/ai.slint
 msgid "The server didn't answer as expected. It said: {}"
 msgstr ""
 
@@ -372,6 +379,14 @@ msgid "API key, if the server asks for one"
 msgstr ""
 
 #: ui/ai.slint
+#: ui/components/mail-security-fields.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/translation.slint
+msgid "Leave blank to keep the current one"
+msgstr ""
+
+#: ui/ai.slint
 #: ui/calendars.slint
 #: ui/components/account-mail-preferences.slint
 #: ui/components/composer-actions.slint
@@ -392,6 +407,12 @@ msgstr ""
 
 #: ui/ai.slint
 msgid "The server is ready."
+msgstr ""
+
+#: ui/ai.slint
+#: ui/app.slint
+#: ui/network.slint
+msgid "Saved."
 msgstr ""
 
 #: ui/ai.slint
@@ -924,6 +945,18 @@ msgctxt "title of a collapsible section in a message"
 msgid "Details"
 msgstr ""
 
+#. The name of a button that shows the quote below a reply.
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text with changes"
+msgstr ""
+
+#. The name of a button that shows the quote below a reply.
+#: ui/app.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Quoted text that isn't in this conversation"
+msgstr ""
+
 #: ui/app.slint
 #: ui/components/email-composer.slint
 #: ui/views/mail-reading-pane.slint
@@ -991,6 +1024,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint
+#: ui/components/attachment-cards.slint
 msgid "Open"
 msgstr ""
 
@@ -1037,6 +1071,7 @@ msgstr ""
 #: ui/dialogs/calendar-details-dialog.slint
 #: ui/dialogs/delete-question.slint
 #: ui/views/files-view.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Delete"
 msgstr ""
 
@@ -1047,6 +1082,12 @@ msgstr ""
 
 #: ui/app.slint
 msgid "New mail without sound"
+msgstr ""
+
+#: ui/app.slint
+#: ui/components/sidebar.slint
+#: ui/views/mail-list-pane.slint
+msgid "New email"
 msgstr ""
 
 #: ui/app.slint
@@ -2384,6 +2425,10 @@ msgid "The server kept its default calendar."
 msgstr ""
 
 #: ui/app.slint
+msgid "the server doesn't allow it"
+msgstr ""
+
+#: ui/app.slint
 msgid "Updating download settings…"
 msgstr ""
 
@@ -2770,7 +2815,7 @@ msgid "Calendar update failed: {}"
 msgstr ""
 
 #: ui/app.slint
-msgid "Only events created in Flectar Mail can be deleted."
+msgid "This event can no longer be deleted."
 msgstr ""
 
 #: ui/app.slint
@@ -2944,6 +2989,71 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Event saved in a calendar you've hidden."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of “{}”. Your change is in a copy "
+"on this device."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of “{}”, so what you deleted is "
+"back."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of {0} event. Your change is in a copy "
+"on this device."
+msgid_plural ""
+"The calendar server kept its version of {0} events. Your changes are in "
+"copies on this device."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid ""
+"The calendar server kept its version of {0} event, so what you deleted is "
+"back."
+msgid_plural ""
+"The calendar server kept its version of {0} events, so what you deleted is "
+"back."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid ""
+"“{}” was removed from its calendar on the server. Your change is in a "
+"copy on this device."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"{0} event was removed from its calendar on the server. Your change is in a "
+"copy on this device."
+msgid_plural ""
+"{0} events were removed from their calendars on the server. Your changes are "
+"in copies on this device."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "“{}” no longer has the date you answered, so your answer wasn't saved."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"{0} event no longer has the date you answered, so your answer wasn't saved."
+msgid_plural ""
+"{0} events no longer have the dates you answered, so your answers weren't "
+"saved."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/app.slint
+msgid "{} (conflict copy)"
 msgstr ""
 
 #: ui/app.slint
@@ -3226,6 +3336,12 @@ msgstr ""
 msgid ""
 "Trash wasn't emptied, because mail was moved there in the meantime. Empty "
 "Trash again to delete everything in it."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The mail wasn't deleted, because the mail server can't delete single "
+"messages. Empty Trash to delete everything in it."
 msgstr ""
 
 #: ui/app.slint
@@ -3524,6 +3640,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Could not unblock: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Flectar Mail couldn't be hidden from screen sharing."
 msgstr ""
 
 #: ui/app.slint
@@ -3877,6 +3997,22 @@ msgstr ""
 #: ui/app.slint
 #: ui/device-sync.slint
 msgid "Could not save the file: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not open the file: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The file wasn't opened, because your system takes it for another kind of "
+"file."
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"The file wasn't opened, because your system can't tell what kind of file it "
+"is."
 msgstr ""
 
 #: ui/app.slint
@@ -4389,11 +4525,6 @@ msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgstr ""
 
 #: ui/app.slint
-#: ui/network.slint
-msgid "Saved."
-msgstr ""
-
-#: ui/app.slint
 msgid "Could not save automatic replies: {}"
 msgstr ""
 
@@ -4728,6 +4859,7 @@ msgstr ""
 #: ui/components/workspace-navigation.slint
 #: ui/dialogs/settings-dialog.slint
 #: ui/menu-bar.slint
+#: ui/reader-window.slint
 #: ui/tray.slint
 #: ui/views/onboarding-view.slint
 msgid "Flectar Mail"
@@ -4804,6 +4936,10 @@ msgstr ""
 
 #: ui/app.slint
 msgid "Permanently delete the selected conversations from Trash?"
+msgstr ""
+
+#: ui/app.slint
+msgid "Permanently delete this message from Trash?"
 msgstr ""
 
 #: ui/app.slint
@@ -5033,6 +5169,7 @@ msgstr ""
 #: ui/components/agent-access-page.slint
 #: ui/components/email-composer.slint
 #: ui/components/selectable-text.slint
+#: ui/components/text-menu.slint
 #: ui/device-sync.slint
 #: ui/dialogs/oauth-setup-dialog.slint
 #: ui/menu-bar.slint
@@ -5753,6 +5890,10 @@ msgstr ""
 #: ui/dialogs/calendar-subscription-dialog.slint
 #: ui/dialogs/settings-dialog.slint
 msgid "Sign-in required"
+msgstr ""
+
+#: ui/components/account-calendars.slint
+msgid "Some events are too large for the server to send."
 msgstr ""
 
 #: ui/components/account-calendars.slint
@@ -6602,6 +6743,66 @@ msgstr ""
 msgid "Some desktops update the launcher icon after you sign in again."
 msgstr ""
 
+#: ui/components/attachment-cards.slint
+#: ui/components/composer-actions.slint
+msgctxt "an attached file without an extension, in capitals like PDF"
+msgid "FILE"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/components/composer-actions.slint
+msgctxt "an attached file's format, such as PDF, then its size"
+msgid "{0} · {1}"
+msgstr ""
+
+#. Under an Outlook message file, which opens as the message it holds.
+#: ui/components/attachment-cards.slint
+msgid "Open to see the message inside."
+msgstr ""
+
+#. Under a winmail.dat attachment, which opens as the files inside it.
+#: ui/components/attachment-cards.slint
+msgid "Open to see the files inside."
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/dialogs/attachment-preview-dialog.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/files-view.slint
+msgid "Download"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/views/mail-list-pane.slint
+msgid "{n} more file"
+msgid_plural "{n} more files"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/attachment-cards.slint
+#: ui/dialogs/settings-dialog.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Attachments"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/components/sidebar.slint
+msgid "Less"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+#: ui/views/files-view.slint
+msgid "Preview"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+msgid "Save as…"
+msgstr ""
+
+#: ui/components/attachment-cards.slint
+msgid "Save all"
+msgstr ""
+
 #: ui/components/calendar-agenda.slint
 msgid "Filter calendars · {} hidden"
 msgstr ""
@@ -6974,6 +7175,7 @@ msgstr ""
 
 #: ui/components/calendar-editor-extras.slint
 #: ui/components/sidebar.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Categories"
 msgstr ""
 
@@ -7137,7 +7339,7 @@ msgid "Select {}"
 msgstr ""
 
 #: ui/components/calendar.slint
-msgid "MY CALENDARS"
+msgid "CALENDARS"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -7146,6 +7348,16 @@ msgstr ""
 
 #: ui/components/calendar.slint
 msgid "Subscriptions"
+msgstr ""
+
+#. The heading above those that others share, and holidays and the like.
+#: ui/components/calendar.slint
+msgid "Other calendars"
+msgstr ""
+
+#. The heading above an account's calendars that are the user's own.
+#: ui/components/calendar.slint
+msgid "My calendars"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -7294,11 +7506,11 @@ msgid "Delete this event"
 msgstr ""
 
 #: ui/components/calendar.slint
-msgid "Delete event"
+msgid "Delete all events"
 msgstr ""
 
 #: ui/components/calendar.slint
-msgid "Delete all events"
+msgid "Delete event"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -7655,16 +7867,6 @@ msgid "Redo"
 msgstr ""
 
 #: ui/components/composer-actions.slint
-msgctxt "an attached file's format, such as PDF, then its size"
-msgid "{0} · {1}"
-msgstr ""
-
-#: ui/components/composer-actions.slint
-msgctxt "an attached file without an extension, in capitals like PDF"
-msgid "FILE"
-msgstr ""
-
-#: ui/components/composer-actions.slint
 msgid "Remove attachment"
 msgstr ""
 
@@ -7807,6 +8009,25 @@ msgstr ""
 
 #: ui/components/composer-actions.slint
 msgid "Find and replace…"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/components/zoom-controls.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+msgid "Zoom in"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/components/zoom-controls.slint
+#: ui/menu-bar.slint
+#: ui/shortcuts.slint
+msgid "Zoom out"
+msgstr ""
+
+#: ui/components/composer-actions.slint
+#: ui/components/zoom-controls.slint
+msgid "Reset zoom ({}%)"
 msgstr ""
 
 #: ui/components/composer-actions.slint
@@ -8242,11 +8463,13 @@ msgid "Alt text…"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 msgid "Cut"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 msgid "Paste"
 msgstr ""
@@ -8258,6 +8481,7 @@ msgstr ""
 
 #: ui/components/email-composer.slint
 #: ui/components/selectable-text.slint
+#: ui/components/text-menu.slint
 #: ui/menu-bar.slint
 #: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
@@ -8273,10 +8497,12 @@ msgid "No dictionaries installed"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Hide the quoted message"
 msgstr ""
 
 #: ui/components/email-composer.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Show the quoted message"
 msgstr ""
 
@@ -8391,6 +8617,7 @@ msgstr ""
 
 #: ui/components/email-link-context-area.slint
 #: ui/dialogs/company-directory-dialog.slint
+#: ui/views/mail-list-pane.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Copy link"
 msgstr ""
@@ -9021,11 +9248,6 @@ msgstr ""
 
 #: ui/components/mail-security-fields.slint
 msgid "SMTP password"
-msgstr ""
-
-#: ui/components/mail-security-fields.slint
-#: ui/dialogs/settings-dialog.slint
-msgid "Leave blank to keep the current one"
 msgstr ""
 
 #: ui/components/mail-security-fields.slint
@@ -9727,6 +9949,13 @@ msgid ""
 "device."
 msgstr ""
 
+#. Stands in a list with Always, If not empty and Under More.
+#: ui/components/settings-components.slint
+#: ui/components/sidebar-controls.slint
+msgctxt "when the sidebar shows a mailbox"
+msgid "Never"
+msgstr ""
+
 #: ui/components/settings-components.slint
 #: ui/components/sidebar-controls.slint
 #: ui/dialogs/settings-dialog.slint
@@ -9912,11 +10141,6 @@ msgid "Hide until the next version"
 msgstr ""
 
 #: ui/components/sidebar.slint
-#: ui/views/mail-list-pane.slint
-msgid "New email"
-msgstr ""
-
-#: ui/components/sidebar.slint
 msgid "Add an account"
 msgstr ""
 
@@ -9999,10 +10223,6 @@ msgstr ""
 
 #: ui/components/sidebar.slint
 msgid "{} label, {} account"
-msgstr ""
-
-#: ui/components/sidebar.slint
-msgid "Less"
 msgstr ""
 
 #: ui/components/sidebar.slint
@@ -10265,6 +10485,14 @@ msgstr ""
 msgid "Revert"
 msgstr ""
 
+#: ui/components/thread-count.slint
+msgid "Collapse conversation"
+msgstr ""
+
+#: ui/components/thread-count.slint
+msgid "Expand conversation"
+msgstr ""
+
 #: ui/components/time-field.slint
 msgid "Enter a time such as {}"
 msgstr ""
@@ -10298,23 +10526,7 @@ msgid "Close tabs to the right"
 msgstr ""
 
 #: ui/components/zoom-controls.slint
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
-msgid "Zoom out"
-msgstr ""
-
-#: ui/components/zoom-controls.slint
-msgid "Reset zoom ({}%)"
-msgstr ""
-
-#: ui/components/zoom-controls.slint
 msgid "Zoom percentage"
-msgstr ""
-
-#: ui/components/zoom-controls.slint
-#: ui/menu-bar.slint
-#: ui/shortcuts.slint
-msgid "Zoom in"
 msgstr ""
 
 #: ui/components/zoom-controls.slint
@@ -11021,13 +11233,6 @@ msgid "Connect"
 msgstr ""
 
 #: ui/dialogs/attachment-preview-dialog.slint
-#: ui/dialogs/settings-dialog.slint
-#: ui/views/files-view.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Download"
-msgstr ""
-
-#: ui/dialogs/attachment-preview-dialog.slint
 #: ui/views/files-view.slint
 msgid "Loading preview…"
 msgstr ""
@@ -11231,6 +11436,16 @@ msgstr ""
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "The calendars of {} are read-only, so new events can't be saved to them."
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid ""
+"The calendars of these accounts are read-only, so new events can't be saved "
+"to them:"
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
@@ -12768,11 +12983,6 @@ msgid "Open Storage to calculate local usage."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-#: ui/views/mail-reading-pane.slint
-msgid "Attachments"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
 msgid "Databases"
 msgstr ""
 
@@ -12949,6 +13159,22 @@ msgid "After 5 seconds"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Open the next message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Open the previous message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Open the next unread message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Go back to the list"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 #: ui/shortcuts.slint
 msgid "Mark as read or unread"
 msgstr ""
@@ -12981,6 +13207,14 @@ msgstr ""
 #: ui/dialogs/settings-dialog.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Reader mode"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Below the message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Above the message"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13257,6 +13491,10 @@ msgid "Interface text size"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Toolbar buttons"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Corners"
 msgstr ""
 
@@ -13277,6 +13515,10 @@ msgstr ""
 msgid ""
 "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled "
 "archive spam junk trash drafts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Show the Categories section"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13310,6 +13552,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Mark messages as read"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "After deleting or archiving"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13388,6 +13634,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Reply under the open message"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Show the quoted message in replies"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13497,6 +13747,16 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Download location"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Hide from screen sharing"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Keeps Flectar Mail out of screenshots, recordings and remote control too. "
+"Your system doesn't guarantee this."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13712,10 +13972,13 @@ msgid "Apple shows the app in the style of macOS and iOS."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
-msgid "Choose the background and text colors used to read messages."
+msgid ""
+"Choose the background and text colors used to read messages. Original keeps "
+"the sender's colors."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Follow app theme"
 msgstr ""
 
@@ -13772,6 +14035,22 @@ msgid "Largest"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Show names beside the icons where there is room."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Icons only"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Names on the main buttons"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Names on all buttons"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "How round buttons, fields, cards and menus are."
 msgstr ""
 
@@ -13792,6 +14071,10 @@ msgstr ""
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Hiding it changes only the sidebar. Mail stays in its categories."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13840,8 +14123,18 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"What shows when the message you're reading leaves the list, also when you "
+"move it, snooze it or mark it as spam."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "How messages show when you open them. Each one can switch to plain text or "
 "back in its menu."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Where files show when you read a message."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13880,8 +14173,9 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
-"Includes sender icons and tracking pixels. When off, images load "
-"automatically only in mail from your allowed senders."
+"Leaves out mail in Spam and from blocked senders. Includes sender icons and "
+"tracking pixels. When off, images load automatically only in mail from your "
+"allowed senders."
 msgstr ""
 
 #. "utm_source" is part of web addresses; it stays as it is.
@@ -13919,6 +14213,10 @@ msgstr ""
 msgid ""
 "New messages, replies, forwards and drafts open in a window of their own, so "
 "your mail stays in view."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Replies start with the quoted message open, as forwards do."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -14081,6 +14379,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Remove from Windows"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Privacy"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -15067,10 +15369,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Meet the people who have contributed on GitHub"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Privacy"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -16143,6 +16441,21 @@ msgstr ""
 msgid "Pick date and time"
 msgstr ""
 
+#. Asked before a meeting is deleted. "Its" and "it" are the meeting.
+#: ui/event-deletion.slint
+msgid "Its guests will be told that it's cancelled."
+msgstr ""
+
+#. Asked before a meeting is deleted. Nobody tells its guests.
+#: ui/event-deletion.slint
+msgid "Its guests won't be told that it's cancelled."
+msgstr ""
+
+#. Asked before a meeting is deleted. Only its server knows.
+#: ui/event-deletion.slint
+msgid "Its guests may be told that it's cancelled."
+msgstr ""
+
 #: ui/event-reminders.slint
 msgid "At the time of the event"
 msgstr ""
@@ -16627,6 +16940,7 @@ msgid "Archive"
 msgstr ""
 
 #: ui/mailbox-words.slint
+#: ui/views/mail-reading-pane.slint
 msgid "Spam"
 msgstr ""
 
@@ -16818,6 +17132,12 @@ msgid "Copy to…"
 msgstr ""
 
 #: ui/menu-bar.slint
+#: ui/shortcuts.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Open in browser"
+msgstr ""
+
+#: ui/menu-bar.slint
 #: ui/views/mail-reading-pane.slint
 msgid "Show message source"
 msgstr ""
@@ -16948,8 +17268,8 @@ msgstr ""
 
 #: ui/network.slint
 msgid ""
-"The password can't be saved, as the system's password storage isn't "
-"available."
+"The system keyring is locked or can't be used, so the proxy's password can't "
+"be read or saved. Unlock it and try again."
 msgstr ""
 
 #: ui/network.slint
@@ -17364,6 +17684,12 @@ msgstr ""
 
 #: ui/translation.slint
 msgid "Parts of this message weren't translated."
+msgstr ""
+
+#: ui/translation.slint
+msgid ""
+"The system keyring is locked or can't be used, so the translation service's "
+"key can't be read or saved. Unlock it and try again."
 msgstr ""
 
 #: ui/translation.slint
@@ -17936,10 +18262,6 @@ msgid "Open folder"
 msgstr ""
 
 #: ui/views/files-view.slint
-msgid "Preview"
-msgstr ""
-
-#: ui/views/files-view.slint
 msgid "Details"
 msgstr ""
 
@@ -18246,12 +18568,6 @@ msgid "Download {}"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
-msgid "{n} more file"
-msgid_plural "{n} more files"
-msgstr[0] ""
-msgstr[1] ""
-
-#: ui/views/mail-list-pane.slint
 msgid "{n} older unread message is only on the server."
 msgid_plural "{n} older unread messages are only on the server."
 msgstr[0] ""
@@ -18397,6 +18713,10 @@ msgid "Profile: {}"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
+msgid "Message {} of {}"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
 msgid "{} messages"
 msgstr ""
 
@@ -18416,10 +18736,6 @@ msgstr ""
 #: ui/views/mail-list-pane.slint
 msgctxt "conversation"
 msgid "Ignored"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "{} messages in this conversation"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
@@ -18449,6 +18765,11 @@ msgstr ""
 
 #: ui/views/mail-list-pane.slint
 msgid "No mail on this device matches."
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
+#: ui/views/mail-reading-pane.slint
+msgid "Find mail from this sender"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
@@ -18557,10 +18878,6 @@ msgid "Print message"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Open in browser"
-msgstr ""
-
-#: ui/views/mail-reading-pane.slint
 msgid "Show rendered message"
 msgstr ""
 
@@ -18585,11 +18902,11 @@ msgid "Repair text encoding"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Use message appearance"
+msgid "Show original colors"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
-msgid "Show original colors"
+msgid "Use message appearance"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
@@ -18638,6 +18955,30 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Create rule…"
+msgstr ""
+
+#. Stands beside the button's icon, so as short as possible.
+#: ui/views/mail-reading-pane.slint
+msgctxt "a button in the toolbar"
+msgid "Reply"
+msgstr ""
+
+#. Stands beside the button's icon, so as short as possible.
+#: ui/views/mail-reading-pane.slint
+msgctxt "a button in the toolbar"
+msgid "Reply all"
+msgstr ""
+
+#. Stands beside the button's icon, so as short as possible.
+#: ui/views/mail-reading-pane.slint
+msgctxt "a button in the toolbar"
+msgid "Forward"
+msgstr ""
+
+#. Stands beside the button's icon, so as short as possible.
+#: ui/views/mail-reading-pane.slint
+msgctxt "a button in the toolbar"
+msgid "Archive"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint
@@ -18784,16 +19125,6 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Link: {}"
-msgstr ""
-
-#. Under an Outlook message file, which opens as the message it holds.
-#: ui/views/mail-reading-pane.slint
-msgid "Open to see the message inside."
-msgstr ""
-
-#. Under a winmail.dat attachment, which opens as the files inside it.
-#: ui/views/mail-reading-pane.slint
-msgid "Open to see the files inside."
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

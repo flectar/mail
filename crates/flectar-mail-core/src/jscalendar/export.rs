@@ -1249,8 +1249,10 @@ fn description(event: &Map<String, Value>, ical: &Ical, out: &mut Component) {
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    // The text the event editor pairs with a formatted description, or it
+    // would take the formatted one for stale.
     let plain = if essence == "text/html" {
-        crate::mime::html_to_text(description)
+        crate::mime::html_description(description).trim().to_owned()
     } else {
         description.to_owned()
     };

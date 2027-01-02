@@ -342,7 +342,7 @@ impl Menus {
                 let app = front.main()?;
                 let windows = app.global::<ReaderWindows>();
                 let row = app.global::<MenuCommands>().get_cursor_row();
-                let row = if row >= 0 {
+                let row = if row != -1 {
                     row
                 } else {
                     front.reader()?;
@@ -351,7 +351,8 @@ impl Menus {
                         .upgrade()?
                         .try_borrow()
                         .ok()?
-                        .selected_id?
+                        .marked_row()?
+                        .id
                 };
                 when(windows.get_available(), move || {
                     app.global::<ReaderWindows>().invoke_open(row);
@@ -458,7 +459,18 @@ impl Menus {
                 .map(|command| command.checked(current))
             }
             "zoom-in" | "zoom-out" | "zoom-reset" => {
-                let reader = front?.reader()?;
+                let front = front?;
+                let reader = front.reader();
+                let replying = reader
+                    .as_ref()
+                    .is_some_and(|reader| reader.global::<QuickReply>().get_focused());
+                if replying || front.composer().is_some() {
+                    let action = name.to_owned();
+                    return when(crate::compose_zoom::can(name), move || {
+                        crate::compose_zoom::change(&action);
+                    });
+                }
+                let reader = reader?;
                 let command = slint::SharedString::from(name);
                 when(true, move || reader.email().invoke_command(command))
             }
@@ -553,6 +565,14 @@ impl Menus {
             }
             "toggle-read" | "toggle-star" | "move-to" | "copy-to" | "archive" | "spam"
             | "trash" => self.target(front?)?.command(name),
+            "open-in-browser" => {
+                let reader = front?.reader()?;
+                let can = app.get_browser_supported() && !reader.ui().get_selected_is_draft();
+                when(can, move || match &reader {
+                    ReaderRef::Main(app) => app.invoke_open_message_in_browser(),
+                    ReaderRef::Window { window, .. } => window.invoke_open_message_in_browser(),
+                })
+            }
             "message-source" => {
                 let reader = front?.reader()?;
                 let shown = reader.global::<MessageSource>().get_shown();
@@ -581,14 +601,14 @@ impl Menus {
             let mail = mail.try_borrow().ok()?;
             let cursor = app.global::<MenuCommands>().get_cursor_row();
             let checked = app.get_mail_selection_count() > 0;
-            let rows: Vec<_> = mail
-                .messages
-                .iter()
-                .filter(|row| match checked {
-                    true => mail.checked_ids.contains(&row.id),
-                    false => row.id == cursor,
-                })
-                .collect();
+            let rows: Vec<_> = match checked {
+                true => {
+                    let rows = mail.messages.iter();
+                    rows.filter(|row| mail.checked_ids.contains(&row.id))
+                        .collect()
+                }
+                false => mail.listed_row(cursor).into_iter().collect(),
+            };
             if let Some(first) = rows.first() {
                 let limits = match checked {
                     true => mail.selected_limits(),
@@ -652,7 +672,7 @@ impl Menus {
     }
 
     fn list_has_the_keys(&self, app: &AppWindow) -> bool {
-        app.global::<MenuCommands>().get_cursor_row() >= 0
+        app.global::<MenuCommands>().get_cursor_row() != -1
     }
 }
 
@@ -785,6 +805,7 @@ const CHOSEN_KEYS: &[&str] = &[
     "spam",
     "trash",
     "message-source",
+    "open-in-browser",
 ];
 
 /// The keys these items have in every Mac app. Without tabs Command-W closes
@@ -865,6 +886,7 @@ fn folders_have_keys(front: &Front, id: &str) -> bool {
             | "spam"
             | "trash"
             | "message-source"
+            | "open-in-browser"
             | "save-eml"
             | "select-all"
     );

@@ -24,6 +24,7 @@ slint::slint! {
     #[library_path(look) = "ui/looks/flectar"]
     import { MailView } from "../ui/views/mail-view.slint";
     export { EmailReader, OpenMessages, ThreadMessageRow } from "../ui/models.slint";
+    export { MessageColors } from "../ui/message-colors.slint";
     export { ReaderUi } from "../ui/reader-ui.slint";
 
     export component OpenMessagesHarness inherits Window {
@@ -536,4 +537,84 @@ fn the_narrowest_toolbar_keeps_its_buttons_inside() {
         assert!(end <= width as f32 - 7.5, "{end} at {width}");
     }
     assert!(!h.buttons(&[CONTINUE]).is_empty());
+}
+
+/// The colors' button says what it does to the message, whichever way
+/// messages open.
+#[test]
+fn the_colors_button_names_the_other_colors() {
+    const APP: &str = "Follow app theme";
+    const SENDER: &str = "Show original colors";
+    const SETTING: &str = "Use message appearance";
+    let h = Harness::new((1640, 600), 1.0, 0);
+    h.ui.global::<EmailReader>().set_available(true);
+    h.settle();
+    let colors = h.ui.global::<MessageColors>();
+    let named = || {
+        let found = h.buttons(&[APP, SENDER, SETTING]);
+        found.into_iter().map(|(name, ..)| name).collect::<Vec<_>>()
+    };
+    for (preference, first, then) in [
+        ("system", SENDER, SETTING),
+        ("light", SENDER, SETTING),
+        ("dark", SENDER, SETTING),
+        ("original", APP, SENDER),
+    ] {
+        colors.set_preference(preference.into());
+        h.settle();
+        assert_eq!(named(), [first], "{preference}");
+        h.click(first);
+        assert_eq!(colors.get_original(), preference != "original");
+        assert_eq!(named(), [then], "{preference}, switched");
+        h.click(then);
+        assert_eq!(named(), [first], "{preference}, switched back");
+    }
+}
+
+/// Behind a message lies its own background, where it isn't painted yet and
+/// under the placeholder of one that still loads, so no other color shows
+/// before or between its parts.
+#[test]
+fn a_messages_own_background_lies_behind_it() {
+    let h = Harness::new(WIDE, 1.0, 1);
+    // The message kept open is as tall as its body, with no room below it.
+    let rows = [false, true].map(|open| ThreadMessageRow {
+        index: i32::from(open),
+        selected: !open,
+        open,
+        body_aspect: if open { 8.0 } else { 0.0 },
+        ..Default::default()
+    });
+    let rows = ModelRc::new(VecModel::from(rows.to_vec()));
+    h.ui.global::<ReaderUi>().set_thread_messages(rows);
+    h.settle();
+    let colors = h.ui.global::<MessageColors>();
+    let pixel = || {
+        let at = (450 * WIDE.0 + 1150) as usize;
+        h.window.request_redraw();
+        h.draw(500)[at]
+    };
+    let is = |color: slint::Color| Rgb8Pixel::new(color.red(), color.green(), color.blue());
+    let reader = h.ui.global::<EmailReader>();
+    let schemes = |place: &str| {
+        for scheme in ["dark", "original"] {
+            colors.set_preference(scheme.into());
+            h.settle();
+            let background = is(colors.get_background());
+            assert_eq!(pixel(), background, "{scheme}, {place}");
+            if place == "open" {
+                reader.set_body_pending(true);
+                h.settle();
+                assert_eq!(pixel(), background, "{scheme}, still loading");
+                reader.set_body_pending(false);
+            }
+        }
+    };
+    schemes("open");
+    // Where only the message kept open is in view.
+    let top = h.body_top(1);
+    while h.view.get().0 < top + 200.0 {
+        h.wheel(-100.0);
+    }
+    schemes("kept open");
 }

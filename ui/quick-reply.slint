@@ -4,6 +4,7 @@ import { Select } from "components/select.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { Icons } from "look.slint";
 import { SendAndArchive } from "send-and-archive.slint";
+import { ComposeZoom } from "compose-zoom.slint";
 import { TypeScale } from "typography.slint";
 
 // The reply written under the open message (src/quick_reply.rs).
@@ -165,6 +166,9 @@ export component QuickReplyCard inherits Rectangle {
                     if field.has-text && !QuickReply.sending { QuickReply.send(); }
                     return accept;
                 }
+                if field.has-focus && ComposeZoom.takes-key(event) {
+                    return accept;
+                }
                 if event.text == Key.Escape && field.has-focus {
                     root.left();
                     return accept;
@@ -268,7 +272,8 @@ export component QuickReplyCard inherits Rectangle {
                 field := TextEdit {
                     // Four lines, between the 10px that a field keeps above its text
                     // and under it. A part of a pixel would bring up a scrollbar.
-                    height: round((6.4 * TypeScale.body + 20px) / 1px) * 1px;
+                    height: round((6.4 * self.font-size + 20px) / 1px) * 1px;
+                    font-size: TypeScale.body * ComposeZoom.factor;
                     flat: true;
                     read-only: !QuickReply.ready || QuickReply.sending;
                     text <=> QuickReply.written;

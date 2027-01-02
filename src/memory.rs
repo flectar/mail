@@ -154,11 +154,16 @@ thread_local! {
 #[cfg(desktop)]
 static USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// When a window was last used, or [`unused_for`] first asked.
+#[cfg(desktop)]
+static LAST_USED: Mutex<Option<Instant>> = Mutex::new(None);
+
 /// A window's event, other than a repaint: what it freed is returned once the
 /// windows go still, and what was read for it can fill the page caches.
 #[cfg(desktop)]
 pub(crate) fn window_used() {
     USED.store(true, std::sync::atomic::Ordering::Relaxed);
+    *LAST_USED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     release_free_heap_when_idle();
 }
 
@@ -172,6 +177,20 @@ pub(crate) fn take_used() -> bool {
     #[cfg(not(desktop))]
     {
         true
+    }
+}
+
+/// How long no window was used: no key, no click, no touch and no move of the
+/// pointer. `None` on phones, for the reason [`take_used`] gives.
+pub(crate) fn unused_for() -> Option<Duration> {
+    #[cfg(desktop)]
+    {
+        let mut last = LAST_USED.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(last.get_or_insert_with(Instant::now).elapsed())
+    }
+    #[cfg(not(desktop))]
+    {
+        None
     }
 }
 
@@ -393,7 +412,7 @@ mod tests {
     use super::{
         DISPATCH_CRITICAL, DISPATCH_NORMAL, DISPATCH_WARN, MemoryPressure, REPEAT_INTERVAL,
         UI_IDLE, UI_IDLE_DELAY, dispatch_pressure, on_ui_idle, release_free_heap_when_idle,
-        should_handle, take_used, window_used,
+        should_handle, take_used, unused_for, window_used,
     };
     use std::{
         cell::Cell,
@@ -497,6 +516,13 @@ mod tests {
         window_used();
         assert!(pending());
         assert!(take_used() && !take_used());
+
+        let rested = Duration::from_millis(20);
+        std::thread::sleep(rested);
+        assert!(unused_for().unwrap() >= rested);
+        let before = Instant::now();
+        window_used();
+        assert!(unused_for().unwrap() <= before.elapsed());
     }
 
     /// Where the kernel keeps its huge page settings.

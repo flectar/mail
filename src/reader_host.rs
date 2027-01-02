@@ -102,6 +102,16 @@ pub(crate) fn row(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMes
     }
 }
 
+/// What the actions of a reader take: its conversation's row, or the message
+/// of it that the main window's list has marked.
+pub(crate) fn marked_row(state: &RefCell<InboxState>, key: ReaderKey) -> Option<MailMessage> {
+    match key {
+        ReaderKey::Main => state.borrow().marked_row().cloned(),
+        #[cfg(desktop)]
+        ReaderKey::Window(_) => row(state, key),
+    }
+}
+
 /// The mailbox a reader's conversation is in, as moving it counts it: the
 /// list's, or the one a window's conversation was opened from. A search that
 /// looks in every folder says of none.

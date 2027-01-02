@@ -6,8 +6,8 @@ use flectar_mail::{
     AccountRow, AgentAccess, Ai, AppWindow, CalendarDescription, CalendarEditorCalendars,
     CalendarEditorForm, CalendarEditorTarget, CalendarSubscriptionRow, CalendarSubscriptions,
     ComposerUi, EmailRow, InstalledFonts, LocalizedMessage, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, SearchChoice, SwipeSettings, SystemNotifications, TabRow,
-    TabsUi,
+    MailNavigationTarget, MessageColors, MotionSettings, OpenQuote, ScreenSharing, SearchChoice,
+    SidebarViewsUi, SwipeSettings, SystemNotifications, TabRow, TabsUi, ToolbarNames,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
@@ -793,6 +793,40 @@ fn composing_offers_the_installed_fonts() {
     app.hide().unwrap();
 }
 
+/// Message appearance has the sender's own colors as its last choice, and
+/// shows it once it is chosen.
+#[test]
+fn message_appearance_offers_the_original_colors() {
+    let (app, window) = window(1320, 800);
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let log = chosen.clone();
+    app.global::<MessageColors>()
+        .on_choose(move |colors| log.borrow_mut().push(colors.to_string()));
+    let draw = show(&window, &app);
+    app.global::<MessageColors>().set_preference("dark".into());
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    let select = select_showing(&app, "Dark").expect("Message appearance's row");
+    select.accessible_action(&AccessibilityAction::Default);
+    draw();
+    key(&app, Key::DownArrow);
+    key(&app, Key::Return);
+    draw();
+    assert_eq!(*chosen.borrow(), ["original"]);
+    assert!(select_showing(&app, "Original").is_some());
+
+    // As it shows when Settings opens again.
+    app.global::<MessageColors>()
+        .set_preference("original".into());
+    app.invoke_close_settings();
+    draw();
+    app.invoke_open_settings();
+    draw();
+    assert!(select_showing(&app, "Original").is_some());
+    app.hide().unwrap();
+}
+
 /// Phones list no fonts, so there a font chosen on another device is one of
 /// Font's choices, by its name, with no row to find another.
 #[test]
@@ -855,6 +889,135 @@ fn phones_choose_what_each_swipe_does() {
     let draw = show(&window, &app);
     draw();
     assert!(!shown(&app, "Swipe left"));
+    app.hide().unwrap();
+}
+
+/// The search in Settings finds the switch for the sidebar's Categories
+/// section, which asks for the change and shows how it is.
+#[test]
+fn a_search_finds_the_switch_for_the_categories_section() {
+    let (app, window) = window(1320, 800);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let log = asked.clone();
+    app.global::<SidebarViewsUi>()
+        .on_choose_categories(move |shows| log.borrow_mut().push(shows));
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    search_settings(&app, "categories section");
+    draw();
+    // A search that finds no card shows them all.
+    assert!(!shown(&app, "Message appearance"));
+    let switch = switch(&app, "Show the Categories section");
+    for (index, shows) in [false, true].into_iter().enumerate() {
+        switch.accessible_action(&AccessibilityAction::Default);
+        draw();
+        assert_eq!(asked.borrow().get(index), Some(&shows));
+        assert_eq!(app.global::<SidebarViewsUi>().get_show_categories(), shows);
+    }
+    app.hide().unwrap();
+}
+
+/// Settings offers the names beside the toolbar's icons, shows the choice, and
+/// finds it in a search. A phone's toolbar has no room for them, so there it is
+/// neither shown nor found.
+#[test]
+fn settings_choose_the_toolbars_names() {
+    let (app, window) = window(1320, 1600);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let weak = app.as_weak();
+    let saves = Rc::new(Cell::new(true));
+    let saved = saves.clone();
+    app.global::<ToolbarNames>().on_choose(move |names| {
+        if saved.get() {
+            let app = weak.unwrap();
+            app.global::<ToolbarNames>().set_shown(names);
+        }
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    let choose = |from: &str, step: Key| {
+        let select = select_showing(&app, from).unwrap_or_else(|| panic!("no {from:?}"));
+        select.accessible_action(&AccessibilityAction::Default);
+        draw();
+        key(&app, step);
+        key(&app, Key::Return);
+        draw();
+    };
+    for (from, to, names) in [
+        ("Icons only", "Names on the main buttons", "main"),
+        ("Names on the main buttons", "Names on all buttons", "all"),
+    ] {
+        choose(from, Key::DownArrow);
+        assert_eq!(app.global::<ToolbarNames>().get_shown(), names);
+        assert!(select_showing(&app, to).is_some(), "{to}");
+    }
+    // A choice that isn't saved doesn't stay in the list.
+    saves.set(false);
+    choose("Names on all buttons", Key::UpArrow);
+    assert!(select_showing(&app, "Names on all buttons").is_some());
+
+    search_settings(&app, "toolbar buttons");
+    draw();
+    assert!(shown(&app, "Toolbar buttons"));
+    assert!(!shown(&app, "Message appearance"));
+    app.window().set_size(slint::PhysicalSize::new(390, 844));
+    let draw = show(&window, &app);
+    draw();
+    assert!(!shown(&app, "Toolbar buttons"));
+    app.hide().unwrap();
+}
+
+/// Replies show their original on phones too, which lack the two switches around this one.
+#[test]
+fn a_search_finds_the_quoted_message_in_replies() {
+    let (app, window) = window(1320, 800);
+    app.on_settings_search_matches(|haystack, query| {
+        haystack
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    });
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let log = asked.clone();
+    app.global::<OpenQuote>()
+        .on_set_in_replies(move |on| log.borrow_mut().push(on));
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    for (width, height) in [(1320, 800), (390, 844)] {
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        let draw = show(&window, &app);
+        draw();
+        search_settings(&app, "quoted message");
+        draw();
+        // Only what it found: a search without a hit lists every card.
+        assert!(
+            !shown(&app, "Group messages by date"),
+            "every card is listed"
+        );
+        let quoted = || switch(&app, "Show the quoted message in replies");
+        assert!(!checked(&quoted()));
+        quoted().accessible_action(&AccessibilityAction::Default);
+        draw();
+        assert_eq!(asked.take(), [true]);
+        assert!(checked(&quoted()));
+        // Another device turned it off again.
+        app.global::<OpenQuote>().set_in_replies(false);
+        draw();
+        assert!(!checked(&quoted()));
+    }
     app.hide().unwrap();
 }
 
@@ -1224,6 +1387,66 @@ fn a_search_lists_what_it_found_on_every_general_tab() {
     draw();
     assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
     assert!(!shown(&app, "Undo send"));
+    app.hide().unwrap();
+}
+
+/// The switch is there, and in the search, only where the system can hide a
+/// window. It goes back when the app says that the system refused.
+#[test]
+fn a_system_that_can_hide_windows_has_a_switch_for_it() {
+    const SWITCH: &str = "Hide from screen sharing";
+    let (app, window) = window(1320, 1600);
+    app.on_settings_search_matches(|haystack, query| {
+        let query = query.to_string().trim().to_lowercase();
+        query.is_empty() || haystack.to_string().to_lowercase().contains(&query)
+    });
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.set_settings_general_tab(3);
+    app.invoke_open_settings();
+    draw();
+    assert!(shown(&app, "Language and time"));
+    assert!(!shown(&app, SWITCH));
+    search_settings(&app, "screen sharing");
+    draw();
+    assert!(!shown(&app, SWITCH));
+
+    let sharing = app.global::<ScreenSharing>();
+    sharing.set_offered(true);
+    draw();
+    assert!(shown(&app, SWITCH));
+    assert!(!shown(&app, "Language and time"));
+    // Remote images are found by this word as before.
+    search_settings(&app, "privacy");
+    draw();
+    assert!(shown(&app, SWITCH));
+    assert!(shown(&app, "Remote images"));
+
+    search_settings(&app, "");
+    draw();
+    assert!(!checked(&switch(&app, SWITCH)), "off at first");
+    let refuses = Rc::new(Cell::new(false));
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let (weak, refused, log) = (app.as_weak(), refuses.clone(), chosen.clone());
+    sharing.on_choose(move |hidden| {
+        log.borrow_mut().push(hidden);
+        if refused.get() {
+            let app = weak.unwrap();
+            app.global::<ScreenSharing>().set_hidden(false);
+        }
+    });
+    let press = || {
+        switch(&app, SWITCH).accessible_action(&AccessibilityAction::Default);
+        draw();
+    };
+    press();
+    assert!(checked(&switch(&app, SWITCH)));
+    press();
+    assert!(!checked(&switch(&app, SWITCH)));
+    refuses.set(true);
+    press();
+    assert!(!checked(&switch(&app, SWITCH)));
+    assert_eq!(*chosen.borrow(), [true, false, true]);
     app.hide().unwrap();
 }
 

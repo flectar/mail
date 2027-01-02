@@ -100,7 +100,7 @@ where
 }
 
 /// Shows what is wrong with the times shown, as saving would find it.
-fn check(times: &CalendarEditorTimes<'_>, timing: &EditorTiming, fields: &EditorFields) {
+pub(crate) fn check(times: &CalendarEditorTimes<'_>, timing: &EditorTiming, fields: &EditorFields) {
     times.set_problem(timing.check(fields).map_or_else(
         |error| problem(error, fields),
         |()| CalendarEditorProblem::None,

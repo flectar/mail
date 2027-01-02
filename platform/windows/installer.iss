@@ -68,6 +68,13 @@ Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities"; ValueType:
 Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Native, offline-first email client"
 Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\flectar-mail.exe"",0"
 Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities\URLAssociations"; ValueType: string; ValueName: "mailto"; ValueData: "FlectarMail.Url.mailto"
+; A link to a message takes the same command.
+Root: HKA; Subkey: "Software\Clients\Mail\Flectar Mail\Capabilities\URLAssociations"; ValueType: string; ValueName: "mid"; ValueData: "FlectarMail.Url.mailto"
+; Windows looks for an app only when the kind of link has a key with this empty
+; value. Windows brings the one for mailto. The key names no app and other apps
+; may use it, so one that exists stays as it is, and it outlives this app.
+Root: HKA; Subkey: "Software\Classes\mid"; ValueType: string; ValueName: ""; ValueData: "URL:mid"; Flags: createvalueifdoesntexist
+Root: HKA; Subkey: "Software\Classes\mid"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: createvalueifdoesntexist
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Flectar Mail"; ValueData: "Software\Clients\Mail\Flectar Mail\Capabilities"; Flags: uninsdeletevalue
 ; Windows that open links belong to the app's taskbar button.
 Root: HKA; Subkey: "Software\Classes\FlectarMail.Url.mailto"; ValueType: string; ValueName: "AppUserModelID"; ValueData: "Flectar.FlectarMail"
@@ -604,6 +611,35 @@ begin
         Abort;
 end;
 
+type
+  // Declared up to the one method that is called here.
+  ICustomDestinationList = interface(IUnknown)
+    '{6332DEBF-87B5-4670-90C0-5E57B408A49E}'
+    procedure SetAppID;
+    procedure BeginList;
+    procedure AppendCategory;
+    procedure AppendKnownCategory;
+    procedure AddUserTasks;
+    procedure CommitList;
+    procedure GetRemovedDestinations;
+    function DeleteList(AppID: String): HResult;
+  end;
+
+// The app offers a new email in the menu of its taskbar button
+// (src/jump_list.rs), which Windows keeps and has uninstallers remove
+// (https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-icustomdestinationlist-deletelist).
+procedure RemoveJumpList;
+var
+  List: ICustomDestinationList;
+begin
+  try
+    List := ICustomDestinationList(CreateComObject(StringToGuid('{77F10CF0-3DB5-4966-B520-B7C54FD35ED6}')));
+    List.DeleteList('Flectar.FlectarMail');
+  except
+    Log('The jump list stays: ' + GetExceptionMessage);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   // The person has said by now that the app may go.
@@ -617,5 +653,6 @@ begin
   begin
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Flectar Mail');
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'Flectar Mail');
+    RemoveJumpList;
   end;
 end;

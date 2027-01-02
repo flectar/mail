@@ -568,7 +568,7 @@ async fn check_server_attachment_search(
     assert_eq!(page.files.len(), 1);
     assert_eq!(page.files[0].filename, "attachment.txt");
     assert!(page.files[0].date < 1_000_000_000_000);
-    let path = core.attachment_file_content(&page.files[0]).await.unwrap();
+    let (path, _) = core.attachment_file_content(&page.files[0]).await.unwrap();
     assert!(
         String::from_utf8(std::fs::read(path).unwrap())
             .unwrap()

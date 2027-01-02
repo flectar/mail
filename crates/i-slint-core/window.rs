@@ -606,6 +606,9 @@ struct WindowPinnedFields {
     popups_generation: Property<u32>,
 }
 
+/// See [`WindowInner::ask_when_focus_is_lost()`].
+pub type FocusLostHandler = Rc<dyn Fn(&crate::input::KeyEvent, &[ItemWeak])>;
+
 /// The outcome of dispatching a [`MouseEvent`] through [`WindowInner::process_mouse_input`].
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct MouseDispatchResult {
@@ -731,8 +734,13 @@ pub struct WindowInner {
 
     /// ItemRC that currently have the focus (possibly an instance of TextInput)
     pub focus_item: RefCell<crate::item_tree::ItemWeak>,
+    /// The item that had the focus as the last key was pressed.
+    key_press_item: RefCell<crate::item_tree::ItemWeak>,
     focus_item_visibility_tracker: ChangeTracker,
     focus_item_position_tracker: ChangeTracker,
+    /// The items around the one that had the focus last, the closest first
+    around_focus_item: RefCell<Vec<ItemWeak>>,
+    focus_lost_handler: RefCell<Option<FocusLostHandler>>,
     /// The last text that was sent to the input method
     pub(crate) last_ime_text: RefCell<SharedString>,
     /// Don't let ComponentContainers's instantiation change the focus.
@@ -753,6 +761,8 @@ pub struct WindowInner {
     next_popup_id: Cell<NonZeroU32>,
     overlays: RefCell<Vec<ItemTreeRc>>,
     had_popup_on_press: Cell<bool>,
+    /// True while the items get a press.
+    handles_press: Cell<bool>,
     /// Bit mask of the buttons whose press an open menu blocked, indexed by `PointerEventButton as u8`.
     buttons_blocked_by_menu: Cell<u8>,
     close_requested: Callback<(), CloseRequestResponse>,
@@ -831,14 +841,18 @@ impl WindowInner {
                 ),
             }),
             focus_item: Default::default(),
+            key_press_item: Default::default(),
             focus_item_visibility_tracker: Default::default(),
             focus_item_position_tracker: Default::default(),
+            around_focus_item: Default::default(),
+            focus_lost_handler: Default::default(),
             last_ime_text: Default::default(),
             cursor_blinker: Default::default(),
             active_popups: Default::default(),
             next_popup_id: Cell::new(NonZeroU32::MIN),
             overlays: Default::default(),
             had_popup_on_press: Default::default(),
+            handles_press: Default::default(),
             buttons_blocked_by_menu: Default::default(),
             close_requested: Default::default(),
             click_state: ClickState::default(),
@@ -859,6 +873,7 @@ impl WindowInner {
         self.focus_item_visibility_tracker.clear();
         self.focus_item_position_tracker.clear();
         self.focus_item.replace(Default::default());
+        self.around_focus_item.take();
         self.mouse_input_state.replace(Default::default());
         self.buttons_blocked_by_menu.set(0);
         self.touch_state.replace(Default::default());
@@ -1136,6 +1151,7 @@ impl WindowInner {
             .then_some(popup.popup_id)
         });
 
+        self.handles_press.set(pressed_event);
         let grab_result =
             crate::input::handle_mouse_grab(&event, &window_adapter, &mut mouse_input_state);
         let grab_accepted = grab_result.accepted;
@@ -1248,6 +1264,7 @@ impl WindowInner {
         } else {
             mouse_input_state
         };
+        self.handles_press.set(false);
 
         let hover_position_after_drop =
             matches!(event, MouseEvent::Drop { .. }).then(|| event.position()).flatten();
@@ -1326,6 +1343,21 @@ impl WindowInner {
     /// Tells how the content glides on after a swipe on a touchpad under Linux.
     pub fn set_swipe_glide(&self, glide: crate::input::SwipeGlide) {
         self.swipe_glide.set(glide);
+    }
+
+    /// How long ago the last press reached the window. An item in something that scrolls gets it
+    /// later than that, or not at all.
+    pub fn time_since_press(&self) -> core::time::Duration {
+        self.click_state.time_since_press(self.context())
+    }
+
+    /// The text input that a finger or a button is down on. On phones it doesn't need to have the
+    /// focus, which a finger only brings as it lifts.
+    pub fn pressed_text_input(&self) -> Option<ItemRc> {
+        let state = self.mouse_input_state.take();
+        let pressed = state.top_item();
+        self.mouse_input_state.set(state);
+        pressed.filter(|item| item.downcast::<crate::items::TextInput>().is_some())
     }
 
     /// Follows the mouse for [`Self::content_scrolled`].
@@ -1583,6 +1615,12 @@ impl WindowInner {
         })
     }
 
+    /// Whether an item gets the focus from an application that handles a press itself. The
+    /// pointer is on the content then, which stays where it is.
+    pub(crate) fn is_focused_by_press(&self, reason: FocusReason) -> bool {
+        reason == FocusReason::Programmatic && self.handles_press.get()
+    }
+
     /// Called by the input code's internal timer to send an event that was delayed
     pub(crate) fn process_delayed_event(&self) {
         self.mouse_input_state.set(crate::input::process_delayed_event(
@@ -1640,6 +1678,16 @@ impl WindowInner {
         internal_key_event.key_event.modifiers =
             self.context().modifiers().get().modifiers_for(&internal_key_event);
 
+        // Not keys such as Tab, Backspace and the arrows, which may go from item to item.
+        let types_or_presses = internal_key_event.event_type == KeyEventType::KeyPressed
+            && internal_key_event.key_event.text.chars().next().is_some_and(|key| {
+                key == '\n' || !(key.is_control() || ('\u{F700}'..='\u{F8FF}').contains(&key))
+            });
+        let repeat = internal_key_event.key_event.repeat;
+        if types_or_presses && !repeat {
+            self.key_press_item.replace(self.focus_item.borrow().clone());
+        }
+
         // Emulate macOS menubar behavior: The OS consumes the event before it reaches any
         // Slint widgets. Therefore we process the menubar shortcuts here first and abort event
         // propagation if a shortcut matches.
@@ -1655,6 +1703,35 @@ impl WindowInner {
         if item.as_ref().is_some_and(|i| !i.is_visible_or_clipped_by_flickable()) {
             self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation));
             item = None;
+        }
+
+        // The control that had the focus is gone. The application can say who gets this key.
+        if item.is_none() && internal_key_event.event_type == KeyEventType::KeyPressed {
+            let handler = self.focus_lost_handler.borrow().clone();
+            if let Some(handler) = handler {
+                let around = self.around_focus_item.borrow().clone();
+                handler(&internal_key_event.key_event, &around);
+                self.ensure_tree_instantiated();
+                // Whoever got the focus has the key too, also while it is held. A key held from
+                // before stays where it was pressed.
+                if types_or_presses && !repeat {
+                    self.key_press_item.replace(self.focus_item.borrow().clone());
+                }
+                item = self.focus_item.borrow().upgrade();
+            }
+        }
+
+        // What gets the focus while a key is held, such as the first field of a dialog the key
+        // opened, neither types nor is pressed. A list goes on with its letters, as those that
+        // go to the next row.
+        if types_or_presses
+            && repeat
+            && *self.key_press_item.borrow()
+                != item.as_ref().map(ItemRc::downgrade).unwrap_or_default()
+            && (internal_key_event.key_event.text.starts_with(['\n', ' '])
+                || item.as_ref().is_some_and(|i| i.downcast::<crate::items::TextInput>().is_some()))
+        {
+            return crate::input::KeyEventResult::EventAccepted;
         }
 
         let item_list = {
@@ -1917,7 +1994,9 @@ impl WindowInner {
                 // Reveal offscreen item when it gains focus
                 if result == crate::input::FocusEventResult::FocusAccepted {
                     self.track_focus_item(item);
-                    item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+                    if !self.is_focused_by_press(reason) {
+                        item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+                    }
                 }
 
                 result
@@ -1931,7 +2010,23 @@ impl WindowInner {
         }
     }
 
+    /// Calls `handler` when a key is pressed while nothing has the focus, before the key is
+    /// delivered. It gets the items around the one that had the focus last, the closest first,
+    /// some of which can be gone too. The key goes to the item it gives the focus to.
+    pub fn ask_when_focus_is_lost(&self, handler: FocusLostHandler) {
+        self.focus_lost_handler.replace(Some(handler));
+    }
+
     fn track_focus_item(&self, item: &ItemRc) {
+        // What is around the item can't be found once it is gone
+        let mut around = Vec::new();
+        let mut parent = item.parent_item(ParentItemTraversalMode::FindAllParents);
+        while let Some(item) = parent {
+            around.push(item.downgrade());
+            parent = item.parent_item(ParentItemTraversalMode::FindAllParents);
+        }
+        self.around_focus_item.replace(around);
+
         // Track visibility
         let visibility_clips = item.visibility_clips();
         self.focus_item_visibility_tracker.init(
@@ -2899,14 +2994,20 @@ impl WindowInner {
     }
 
     /// Sets the size of the window item. This method is typically called in response to receiving a
-    /// window resize event from the windowing system.
-    pub(crate) fn set_window_item_geometry(&self, size: crate::lengths::LogicalSize) {
+    /// window resize event from the windowing system. Returns whether the window had another size.
+    pub(crate) fn set_window_item_geometry(&self, size: crate::lengths::LogicalSize) -> bool {
+        let is_new = self.window_item().is_none_or(|window_item| {
+            let window_item = window_item.as_pin_ref();
+            window_item.width() != size.width_length()
+                || window_item.height() != size.height_length()
+        });
         if let Some(component_rc) = self.try_component() {
             Self::set_item_tree_window_geometry(&component_rc, size);
         }
         for overlay in self.overlays.borrow().iter() {
             Self::set_item_tree_window_geometry(overlay, size);
         }
+        is_new
     }
 
     fn set_item_tree_window_geometry(component: &ItemTreeRc, size: crate::lengths::LogicalSize) {

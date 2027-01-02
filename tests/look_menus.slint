@@ -1,5 +1,8 @@
 // The window that look_menus.rs opens in one look after the other.
 import { PopupMenu, PopupMenuSpace } from "../ui/components/popup-menu.slint";
+import { SelectableText } from "../ui/components/selectable-text.slint";
+
+export { PopupMenuSpace }
 
 // A window with one menu, two of whose entries have their own.
 export component Menus inherits Window {
@@ -22,7 +25,8 @@ export component Menus inherits Window {
         menu.open-below(x, y, width, height, false);
     }
 
-    // Opens a popup with a button, 20 and 30 px in, that opens a menu.
+    // Opens a popup with a button, 20 and 30 px in, that opens a menu, and with
+    // a text that has one of its own.
     public function open-in-popup() {
         popup.show();
     }
@@ -44,11 +48,16 @@ export component Menus inherits Window {
             }
         }
 
+        SelectableText {
+            x: 20px;
+            y: 80px;
+            width: 220px;
+            text: "ada@example.com";
+        }
+
         inner := PopupMenu {
             label: "In a popup";
             compact: root.compact;
-            popup-x: 200px;
-            popup-y: 150px;
             entries: [{ id: "copy", title: "Copy" }];
         }
     }

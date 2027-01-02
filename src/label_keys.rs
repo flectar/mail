@@ -119,19 +119,14 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
             return;
         }
         // A selection that reaches past the loaded rows asks first.
-        if row_id < 0 && inbox.borrow().selects_past_loaded() {
+        if row_id == -1 && inbox.borrow().selects_past_loaded() {
             return whole_list::ask(&app, &inbox, whole_list::Intent::Label(key));
         }
         let pressed = {
             let state = inbox.borrow();
-            let rows = state.messages.iter().filter(|message| {
-                if row_id < 0 {
-                    state.checked_ids.contains(&message.id)
-                } else {
-                    message.id == row_id
-                }
-            });
-            press_on(&state.labels, rows, key)
+            let checked = |row: &&MailMessage| row_id == -1 && state.checked_ids.contains(&row.id);
+            let rows = state.messages.iter().filter(checked);
+            press_on(&state.labels, rows.chain(state.listed_row(row_id)), key)
         };
         let as_asked = pressed.as_asked.iter().map(|(id, _)| *id).collect();
         if let Some(operations) = pressed.operations(&app) {
@@ -153,7 +148,8 @@ pub(crate) fn attach(reader: &ReaderRef, state: &Rc<RefCell<InboxState>>) {
         if HELD.get() {
             return;
         }
-        let (Some(reader), Some(row)) = (host.upgrade(), reader_host::row(&inbox, host.key()))
+        let (Some(reader), Some(row)) =
+            (host.upgrade(), reader_host::marked_row(&inbox, host.key()))
         else {
             return;
         };

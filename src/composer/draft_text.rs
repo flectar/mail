@@ -128,7 +128,7 @@ fn is_only_quoted(original: &str) -> bool {
     lines.all(|line| line.trim().is_empty() || is_quoted(line))
 }
 
-fn is_quoted(line: &str) -> bool {
+pub(super) fn is_quoted(line: &str) -> bool {
     line.starts_with(['>', '│'])
 }
 

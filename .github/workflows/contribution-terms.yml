@@ -1,0 +1,53 @@
+name: Contribution terms
+
+# Asks each contributor once to accept the terms their work comes under, with a box
+# in the description (scripts/contribution-terms.py).
+#
+# pull_request_target runs this file from main with a token that may write, also for
+# a pull request from a fork. So nothing of the pull request is ever checked out or
+# run here. The script comes from main, gets the number alone and reads the rest
+# from GitHub's API.
+#
+# GitHub blocks this event in public repositories. A policy in the repository's
+# settings (Actions, Policies) allows it for this file. Without that policy no check
+# appears.
+on:
+  pull_request_target:
+    # A tick in the box is an edit. Each push is a new commit, which needs the check again.
+    types: [opened, reopened, ready_for_review, synchronize, edited]
+
+permissions: {}
+
+concurrency:
+  # The newest run reads everything again, so an older one has nothing to add.
+  group: contribution-terms-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  terms:
+    name: Contribution terms
+    # Those who are never asked don't wait for a machine. The check then counts as
+    # passed. The script asks the same again.
+    if: >-
+      github.event.pull_request.state == 'open' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.user.type != 'Bot' &&
+      !contains(fromJSON('["OWNER", "MEMBER"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    steps:
+      # Without a ref this is main, for this event.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/contribution-terms.py
+          sparse-checkout-cone-mode: false
+      - name: Look for the ticked box
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/contribution-terms.py "$NUMBER"

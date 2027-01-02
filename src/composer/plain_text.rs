@@ -28,7 +28,7 @@ impl ComposeSession {
             // A draft that has formatting had it chosen.
             MessageFormat::PlainText => self
                 .host()
-                .is_none_or(|host| host.ui().get_mode() != "draft"),
+                .is_none_or(|host| host.ui().get_mode() != "draft" || self.agent_draft.get()),
             MessageFormat::Formatted => answers_plain_text && settings.plain_text_replies,
         };
         if plain {
@@ -101,7 +101,7 @@ impl ComposeSession {
             self.edit_outside_field(|document| {
                 let plain_signature = signature.as_deref().and_then(|block| {
                     let start =
-                        account_mail_preferences::managed_signature(document.text(), block)?;
+                        flectar_mail_core::signatures::managed_signature(document.text(), block)?;
                     Some(document.plain_text_in(start..start + block.len()))
                 });
                 let Some(selection) = document.make_plain() else {

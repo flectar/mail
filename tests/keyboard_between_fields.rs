@@ -10,7 +10,8 @@
 //!
 //! Android hangs a round handle from the cursor, which goes as its line scrolls away. So the
 //! system also has to know where the field shows. Two more hang from a selection, and where the
-//! app draws the text itself, it says where that starts and ends.
+//! app draws the text itself, it says where that starts and ends. An unfinished word shows within
+//! the text, and moves the end of a selection behind it.
 
 use i_slint_core::InternalToken;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
@@ -75,9 +76,14 @@ slint::slint! {
     export component Page inherits Window {
         in property <length> scrolled;
         in property <length> room: 100px;
+        in property <bool> secret;
         width: 200px;
         height: 200px;
         public function write() { field.focus(); }
+        public function select-in-field(text: string, start: int, end: int) {
+            field.text = text;
+            field.set-selection-offsets(start, end);
+        }
 
         Flickable {
             y: 20px;
@@ -88,6 +94,7 @@ slint::slint! {
             field := TextInput {
                 y: 50px;
                 height: 300px;
+                input-type: root.secret ? InputType.password : InputType.text;
             }
         }
     }
@@ -185,13 +192,17 @@ fn key(ui: &Fields, key: Key) {
 
 /// Show a word that an input method is still at, as it does.
 fn compose(ui: &Fields, word: &str) {
+    compose_in(ui.window(), word);
+    assert_eq!(ui.get_unfinished().replace('|', ""), word);
+}
+
+fn compose_in(window: &Window, word: &str) {
     let event = InternalKeyEvent {
         event_type: KeyEventType::UpdateComposition,
         preedit_text: word.into(),
         ..InternalKeyEvent::default()
     };
-    ui.window().dispatch_event(WindowEvent::internal(event));
-    assert_eq!(ui.get_unfinished().replace('|', ""), word);
+    window.dispatch_event(WindowEvent::internal(event));
 }
 
 #[test]
@@ -446,6 +457,65 @@ fn the_ends_of_a_selection_are_beside_its_letters() {
     );
     assert_eq!(ends(&text, to, from), (before, after), "from its end");
     assert_eq!(ends(&text, 0, text.len()).0, 0., "all of it");
+}
+
+/// Composes `word` over what is selected of "secret" and scrolls the page, as the input method
+/// hears where the selection shows once the field moves. Its ends are where they are in a text that
+/// has the word.
+#[track_caller]
+fn ends_stay_as_a_word_is_composed(secret: bool, start: usize, end: usize, word: &str) {
+    let (noting, page) = in_front(Page::new);
+    page.set_secret(secret);
+    page.invoke_write();
+    let ends = || {
+        slint::platform::update_timers_and_animations();
+        let field = noting.field.borrow();
+        let field = field.as_ref().expect("the field has the cursor");
+        let anchor = field.anchor_point.x - field.cursor_rect_size.width;
+        let ends = (anchor.round(), field.cursor_rect_origin.x.round());
+        (field.preedit_text.to_string(), ends)
+    };
+    page.invoke_select_in_field("secret".into(), start as i32, end as i32);
+    ends();
+    compose_in(page.window(), word);
+    page.set_scrolled(10.);
+    let (unfinished, composed) = ends();
+    assert_eq!(unfinished, word, "the input method heard of the word");
+
+    compose_in(page.window(), "");
+    let text = format!("{}{word}{}", &"secret"[..end], &"secret"[end..]);
+    let start = if start > end {
+        start + word.len()
+    } else {
+        start
+    };
+    page.invoke_select_in_field(text.into(), start as i32, end as i32);
+    assert_eq!(composed, ends().1);
+}
+
+#[test]
+fn a_letter_composed_over_the_end_of_a_password() {
+    ends_stay_as_a_word_is_composed(true, 6, 5, "ㅎ");
+}
+
+#[test]
+fn a_letter_composed_over_a_password_selected_backwards() {
+    ends_stay_as_a_word_is_composed(true, 6, 0, "ㅎ");
+}
+
+#[test]
+fn two_letters_composed_over_a_password_selected_backwards() {
+    ends_stay_as_a_word_is_composed(true, 6, 0, "한글");
+}
+
+#[test]
+fn a_letter_composed_over_a_password_selected_forwards() {
+    ends_stay_as_a_word_is_composed(true, 0, 6, "ㅎ");
+}
+
+#[test]
+fn a_letter_composed_over_a_text_that_shows() {
+    ends_stay_as_a_word_is_composed(false, 6, 0, "ㅎ");
 }
 
 #[test]

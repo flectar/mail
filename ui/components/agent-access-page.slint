@@ -2,7 +2,7 @@ import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { AgentAccess } from "../agent-access.slint";
 import { Button } from "button.slint";
 import { Switch } from "controls.slint";
-import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
+import { SettingsRowRoom, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
 import { AppTheme, LayoutMetrics, SettingsMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Icons } from "../look.slint";
@@ -57,7 +57,7 @@ component RowTexts inherits Rectangle {
     in property <color> title-color;
     in property <color> description-color;
 
-    height: 23px + title-text.height + description-text.height;
+    height: SettingsRowRoom.height-beside(title-text.height, description-text.height);
     vertical-stretch: 0;
 
     HorizontalBox {

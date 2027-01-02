@@ -44,6 +44,8 @@ struct WindowReader {
     resources_pending: Cell<bool>,
     /// The wait before the conversation counts as read.
     read_wait: Timer,
+    /// A link opened it, so only the messages opened here count as read.
+    linked: Cell<bool>,
 }
 
 impl WindowReader {
@@ -246,7 +248,8 @@ pub(super) fn close_all() {
 // ---- Opening and closing ----------------------------------------------------
 
 /// Open the list's conversation with row id `row_id` in a window of its own,
-/// or bring forward the window that shows it.
+/// or bring forward the window that shows it. An opened message's row opens
+/// its conversation at that message.
 fn open(row_id: i32) {
     let Some(windows) = registry() else {
         return;
@@ -258,14 +261,16 @@ fn open(row_id: i32) {
     if windows.state.borrow().core.is_none() {
         return;
     }
-    let (row, listed_in) = {
+    let (row, message, listed_in) = {
         let state = windows.state.borrow();
-        let Some(row) = state.messages.iter().find(|row| row.id == row_id).cloned() else {
+        let Some(row) = state.conversation_row(row_id).cloned() else {
             return;
         };
-        (row, state.listed_in())
+        let message = state.opened_threads.place(row_id);
+        let message = message.map(|(_, message)| i64::from(message));
+        (row, message, state.listed_in())
     };
-    open_row(&windows, row, listed_in, None, None);
+    open_row(&windows, row, listed_in, message, false, None);
 }
 
 /// A notification can name mail outside the list. Use its account's Inbox
@@ -287,17 +292,33 @@ pub(crate) fn open_notified(
         row,
         Some(scope),
         Some(message_id),
+        false,
         activation_token,
     )
 }
 
-/// A second click in the list preserves the reader's selection. A notification
-/// selects its message, including a reply the reader hasn't loaded yet.
+/// Opens the message that a link names. The others of its conversation stay
+/// unread, unlike those before a message that a notification tells of.
+pub(crate) fn open_linked(row: MailMessage, message_id: i64) -> bool {
+    let Some(windows) = registry() else {
+        return false;
+    };
+    let scope = Scope::Account {
+        account_id: row.account_id,
+        mailbox: StandardMailbox::Inbox,
+    };
+    open_row(&windows, row, Some(scope), Some(message_id), true, None)
+}
+
+/// A second click on a conversation preserves the reader's selection. An opened
+/// message in the list and a notification select theirs, including a reply the
+/// reader hasn't loaded yet.
 fn open_row(
     windows: &Rc<Windows>,
     row: MailMessage,
     listed_in: Option<Scope>,
     message_id: Option<i64>,
+    linked: bool,
     activation_token: Option<String>,
 ) -> bool {
     let Some(app) = windows.app.upgrade() else {
@@ -325,6 +346,7 @@ fn open_row(
         if let Some(message_id) = message_id {
             *open.row.borrow_mut() = row;
             open.read_wait.stop();
+            open.linked.set(linked);
             let index = open
                 .messages
                 .borrow()
@@ -336,7 +358,7 @@ fn open_row(
                 reset_message_view(&open.reader(&app));
                 load(windows, &open, Some(message_id));
             }
-            mark_read(windows, &open);
+            mark_read(windows, &open, linked.then_some(message_id));
         }
         return true;
     }
@@ -366,6 +388,9 @@ fn open_row(
         .global::<QuickReply>()
         .set_offered(app.global::<QuickReply>().get_offered());
     crate::shortcuts::show_in(&window.global::<Shortcuts>());
+    window
+        .global::<crate::PopupMenuSpace>()
+        .on_popup_place(crate::popup_place::on_top(&window));
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     let renderer = new_renderer(windows, &window, id);
@@ -384,6 +409,7 @@ fn open_row(
         loading: Cell::new(None),
         resources_pending: Cell::new(false),
         read_wait: Timer::default(),
+        linked: Cell::new(linked),
     });
     windows.open.borrow_mut().push(Rc::clone(&reader));
     connect(windows, &app, &reader);
@@ -407,11 +433,11 @@ fn open_row(
     }
     let opened = reader.row.borrow().thread_id;
     if let (Some(core), Some(thread)) = (&windows.state.borrow().core, opened) {
-        let colors = crate::message_appearance::EmailAppearance::from_app(&app);
+        let colors = crate::message_appearance::EmailAppearance::of_setting(&app);
         core.repeated_ends.show_in_window(thread, colors);
     }
     load(windows, &reader, message_id);
-    mark_read(windows, &reader);
+    mark_read(windows, &reader, message_id.filter(|_| linked));
     true
 }
 
@@ -737,9 +763,10 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
     if let Some(current) = current {
         let mut row = reader.row.borrow_mut();
         // The window stays with what it was opened from.
-        let (from_trash, archive_list) = (row.from_trash, row.archive_list);
+        let (from_trash, listed, archive_list) = (row.from_trash, row.listed, row.archive_list);
         row.update_from(current);
         row.from_trash = from_trash;
+        row.listed = listed;
         row.archive_list = archive_list;
     }
 }
@@ -791,9 +818,9 @@ pub(super) fn mail_changed(changed: &ChangedMail<'_>) {
     }
 }
 
-/// Mark the window's conversation read as Settings says: as it opens, or
-/// once it has stayed open a while.
-fn mark_read(windows: &Windows, reader: &WindowReader) {
+/// Mark the window's conversation read, or only `message` of it, as Settings
+/// says: as it opens, or once it has stayed open a while.
+fn mark_read(windows: &Windows, reader: &WindowReader, message: Option<i64>) {
     let (delay, core) = {
         let state = windows.state.borrow();
         if !state.using_core {
@@ -802,7 +829,11 @@ fn mark_read(windows: &Windows, reader: &WindowReader) {
         (state.mark_read.delay(), state.core.clone())
     };
     let row = reader.row.borrow().clone();
-    let (Some(delay), Some(core), Some(target)) = (delay, core, MailTarget::of(&row)) else {
+    let target = match (message, row.thread_id) {
+        (Some(id), Some(thread_id)) => Some(MailTarget::Message { id, thread_id }),
+        _ => MailTarget::of(&row),
+    };
+    let (Some(delay), Some(core), Some(target)) = (delay, core, target) else {
         return;
     };
     if !row.unread || !row.rights.mark_read {
@@ -851,6 +882,11 @@ fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
     crate::window_chrome::follow_theme(window.window());
     window.set_theme(app.get_theme_mode());
     window.set_interface_text_size(app.get_interface_text_size());
+    let hidden = app.global::<ScreenSharing>().get_hidden();
+    window.global::<ScreenSharing>().set_hidden(hidden);
+    window
+        .global::<crate::ToolbarNames>()
+        .set_shown(app.global::<crate::ToolbarNames>().get_shown());
     window.set_print_supported(app.get_print_supported());
     window.set_browser_supported(app.get_browser_supported());
     let preference = app.global::<MessageColors>().get_preference();
@@ -880,6 +916,21 @@ pub(super) fn single_keys_changed(enabled: bool) {
 pub(super) fn quick_reply_offered(enabled: bool) {
     for reader in all() {
         reader.window.global::<QuickReply>().set_offered(enabled);
+    }
+}
+
+/// Replies being written show at another zoom: the windows follow.
+pub(super) fn compose_zoom_changed(factor: f32) {
+    for reader in all() {
+        reader.window.global::<ComposeZoom>().set_factor(factor);
+    }
+}
+
+/// The place for a message's files changed: the windows follow.
+pub(super) fn attachments_placed(above: bool) {
+    for reader in all() {
+        let attachments = reader.window.global::<crate::MailAttachments>();
+        attachments.set_above(above);
     }
 }
 
@@ -983,6 +1034,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::unsubscribe::attach(&host);
     crate::block_sender::attach(&host);
     crate::sender_contact::attach(&host);
+    crate::sender_search::attach(&host);
     crate::ignored_mail::attach(&host);
     crate::label_keys::attach(&host, &windows.state);
     crate::text_encoding::attach(&host);
@@ -992,6 +1044,7 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
     crate::message_files::attach(&host);
     crate::mail_rules::attach(&host);
     crate::event_from_message::attach(&host);
+    crate::message_link::attach(&host);
     crate::composer::attach_template_from_message(&host);
     crate::attachment_controller::register(
         &host,
@@ -999,6 +1052,8 @@ fn connect(windows: &Rc<Windows>, app: &AppWindow, reader: &Rc<WindowReader>) {
         &windows.runtime,
         windows.documents.clone(),
     );
+    host.global::<crate::MailAttachments>()
+        .set_above(app.global::<crate::MailAttachments>().get_above());
     crate::move_picker::attach(&host, &windows.state, &windows.runtime);
     crate::when_picker::attach_reader(&host, &windows.state, &windows.runtime);
     crate::account_mail_preferences::attach_reader(&host, &windows.state, &windows.runtime);
@@ -1150,6 +1205,12 @@ fn select_thread_message(id: u64, index: i32) {
         return;
     };
     select_message(&windows, &reader, index);
+    let unread = reader.messages.borrow().get(index).cloned();
+    if reader.linked.get()
+        && let Some(message) = unread.filter(|message| message.unread)
+    {
+        mark_read(&windows, &reader, Some(message.id.into()));
+    }
 }
 
 fn select_message(windows: &Rc<Windows>, reader: &Rc<WindowReader>, index: usize) {

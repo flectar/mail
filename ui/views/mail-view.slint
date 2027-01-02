@@ -78,7 +78,10 @@ export component MailView inherits FocusScope {
     private property <bool> reply-has-keys: reading-pane.reply-focused;
     private property <bool> columns-have-keys: list-pane.columns-focused;
     private property <int> list-cursor: list-pane.keyboard-email-id;
-    changed list-has-keys => { root.note-keys(); }
+    changed list-has-keys => {
+        root.note-keys();
+        if root.list-has-keys { root.reader-had-keys = false; }
+    }
     changed message-has-keys => { root.note-keys(); }
     changed search-has-keys => { root.note-keys(); }
     changed reply-has-keys => { root.note-keys(); }
@@ -203,7 +206,10 @@ export component MailView inherits FocusScope {
     // How far a page has yet to slide to its place.
     private property <length> list-page-offset: root.compact-page == "list" ? 0px : -root.page-transition-distance;
     private property <length> message-page-offset: root.compact-page == "message" ? 0px : root.page-transition-distance;
-    animate list-page-offset, message-page-offset { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement; }
+    // A page that comes for its search field is there at once: a field that is
+    // still outside the window loses the cursor to the next key or pointer move.
+    private property <bool> page-jumps: false;
+    animate list-page-offset, message-page-offset { duration: 260ms; easing: spring(0); enabled: MotionSettings.movement && !root.page-jumps; }
     out property <length> email-viewport-width: reading-pane.email-viewport-width;
     out property <length> email-viewport-height: reading-pane.email-viewport-height;
     out property <length> email-scroll-document-height: reading-pane.email-scroll-document-height;
@@ -254,6 +260,7 @@ export component MailView inherits FocusScope {
     callback message_action_for_email(int, string);
     callback bulk_message_action(string);
     callback toggle_mail_group(string);
+    callback toggle_thread_expanded(int);
     callback request_empty_trash(int);
     // Mark all as read for a sidebar row: its scope and the name it shows.
     callback request_mark_all_read(string, string);
@@ -283,6 +290,22 @@ export component MailView inherits FocusScope {
         root.focus-when-shown = false;
         list-pane.focus-list(show-focus);
     }
+
+    // The open message has left the list and no other one opened. The list
+    // takes the keys that went to the reader, whose controls are gone. A
+    // message being written, a dialog or the search field keeps them.
+    in property <int> list-row-below: -1;
+    in property <int> list-row-above: -1;
+    in property <int> list-shown;
+    changed list-shown => {
+        list-pane.go-on-from(root.list-row-below, root.list-row-above);
+        if !FormFocus.page-has-focus() { root.focus-list(false); }
+    }
+    // As it was when a phone went to the message.
+    private property <int> list-shown-before;
+    // Counts the times the open message's row is to come into view.
+    in property <int> open-row-asked;
+    changed open-row-asked => { list-pane.follow-layout(); }
 
     function focus-reader() {
         if root.has_selected { reading-pane.focus-content(); }
@@ -350,6 +373,24 @@ export component MailView inherits FocusScope {
     private property <int> keys-back: Notice.keys-back;
     changed keys-back => { root.return-keys(); }
 
+    // The control that had the focus is gone. The keys go to the pane it was
+    // in, or to the one that had them last, as after a notice.
+    private property <bool> reader-had-keys;
+    private property <bool> reader-has-keys: reading-pane.content-focused || reading-pane.reply-focused;
+    changed reader-has-keys => { if root.reader-has-keys { root.reader-had-keys = true; } }
+    function give-keys(to-reader: bool) {
+        if !root.may-have-keys() { root.keys-go-to = to-reader ? "reader" : "list"; }
+        else if to-reader && root.has_selected && root.reader-shown { root.focus-reader(); }
+        else if !to-reader && root.list-page-shown { root.focus-list(false); }
+        else { root.focus-page(); }
+    }
+    changed has-focus => {
+        if self.has-focus { root.give-keys(root.reader-had-keys); }
+        if self.has-focus { self.clear-focus(); }
+    }
+    private property <int> keys-lost: FormFocus.keys-lost;
+    changed keys-lost => { root.give-keys(root.reader-had-keys); }
+
     // A single pane shows the message instead of the list.
     function show-message-page() {
         if root.single-pane {
@@ -371,12 +412,13 @@ export component MailView inherits FocusScope {
         }
     }
 
-    function focus-search() {
+    public function focus-search() {
         root.focus-when-shown = false;
         root.folders-open = false;
         if root.single-pane && root.compact-page != "list" {
             // The list page takes focus once it is shown; send it to the field.
             root.focus-search-after-page-change = true;
+            root.page-jumps = true;
             root.compact-page = "list";
             root.close_preview();
         } else {
@@ -394,6 +436,11 @@ export component MailView inherits FocusScope {
             root.folders-focused = false;
             root.focus-list(true);
         }
+    }
+
+    // A click opened a mailbox, whose list gets the keys if it hasn't got them.
+    function go-to-list() {
+        if root.list-page-shown && !root.list-has-keys { root.focus-list(false); }
     }
 
     // The folders opened a mailbox from the keyboard, which goes on in its list.
@@ -492,14 +539,18 @@ export component MailView inherits FocusScope {
         if root.compact-page == "list" { list-pane.show-bars(); }
         if root.compact-page == "list" && root.focus-search-after-page-change {
             root.focus-search-after-page-change = false;
+            // Reading where the pages are puts them there.
+            if root.list-page-offset == 0px && root.message-page-offset != 0px { root.page-jumps = false; }
             list-pane.focus-search();
         } else if root.compact-page == "list" ? list-pane.search-focused : reading-pane.reply-focused {
             // The page that shows is typed in.
         } else if !root.may-have-keys() {
             // They wait.
         } else if root.compact-page == "list" {
-            root.focus-list(false);
+            // Nobody asked for the list when it comes back by itself.
+            if root.list-shown == root.list-shown-before || !FormFocus.page-has-focus() { root.focus-list(false); }
         } else {
+            root.list-shown-before = root.list-shown;
             root.focus-reader();
         }
     }
@@ -607,6 +658,7 @@ export component MailView inherits FocusScope {
                 rows-focused <=> root.folders-focused;
                 focus-asked: root.folders-asked;
                 opened-by-keyboard => { root.show-list(); }
+                opened-by-click => { root.go-to-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;
@@ -653,6 +705,7 @@ export component MailView inherits FocusScope {
                 spans-accounts: root.spans_accounts;
                 loading: root.loading;
                 profile-id: root.active_mail_profile.id;
+                got-keys => { root.give-keys(false); }
                 visible: root.list-page-shown;
                 x: root.content-x + (root.single-pane ? root.list-page-offset : 0px);
                 y: 0px;
@@ -729,7 +782,10 @@ export component MailView inherits FocusScope {
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
                 compose_message_action(action) => { root.compose_message_action(action); }
+                can-open-in-browser: root.browser_supported && root.has_selected && !ReaderUi.selected_is_draft;
+                open_message_in_browser => { root.open_message_in_browser(); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
+                toggle_thread_expanded(id) => { root.toggle_thread_expanded(id); }
                 open-mail-history => {
                     root.open-settings("Accounts");
                 }
@@ -757,9 +813,9 @@ export component MailView inherits FocusScope {
             // Beside the list, the message takes the rest of the window, so
             // every pixel reclaimed from a collapsing sidebar belongs to it.
             reading-pane := BoundReadingPane {
+                got-keys => { root.give-keys(true); }
                 print_supported: root.print_supported;
                 browser_supported: root.browser_supported;
-                full-width: root.single-pane;
                 show-avatars: root.show-avatars;
                 visible: root.reader-shown;
                 shown: self.visible;
@@ -771,7 +827,6 @@ export component MailView inherits FocusScope {
                 opacity: !root.single-pane || root.compact-page == "message" ? 1 : 0;
                 animate opacity { duration: 170ms; easing: ease-out; enabled: root.single-pane && MotionSettings.enabled; }
                 compact: root.compact;
-                window-width: root.single-pane ? self.width : root.width;
                 has_selected: root.has_selected;
                 previous-email-id: root.previous-email-id;
                 next-email-id: root.next-email-id;
@@ -877,6 +932,7 @@ export component MailView inherits FocusScope {
                 collapsed: false;
                 rows-focused <=> root.folders-focused;
                 opened-by-keyboard => { root.show-list(); }
+                opened-by-click => { root.go-to-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;

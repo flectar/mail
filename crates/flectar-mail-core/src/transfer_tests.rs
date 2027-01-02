@@ -925,6 +925,70 @@ async fn a_folder_that_takes_no_files_ends_the_save() {
     assert!(saved.missing.is_empty(), "the next one was still tried");
 }
 
+/// All of a message's files go to one folder. Two with one name both arrive,
+/// nothing there is replaced, and one that can't be had doesn't keep the
+/// others from it (#1593).
+#[tokio::test]
+async fn attachments_save_to_one_folder_and_replace_nothing() {
+    let accounts = accounts(tempfile::tempdir().unwrap()).await;
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    let cached = tempfile::tempdir().unwrap();
+    let rows: Vec<_> = (1..=4)
+        .map(|id| {
+            let path = cached.path().join(id.to_string());
+            // The third is gone, and its message has no such file.
+            if id != 3 {
+                std::fs::write(&path, format!("file {id}")).unwrap();
+            }
+            (9000 + id, path.to_string_lossy().into_owned())
+        })
+        .collect();
+    accounts
+        .core
+        .db
+        .write(move |conn| {
+            for (id, path) in rows {
+                conn.execute(
+                    "INSERT INTO attachments (id, message_id, filename, mime_type, size, is_inline, file_path)
+                     VALUES (?1, ?2, 'Bill.pdf', 'application/pdf', 6, 0, ?3)",
+                    params![id, receipt, path],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("Bill.pdf"), "mine").unwrap();
+    let files = |names: [&str; 4]| -> Vec<_> { (9001..).zip(names.map(str::to_owned)).collect() };
+
+    let failed = accounts
+        .core
+        .save_attachments(
+            files(["Bill.pdf", "BILL.pdf", "Bill.pdf", "Trip.pdf"]),
+            folder.path(),
+            std::future::pending(),
+        )
+        .await;
+
+    let failed: Vec<_> = failed.iter().map(|(id, _)| *id).collect();
+    assert_eq!(failed, [9003]);
+    let read = |name: &str| std::fs::read_to_string(folder.path().join(name)).unwrap();
+    assert_eq!(read("Bill.pdf"), "mine");
+    assert_eq!(read("Bill (2).pdf"), "file 1");
+    assert_eq!(read("BILL (3).pdf"), "file 2");
+    assert_eq!(read("Trip.pdf"), "file 4");
+    assert_eq!(names_in(folder.path()).len(), 4, "no temporary file stays");
+
+    // After Cancel nothing more is saved, and nothing counts as failed.
+    let failed = accounts
+        .core
+        .save_attachments(files(["A.pdf"; 4]), folder.path(), async {})
+        .await;
+    assert!(failed.is_empty());
+    assert_eq!(names_in(folder.path()).len(), 4);
+}
+
 /// A name of 200 Chinese letters is longer than file systems take, with a
 /// number behind it even more so.
 #[tokio::test]

@@ -1594,6 +1594,39 @@ impl BaseDocument {
         }
     }
 
+    /// The alt text of an image that won't load, laid out in the image's own font
+    /// inside of `width` CSS pixels, and the text itself. `None` for any other
+    /// node or an empty alt.
+    pub fn unavailable_image_text(
+        &self,
+        id: NodeId,
+        width: f32,
+    ) -> Option<(parley::Layout<TextBrush>, String)> {
+        let node = self.get_node(id)?;
+        let element = node.element_data()?;
+        let SpecialElementData::Image(image) = &element.special_data else {
+            return None;
+        };
+        let alt = element.attr(local_name!("alt"))?.trim();
+        if !matches!(**image, ImageData::Unavailable) || alt.is_empty() {
+            return None;
+        }
+        let style = node.primary_styles()?;
+        let text_style = crate::stylo_to_parley::style(id, &style);
+        let scale = self.viewport.scale();
+        let mut layout_ctx = parley::LayoutContext::new();
+        let mut font_ctx = self.font_ctx.lock().unwrap();
+        let mut builder = layout_ctx.tree_builder(&mut font_ctx, scale, true, &text_style);
+        builder.push_text(alt);
+        let (mut layout, text) = builder.build();
+        layout.break_all_lines(Some(width * scale));
+        layout.align(
+            crate::stylo_to_parley::text_align(style.clone_text_align()),
+            parley::AlignmentOptions::default(),
+        );
+        Some((layout, text))
+    }
+
     /// Whether a node needs a new layout once its image has loaded or failed.
     fn image_changes_layout(&self, id: NodeId, kind: ImageType) -> bool {
         match kind {
@@ -2935,7 +2968,14 @@ impl BaseDocument {
 
     /// Get the selected text content, supporting selection across multiple inline roots.
     pub fn get_selected_text(&self) -> Option<String> {
-        let ranges = self.get_text_selection_ranges();
+        self.get_selected_text_without(None)
+    }
+
+    /// The same without the text of this inline formatting context, such as
+    /// the name of a control among the text.
+    pub fn get_selected_text_without(&self, left_out: Option<NodeId>) -> Option<String> {
+        let mut ranges = self.get_text_selection_ranges();
+        ranges.retain(|(node_id, ..)| Some(*node_id) != left_out);
         if ranges.is_empty() {
             return None;
         }
@@ -2973,15 +3013,28 @@ impl BaseDocument {
         }
     }
 
-    /// The text of `range` in an inline formatting context, leaving out text
-    /// whose `visibility` hides it, as browsers do when copying.
-    fn visible_text(
+    /// Whether `visibility` hides the text of `id`. It inherits, so the nearest
+    /// node with a style has the value.
+    pub fn hides_text(&self, id: NodeId) -> bool {
+        use style::computed_values::visibility::T as Visibility;
+        let mut current = Some(id);
+        while let Some(node) = current.and_then(|id| self.get_node(id)) {
+            if let Some(styles) = node.primary_styles() {
+                return styles.get_inherited_box().visibility != Visibility::Visible;
+            }
+            current = node.parent;
+        }
+        false
+    }
+
+    /// The parts of `range` in an inline formatting context that show nothing,
+    /// sorted: text that `visibility` hides, and what the layout added.
+    pub fn unseen_text(
         &self,
         inline_layout: &crate::node::TextLayout,
         range: std::ops::Range<usize>,
-    ) -> String {
-        use style::computed_values::visibility::T as Visibility;
-        let mut hidden: Vec<std::ops::Range<usize>> = Vec::new();
+    ) -> Vec<std::ops::Range<usize>> {
+        let mut unseen: Vec<std::ops::Range<usize>> = Vec::new();
         let mut last: Option<(NodeId, bool)> = None;
         for line in inline_layout.layout.lines() {
             for run in line.runs() {
@@ -2992,38 +3045,42 @@ impl BaseDocument {
                     }
                     // A run can mix styles, so each cluster is checked.
                     let brush = cluster.style().brush;
-                    if brush.generated != crate::node::GeneratedText::None {
-                        // An inline element's edge is laid out as a
-                        // placeholder character that isn't the document's.
-                        hidden
-                            .push(text_range.start.max(range.start)..text_range.end.min(range.end));
-                        continue;
-                    }
-                    let id = brush.id;
-                    let is_hidden = match last {
-                        Some((last_id, is_hidden)) if last_id == id => is_hidden,
-                        _ => {
-                            let is_hidden = self
-                                .get_node(id)
-                                .and_then(|node| node.primary_styles())
-                                .is_some_and(|styles| {
-                                    styles.get_inherited_box().visibility != Visibility::Visible
-                                });
-                            last = Some((id, is_hidden));
-                            is_hidden
-                        }
-                    };
-                    if is_hidden {
-                        hidden
+                    // An inline element's edge is laid out as a placeholder
+                    // character that isn't the document's.
+                    let is_unseen = brush.generated != crate::node::GeneratedText::None
+                        || match last {
+                            Some((id, hidden)) if id == brush.id => hidden,
+                            _ => {
+                                let hidden = self.hides_text(brush.id);
+                                last = Some((brush.id, hidden));
+                                hidden
+                            }
+                        };
+                    if is_unseen {
+                        unseen
                             .push(text_range.start.max(range.start)..text_range.end.min(range.end));
                     }
                 }
             }
         }
+        unseen.sort_by_key(|range| range.start);
+        unseen
+    }
+
+    /// The text of `range` in an inline formatting context, leaving out text
+    /// whose `visibility` hides it, as browsers do when copying.
+    fn visible_text(
+        &self,
+        inline_layout: &crate::node::TextLayout,
+        range: std::ops::Range<usize>,
+    ) -> String {
         // A preserved tab is laid out as the spaces up to its tab stop, and
         // copies as the tab.
-        let mut replaced: Vec<(std::ops::Range<usize>, &str)> =
-            hidden.into_iter().map(|hidden| (hidden, "")).collect();
+        let mut replaced: Vec<(std::ops::Range<usize>, &str)> = self
+            .unseen_text(inline_layout, range.clone())
+            .into_iter()
+            .map(|hidden| (hidden, ""))
+            .collect();
         for tab in &inline_layout.tabs {
             let tab = tab.start.max(range.start)..tab.end.min(range.end);
             if !tab.is_empty()

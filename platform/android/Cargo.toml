@@ -60,7 +60,7 @@ crate-type = ["cdylib"]
 look-material = ["flectar-mail/look-material"]
 
 [dependencies]
-flectar-mail = { path = "../..", default-features = false, features = ["remote-content"] }
+flectar-mail = { path = "../..", default-features = false, features = ["print-pages", "remote-content"] }
 async-trait = "0.1"
 base64 = "0.23"
 jni = "0.21"

@@ -432,6 +432,34 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_attachments = Rc::clone(state);
+    let runtime_for_attachments = runtime.clone();
+    app.global::<MailAttachments>()
+        .on_choose_place(move |above| {
+            use flectar_mail_core::models::AttachmentsPlace;
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let place = |above| match above {
+                true => AttachmentsPlace::Above,
+                false => AttachmentsPlace::Below,
+            };
+            let before = app.global::<MailAttachments>().get_above();
+            crate::attachment_controller::apply_place(&app, place(above));
+            let Some(core) = state_for_attachments.borrow().core.clone() else {
+                return;
+            };
+            let saved = runtime_for_attachments.block_on(core.set_attachments_place(place(above)));
+            if let Err(error) = saved {
+                crate::attachment_controller::apply_place(&app, place(before));
+                crate::undo::warn(
+                    &app,
+                    UiMessage::failed("Could not save the choice: {}", error),
+                );
+            }
+        });
+
+    let app_weak = app.as_weak();
     let state_for_fixed_width = Rc::clone(state);
     let runtime_for_fixed_width = runtime.clone();
     app.on_save_plain_text_fixed_width(move |fixed_width| {
@@ -640,7 +668,7 @@ pub(super) fn register_settings_preference_callbacks(
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        if flectar_mail_core::models::MessageAppearance::parse(&preference).is_none() {
+        if !flectar_mail_core::models::Settings::default().set_message_colors(&preference) {
             return;
         }
         let colors = app.global::<MessageColors>();
@@ -725,6 +753,29 @@ pub(super) fn register_settings_preference_callbacks(
                         error,
                     ));
                 }
+            }
+        });
+
+    let app_weak = app.as_weak();
+    let state_for_names = Rc::clone(state);
+    let runtime_for_names = runtime.clone();
+    app.global::<crate::ToolbarNames>()
+        .on_choose(move |choice| {
+            use flectar_mail_core::models::ToolbarNames;
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(names) = ToolbarNames::parse(&choice) else {
+                return;
+            };
+            let previous = app.global::<crate::ToolbarNames>().get_shown();
+            crate::toolbar_names::apply(&app, names);
+            let Some(core) = state_for_names.borrow().core.clone() else {
+                return;
+            };
+            if let Err(error) = runtime_for_names.block_on(core.set_toolbar_names(names)) {
+                app.global::<crate::ToolbarNames>().set_shown(previous);
+                app.set_sync_status(UiMessage::detail("Could not save the choice: {}", error));
             }
         });
 
@@ -818,6 +869,32 @@ pub(super) fn register_settings_preference_callbacks(
                         error,
                     ));
                 }
+            }
+        });
+
+    let app_weak = app.as_weak();
+    let state_for_removal = Rc::clone(state);
+    let runtime_for_removal = runtime.clone();
+    app.global::<crate::AfterRemoval>()
+        .on_choose(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(parsed) = flectar_mail_core::models::AfterRemoval::parse(&choice) else {
+                return;
+            };
+            let removal = app.global::<crate::AfterRemoval>();
+            let previous = removal.get_choice();
+            removal.set_choice(choice);
+            let core = state_for_removal.borrow().core.clone();
+            let saved = core.is_some_and(|core| {
+                runtime_for_removal
+                    .block_on(core.set_after_removal(parsed))
+                    .inspect_err(|error| tracing::warn!(%error, "could not save a setting"))
+                    .is_ok()
+            });
+            if !saved {
+                removal.set_choice(previous);
             }
         });
 

@@ -8,7 +8,7 @@ use crate::email_document::ScannedHtml;
 use crate::message_appearance::EmailAppearance;
 use crate::open_messages::{KeptOpenRow, OpenMessageSet, kept_open_rows};
 use crate::renderer::{PaintBackend, PaintExtent};
-use flectar_mail_core::repeated_text::RepeatedEnd;
+use flectar_mail_core::repeated_text::{QuotedEnd, RepeatedEnd};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The space under a kept message's body inside its card.
@@ -64,14 +64,46 @@ impl KeptMessage {
     }
 }
 
+/// A message whose remote images were loaded once. Tabs keep it while another
+/// one shows, but never save it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LoadedImages {
+    message: i32,
+    /// Tells it from a later message that was given its id.
+    sent: u64,
+    /// Turning remote images on or off for every message ends the choice.
+    setting: u32,
+}
+
 /// The messages open in the reader's conversation and the renderers of the
 /// ones kept open.
 #[derive(Default)]
 pub(crate) struct KeptMessages {
     pub(crate) open: OpenMessageSet,
+    /// The images a tab's message shows again once its conversation opens.
+    pub(crate) restore_images: Option<LoadedImages>,
+    /// Counts the changes of the setting for every message.
+    images_setting: u32,
     kept: Vec<KeptMessage>,
     runtime: Option<tokio::runtime::Handle>,
     notifier: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl LoadedImages {
+    fn sent(message: &MailMessage) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (message.account_id, message.date_ms, &message.address).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether they are those of `message`, whose sender wasn't blocked and
+    /// which wasn't moved to Spam meanwhile.
+    fn shows(self, message: &MailMessage) -> bool {
+        self.message == message.id
+            && self.sent == Self::sent(message)
+            && !message.sender_blocked
+            && !message.in_spam
+    }
 }
 
 impl KeptMessages {
@@ -91,8 +123,21 @@ impl KeptMessages {
         self.kept.clear();
     }
 
+    /// The active message of the conversation `messages`, if its images were
+    /// loaded once.
+    pub(crate) fn loaded_images(&self, messages: &[MailMessage]) -> Option<LoadedImages> {
+        let active = self.open.active()?;
+        let message = messages.iter().find(|message| message.id == active)?;
+        self.open.images_loaded(active).then(|| LoadedImages {
+            message: active,
+            sent: LoadedImages::sent(message),
+            setting: self.images_setting,
+        })
+    }
+
     /// Remote images were turned on or off for every message.
     pub(crate) fn allow_remote_images(&mut self, enabled: bool) {
+        self.images_setting = self.images_setting.wrapping_add(1);
         for message in &mut self.kept {
             if let Some(runtime) = self.runtime.as_ref() {
                 let _ = message
@@ -209,9 +254,8 @@ pub(super) fn shown_end(
     message: &MailMessage,
     end: &RepeatedEnd,
     look: EmailAppearance,
-) -> Option<Arc<str>> {
+) -> Option<QuotedEnd> {
     if end.look != look.number()
-        || end.messages.is_empty()
         || end.shown != body_number(message.html.as_deref(), message.text.as_deref())
         || crate::translation::shown_html(i64::from(message.id)).is_some()
     {
@@ -241,6 +285,16 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
     if !keep_open {
         kept.open.keep_only_active();
     }
+    // Any other message opening instead forgets the choice.
+    if let Some(images) = kept.restore_images.take()
+        && images.setting == kept.images_setting
+        && state
+            .conversation_messages
+            .iter()
+            .any(|message| message.id == active && images.shows(message))
+    {
+        kept.open.load_images(active);
+    }
     let open = kept.open.clone();
     kept.kept.retain(|message| open.is_kept_open(message.id));
     if open.count() < 2 {
@@ -248,7 +302,7 @@ pub(super) fn reconcile(app: &AppWindow, state: &mut InboxState, active: i32) {
     }
 
     let backend = state.email_renderer.borrow().backend();
-    let appearance = EmailAppearance::from_app(app);
+    let appearance = EmailAppearance::of_setting(app);
     let (width, height) = email_viewport_size(&ReaderRef::main(app));
     let scale = app.window().scale_factor();
     for message in &state.conversation_messages {
@@ -341,8 +395,46 @@ pub(super) fn rows(state: &InboxState, viewport_width: f32) -> Vec<KeptRow> {
         .collect()
 }
 
+/// Paint the messages kept open as the window shows other parts of them, and
+/// as the colors that messages show in change.
+pub(super) fn install(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
+    let messages = app.global::<OpenMessages>();
+    let (app_weak, regions) = (app.as_weak(), Rc::clone(state));
+    messages.on_region(move |index, start, height| {
+        let (Some(app), Ok(index)) = (app_weak.upgrade(), usize::try_from(index)) else {
+            return;
+        };
+        let Ok(mut state) = regions.try_borrow_mut() else {
+            return;
+        };
+        set_region(&mut state, index, start, height);
+        if paint(&app, &mut state) {
+            refresh_thread_rows(&app, &state);
+        }
+    });
+    let (app_weak, colored) = (app.as_weak(), Rc::clone(state));
+    messages.on_recolor(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Ok(mut state) = colored.try_borrow_mut() else {
+            return;
+        };
+        let appearance = EmailAppearance::of_setting(&app);
+        if let Some(core) = &state.core {
+            core.repeated_ends.set_appearance(appearance);
+        }
+        for message in &mut state.kept.kept {
+            message.renderer.set_appearance(appearance);
+        }
+        if paint(&app, &mut state) {
+            refresh_thread_rows(&app, &state);
+        }
+    });
+}
+
 /// The part of a kept message's body in view changed.
-pub(super) fn set_region(state: &mut InboxState, index: usize, start: f32, height: f32) {
+fn set_region(state: &mut InboxState, index: usize, start: f32, height: f32) {
     let Some(id) = state
         .conversation_messages
         .get(index)

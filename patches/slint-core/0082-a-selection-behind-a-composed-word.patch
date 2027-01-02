@@ -1,0 +1,21 @@
+diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
+index 61d3e42f33..b68a6fed38 100644
+--- a/crates/i-slint-core/items/text.rs
++++ b/crates/i-slint-core/items/text.rs
+@@ -2677,11 +2677,15 @@ impl TextInput {
+             return (drawn_cursor.translate(offset), drawn_anchor.translate(offset));
+         }
+         let text = self.text();
+-        let (cursor_position, anchor_position) =
++        let (cursor_position, mut anchor_position) =
+             (self.cursor_position(&text), self.anchor_position(&text));
+         if cursor_position == anchor_position {
+             return (cursor, cursor);
+         }
++        // What is being composed shows at the cursor, in front of the letters after it
++        if anchor_position > cursor_position {
++            anchor_position += self.preedit_text().len();
++        }
+         // Each end shows beside the letter that is selected there, which isn't where the next
+         // one is if that runs in the other direction or is on the next line.
+         let end = |position, other| {

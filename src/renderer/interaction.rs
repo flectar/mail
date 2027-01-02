@@ -1,6 +1,7 @@
 use super::details::{self, FindMatch, Searchable};
 use super::*;
 use crate::text_search::{self, Sought};
+use blitz_dom::node::TextLayout;
 use parley::layout::{Affinity, Cursor};
 use style::values::specified::box_::DisplayOutside;
 
@@ -428,7 +429,7 @@ impl GpuEmailRenderer {
                 Searchable::Shown(id) => {
                     if let Some(inline) = text::inline(&email.document, id) {
                         self.find_matches.extend(
-                            text::matches(inline, &sought)
+                            text::matches(&email.document, inline, &sought)
                                 .take(2000 - self.find_matches.len())
                                 .map(|r| FindMatch::Shown(id, r.start, r.end)),
                         );
@@ -476,12 +477,14 @@ impl GpuEmailRenderer {
         let rect = cursor.geometry(&inline.layout, 1.0);
         let origin = node.absolute_position(0.0, 0.0);
         let layout = node.final_layout();
+        let shown = |x: f32| {
+            let left = origin.x + layout.border.left + layout.padding.left;
+            (left + x / inline.layout.scale()) * self.zoom
+        };
+        let x = rect.x0 as f32;
+        let (line_left, line_right) = line_ends(inline, rect.y0 as f32, x);
         crate::ReaderCaret {
-            x: (origin.x
-                + layout.border.left
-                + layout.padding.left
-                + rect.x0 as f32 / inline.layout.scale())
-                * self.zoom,
+            x: shown(x),
             y: (origin.y
                 + layout.border.top
                 + layout.padding.top
@@ -489,6 +492,8 @@ impl GpuEmailRenderer {
                 + rect.y0 as f32 / inline.layout.scale())
                 * self.zoom,
             height: (rect.y1 - rect.y0) as f32 / inline.layout.scale() * self.zoom,
+            line_left: shown(line_left),
+            line_right: shown(line_right),
             valid: true,
         }
     }
@@ -552,9 +557,13 @@ impl GpuEmailRenderer {
                 .primary_styles()
                 .is_some_and(|style| style.clone_display().outside() == DisplayOutside::Inline);
             let continues = Some(id) != selection_end && !atomic;
-            for (_, bbox) in
-                blitz_paint::text_selection_rects(&inline.layout, start, end, continues)
-            {
+            for (_, bbox) in blitz_paint::text_selection_rects(
+                &email.document,
+                &inline.layout,
+                start,
+                end,
+                continues,
+            ) {
                 let y = base_y + bbox.y0 as f32 / scale;
                 let h = (bbox.y1 - bbox.y0) as f32 / scale;
                 let w = (bbox.x1 - bbox.x0) as f32 / scale;
@@ -626,6 +635,24 @@ impl GpuEmailRenderer {
             self.clear_selection();
         }
     }
+}
+
+/// Where what stands in the line of the caret at `x` begins and ends, from
+/// left to right. The caret begins at `top`.
+fn line_ends(inline: &TextLayout, top: f32, x: f32) -> (f32, f32) {
+    let line = inline.layout.lines().find(|line| {
+        let line = line.metrics();
+        line.block_min_coord.min(line.content_block_min_coord) >= top
+    });
+    line.into_iter()
+        .flat_map(|line| line.items())
+        .map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run) => (run.offset(), run.advance()),
+            PositionedLayoutItem::InlineBox(picture) => (picture.x, picture.width),
+        })
+        .fold((x, x), |(left, right), (start, width)| {
+            (left.min(start), right.max(start + width))
+        })
 }
 
 fn position_rank(order: &[NodeId], (id, offset): (NodeId, usize)) -> (usize, usize) {

@@ -210,6 +210,7 @@ fn keys_leave_mail_alone_while_the_folders_have_the_keyboard() {
         "toggle-read",
         "move-to",
         "reply",
+        "open-in-browser",
         "select-all",
     ] {
         assert!(left_alone(id), "{id}");
@@ -292,6 +293,41 @@ fn message_commands_follow_the_mail_they_act_on() {
     // The app also runs without a window in front, or without any.
     assert!(menus.command(None, "compose").is_some());
     assert!(menus.command(None, "archive").is_none());
+}
+
+/// The browser gets the message in front, in the main window or its own.
+#[test]
+fn open_in_browser_is_for_the_message_in_front() {
+    let (inbox, menus, front) = open_app();
+    let app = &inbox.app;
+    let asked = Rc::new(Cell::new(0));
+    let count = Rc::clone(&asked);
+    app.on_open_message_in_browser(move || count.set(count.get() + 1));
+    let command = || menus.command(Some(&front), "open-in-browser");
+
+    app.set_has_selected(false);
+    assert!(command().is_none());
+    app.set_has_selected(true);
+    (command().unwrap().run)();
+    assert_eq!(asked.get(), 1);
+    app.global::<ReaderUi>().set_selected_is_draft(true);
+    assert!(command().is_none());
+    app.global::<ReaderUi>().set_selected_is_draft(false);
+    app.set_browser_supported(false);
+    assert!(command().is_none());
+
+    app.set_browser_supported(true);
+    let id = inbox.state.borrow().messages[0].id;
+    app.global::<ReaderWindows>().invoke_open(id);
+    let conversation = || reader_window::host(1).unwrap().upgrade().unwrap();
+    let ReaderRef::Window { window, .. } = conversation() else {
+        panic!("the conversation is in a window");
+    };
+    let count = Rc::clone(&asked);
+    window.on_open_message_in_browser(move || count.set(count.get() + 10));
+    let front = Rc::new(Front::Conversation(conversation()));
+    (menus.command(Some(&front), "open-in-browser").unwrap().run)();
+    assert_eq!(asked.get(), 11);
 }
 
 /// Reply to list names the list's address, and is gray without one.
@@ -522,6 +558,13 @@ fn the_composers_tools_show_what_the_text_has() {
     // Find is for what is being written here, not for a message that is read.
     (menus.command(Some(&front), "find").unwrap().run)();
     assert_eq!(commands.get_command(), "find-in-text");
+    // So is Zoom, which goes from 100% to 200%.
+    crate::compose_zoom::install(&inbox.app, &inbox.state, inbox.runtime.handle());
+    assert_eq!(checked("zoom-out"), None);
+    (menus.command(Some(&front), "zoom-in").unwrap().run)();
+    assert_eq!(crate::compose_zoom::factor(), 1.2);
+    (menus.command(Some(&front), "zoom-reset").unwrap().run)();
+    assert_eq!(crate::compose_zoom::factor(), 1.0);
 
     // Something asks about the message, over it.
     commands.set_composer_asks(true);

@@ -277,6 +277,8 @@ struct LineRun {
     /// The run's advance across the line's height.
     extent: Rect,
     shadows: Option<Arc<[TextShadow]>>,
+    /// `visibility` hides it: it takes its room and nothing of it is drawn.
+    hidden: bool,
 }
 
 /// A glyph run under an underline or overline on the current line.
@@ -648,7 +650,7 @@ fn ink_gaps(
     bottom: f64,
     dilation: f64,
 ) -> Vec<(f64, f64)> {
-    let mut gaps = Vec::new();
+    let mut gaps = inked.hidden.to_vec();
     let (band_top, band_bottom) = (top + 0.5, (bottom - 0.5).max(top + 0.5));
     for run in inked.runs {
         if !inked.boxes[run.boxes.clone()].contains(&index) {
@@ -674,15 +676,32 @@ fn ink_gaps(
             }
         }
     }
-    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(gaps.len());
-    for gap in gaps {
+    merged(gaps)
+}
+
+/// `spans` sorted, with those that touch made one.
+fn merged(mut spans: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
+    for span in spans {
         match merged.last_mut() {
-            Some(last) if gap.0 <= last.1 => last.1 = last.1.max(gap.1),
-            _ => merged.push(gap),
+            Some(last) if span.0 <= last.1 => last.1 = last.1.max(span.1),
+            _ => merged.push(span),
         }
     }
     merged
+}
+
+/// Where text that `visibility` hides lies on a line, sorted and merged.
+fn hidden_spans(doc: &BaseDocument, line: &Line<'_, TextBrush>) -> Vec<(f64, f64)> {
+    let spans = line.items().filter_map(|item| match item {
+        PositionedLayoutItem::GlyphRun(run) if doc.hides_text(run.style().brush.id) => {
+            let start = f64::from(run.offset());
+            Some((start, start + f64::from(run.advance())))
+        }
+        _ => None,
+    });
+    merged(spans.collect())
 }
 
 /// Paint the decorations accumulated for one line, one line per decorating
@@ -853,7 +872,7 @@ fn flush_line_decorations(
                     brush: &brush,
                     style: deco.style,
                     double_offset: (thickness + 1.0).floor(),
-                    gaps: &[],
+                    gaps: inked.hidden,
                 },
             );
         }
@@ -895,6 +914,9 @@ pub(crate) fn stroke_text<'a>(
     stack.clear();
     path_scratch.clear();
     deco_boxes.clear();
+    let keeps_text = scene
+        .renderer_specific_context()
+        .and_then(|context| context.downcast::<KeepsText>().ok());
 
     // Persistent stack mirroring the ancestor path (inline root -> current run's
     // node) as we walk the runs. The `text-decoration-*` properties are *not*
@@ -980,7 +1002,8 @@ pub(crate) fn stroke_text<'a>(
                 }
 
                 // Highlights repaint text without its shadows.
-                let shadows = if color_override.is_some() {
+                let hidden = doc.hides_text(style.brush.id);
+                let shadows = if color_override.is_some() || hidden {
                     None
                 } else {
                     stack.last().and_then(|entry| entry.text_shadows.clone())
@@ -988,9 +1011,9 @@ pub(crate) fn stroke_text<'a>(
 
                 // The run's ink, to skip runs that can't reach the viewport and
                 // to place shadows. A font without usable bounds is never skipped.
-                let mut culled = false;
+                let mut culled = hidden;
                 let mut ink = None;
-                if viewport.is_some() || shadows.is_some() {
+                if !hidden && (viewport.is_some() || shadows.is_some()) {
                     let mut glyphs = glyph_run.positioned_glyphs();
                     match glyphs.next() {
                         None => culled = true,
@@ -1048,6 +1071,7 @@ pub(crate) fn stroke_text<'a>(
                         f64::from(line_metrics.block_max_coord),
                     ),
                     shadows,
+                    hidden,
                 });
 
                 // Accumulate this run's contribution to each decorating box on its ancestor
@@ -1108,7 +1132,8 @@ pub(crate) fn stroke_text<'a>(
 
                 // Keep the glyphs an underline or overline over this run skips.
                 // CJK text keeps the line whole, as in Blink.
-                let skips_ink = inked_boxes.len() > boxes_start
+                let skips_ink = !hidden
+                    && inked_boxes.len() > boxes_start
                     && !text.get(run.text_range()).is_some_and(|run_text| {
                         run_text.chars().any(crate::ink_skip::never_skips_ink)
                     });
@@ -1160,7 +1185,15 @@ pub(crate) fn stroke_text<'a>(
             acc.max_x = acc.max_x.min(content_x1.max(acc.min_x));
         }
 
+        let hidden = merged(
+            line_runs
+                .iter()
+                .filter(|run| run.hidden)
+                .map(|run| (run.extent.x0, run.extent.x1))
+                .collect(),
+        );
         let inked = InkedLine {
+            hidden: &hidden,
             runs: inked_runs,
             glyphs: inked_glyphs,
             coords: inked_coords,
@@ -1171,8 +1204,9 @@ pub(crate) fn stroke_text<'a>(
         // Shadows go beneath all of the line's text, the first of a list on
         // top, and shadow the decorations of the text they belong to, as in
         // Blink and Gecko.
+        // Paper gets none, as they would be read as a second copy of the text.
         let mut start = 0;
-        while start < line_runs.len() {
+        while keeps_text.is_none() && start < line_runs.len() {
             let Some(list) = line_runs[start].shadows.clone() else {
                 start += 1;
                 continue;
@@ -1294,6 +1328,9 @@ pub(crate) fn stroke_text<'a>(
 
         for (glyph_run, run) in recorded_runs(&line, line_runs) {
             if !run.culled {
+                if let Some(keeps_text) = &keeps_text {
+                    *keeps_text.0.borrow_mut() = Some(run_text(&line, &glyph_run, text));
+                }
                 draw_run_glyphs(scene, &glyph_run, run.color, run.embolden, transform);
             }
         }
@@ -1453,6 +1490,10 @@ fn outside_viewport(painted: Rect, viewport: Rect) -> bool {
 
 /// The glyphs a line's underlines and overlines skip.
 struct InkedLine<'a> {
+    /// Where the line's hidden text is, sorted and disjoint. Decorations leave
+    /// it out, and are placed as if it were visible (CSS Text Decoration 3,
+    /// section 2).
+    hidden: &'a [(f64, f64)],
     runs: &'a [InkedRun],
     glyphs: &'a [(u32, f32, f32)],
     coords: &'a [i16],
@@ -1479,14 +1520,16 @@ fn synthetic_bold(font_size: f64) -> kurbo::Vec2 {
 /// is selected: after a `<br>` (where Parley draws a narrower box), after a
 /// word wrapped within itself, and after the text when the selection
 /// `continues` beyond it. A wrap after white space needs none, as the
-/// highlighted space shows it.
+/// highlighted space shows it. Hidden text isn't marked, nor a line break
+/// after it.
 pub fn text_selection_rects(
+    doc: &BaseDocument,
     layout: &Layout<TextBrush>,
     selection_start: usize,
     selection_end: usize,
     continues: bool,
 ) -> Vec<(usize, Rect)> {
-    let mut rects = text_range_rects(layout, selection_start, selection_end);
+    let mut rects = text_range_rects(doc, layout, selection_start, selection_end);
 
     let line_count = layout.len();
     for (index, line) in layout.lines().enumerate() {
@@ -1523,6 +1566,7 @@ pub fn text_selection_rects(
             .end
             .checked_sub(1)
             .and_then(|index| parley::Cluster::from_byte_index(layout, index))
+            .filter(|cluster| !doc.hides_text(cluster.style().brush.id))
             .and_then(|cluster| space_advance(&cluster.run()))
         else {
             continue;
@@ -1551,8 +1595,10 @@ pub fn text_selection_rects(
 
 /// The rectangles of a byte range of a layout's text, with the line each is
 /// on, from Parley's selection geometry. A letter is marked with all that is
-/// drawn as one with it, also where the range ends before its vowel sign.
+/// drawn as one with it, also where the range ends before its vowel sign, and
+/// hidden text isn't marked.
 pub(crate) fn text_range_rects(
+    doc: &BaseDocument,
     layout: &Layout<TextBrush>,
     start: usize,
     end: usize,
@@ -1565,11 +1611,28 @@ pub(crate) fn text_range_rects(
     let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
     let focus = Cursor::from_byte_index(layout, end, Affinity::Upstream);
     let mut rects = Vec::new();
+    let mut hidden = (usize::MAX, Vec::new());
     Selection::new(anchor, focus).geometry_with(layout, |rect, line_idx| {
-        rects.push((
-            line_idx,
-            kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1),
-        ));
+        if hidden.0 != line_idx {
+            let spans = layout
+                .get(line_idx)
+                .map(|line| hidden_spans(doc, &line))
+                .unwrap_or_default();
+            hidden = (line_idx, spans);
+        }
+        let mut start = rect.x0;
+        for &(hidden_start, hidden_end) in &hidden.1 {
+            if hidden_end <= start || hidden_start >= rect.x1 {
+                continue;
+            }
+            if hidden_start > start {
+                rects.push((line_idx, Rect::new(start, rect.y0, hidden_start, rect.y1)));
+            }
+            start = hidden_end;
+        }
+        if start < rect.x1 || start == rect.x0 {
+            rects.push((line_idx, Rect::new(start, rect.y0, rect.x1, rect.y1)));
+        }
     });
     rects
 }
@@ -1664,4 +1727,72 @@ fn space_advance(run: &parley::Run<'_, TextBrush>) -> Option<f64> {
         .glyph_metrics(Size::new(run.font_size()), LocationRef::new(&coords))
         .advance_width(glyph)
         .map(f64::from)
+}
+
+/// The text behind a run of glyphs, for a scene that keeps text as text.
+#[derive(Debug, Default)]
+pub struct RunText {
+    pub text: String,
+    /// For each glyph of the run, the bytes of `text` it stands for. Glyphs
+    /// drawn as one have the same.
+    pub clusters: Vec<std::ops::Range<usize>>,
+}
+
+/// What such a scene returns as its `renderer_specific_context`. It gets the
+/// text of each run just before the run's glyphs are drawn.
+#[derive(Clone, Default)]
+pub struct KeepsText(pub std::rc::Rc<std::cell::RefCell<Option<RunText>>>);
+
+/// Whether `scene` keeps text as text.
+pub(crate) fn keeps_text(scene: &impl PaintScene) -> bool {
+    scene
+        .renderer_specific_context()
+        .is_some_and(|context| context.is::<KeepsText>())
+}
+
+fn run_text(
+    line: &Line<'_, TextBrush>,
+    glyph_run: &GlyphRun<'_, TextBrush>,
+    text: &str,
+) -> RunText {
+    let run = glyph_run.run();
+    // In the order of the text, the letters of a ligature follow the one that
+    // has its glyph.
+    let mut clusters: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    for cluster in run.clusters() {
+        let range = cluster.text_range();
+        match clusters.last_mut() {
+            Some((ligature, _)) if cluster.is_ligature_continuation() => ligature.end = range.end,
+            _ => clusters.push((range, cluster.glyphs().count())),
+        }
+    }
+    if run.is_rtl() {
+        clusters.reverse();
+    }
+    // The glyphs of this run that are drawn before these, such as those in
+    // another colour.
+    let before: usize = line
+        .items()
+        .filter_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(other) => Some(other),
+            PositionedLayoutItem::InlineBox(_) => None,
+        })
+        .filter(|other| other.run().index() == run.index() && other.offset() < glyph_run.offset())
+        .map(|other| other.glyphs().count())
+        .sum();
+    let mut clusters: Vec<_> = clusters
+        .into_iter()
+        .flat_map(|(range, glyphs)| std::iter::repeat_n(range, glyphs))
+        .skip(before)
+        .take(glyph_run.glyphs().count())
+        .collect();
+    let start = clusters.iter().map(|range| range.start).min().unwrap_or(0);
+    let end = clusters.iter().map(|range| range.end).max().unwrap_or(0);
+    for range in &mut clusters {
+        *range = range.start - start..range.end - start;
+    }
+    RunText {
+        text: text.get(start..end).unwrap_or_default().to_owned(),
+        clusters,
+    }
 }

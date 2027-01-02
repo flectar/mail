@@ -1,5 +1,5 @@
 //! Saving messages as `.eml` files in a folder of the user (#1672), each as
-//! it arrived.
+//! it arrived, and all of a message's attachments (#1593).
 
 use super::{Run, Source, retryable};
 use crate::error::{CoreError, Result};
@@ -71,7 +71,7 @@ impl crate::Core {
                     continue;
                 }
             };
-            match names.save(folder, &name, &raw).await {
+            match names.save(folder, &name, Content::Bytes(&raw)).await {
                 Ok(path) => saved.files.push((message_id, path)),
                 Err(error) => {
                     tracing::warn!(message_id, %error, "a message could not be saved");
@@ -84,6 +84,40 @@ impl crate::Core {
             imap::logout(source.session).await;
         }
         saved
+    }
+
+    /// Saves the attachments `files`, each with the name its file should
+    /// have, as new files in `folder`. A name that another of them or a file
+    /// in the folder has gets a number, so nothing is replaced. Returns those
+    /// that could not be saved, which doesn't keep the others from it, and
+    /// why. Once `stop` ends, no more are saved.
+    pub async fn save_attachments(
+        &self,
+        files: Vec<(i64, String)>,
+        folder: &Path,
+        stop: impl Future<Output = ()>,
+    ) -> Vec<(i64, CoreError)> {
+        self.credentials.ask_again();
+        let mut names = FileNames::default();
+        let mut failed = Vec::new();
+        let mut stop = std::pin::pin!(stop);
+        for (id, name) in files {
+            let save = async {
+                let copy = self.get_attachment(id).await?;
+                let copy = Content::File(Path::new(&copy));
+                names.save(folder, &name, copy).await
+            };
+            let saved = tokio::select! {
+                biased;
+                () = &mut stop => break,
+                saved = save => saved,
+            };
+            if let Err(error) = saved {
+                tracing::warn!(attachment_id = id, %error, "an attachment could not be saved");
+                failed.push((id, error));
+            }
+        }
+        failed
     }
 
     /// The message's bytes as they arrived. A server that fails is asked
@@ -189,6 +223,14 @@ fn out_of_reach(error: &CoreError) -> bool {
         )
 }
 
+/// What a new file holds.
+#[derive(Clone, Copy)]
+enum Content<'a> {
+    Bytes(&'a [u8]),
+    /// What this app's own copy holds.
+    File(&'a Path),
+}
+
 /// The names of the files of one run.
 struct FileNames {
     /// The most bytes the folder takes in a name.
@@ -210,10 +252,10 @@ impl Default for FileNames {
 }
 
 impl FileNames {
-    /// Writes `raw` to a new file in `folder` called `name`, or `name (2)`
+    /// Writes `content` to a new file in `folder` called `name`, or `name (2)`
     /// and so on where that's taken, and returns where it is. A name too long
     /// for the folder is cut.
-    async fn save(&mut self, folder: &Path, name: &str, raw: &[u8]) -> Result<PathBuf> {
+    async fn save(&mut self, folder: &Path, name: &str, content: Content<'_>) -> Result<PathBuf> {
         let next = self.next.entry(name.to_lowercase()).or_insert(1);
         loop {
             let numbered = numbered(name, *next, self.longest);
@@ -226,7 +268,11 @@ impl FileNames {
             if self.taken.contains(&numbered.to_lowercase()) || exists(&path) {
                 continue;
             }
-            match crate::files::save_new_file(raw, &path).await {
+            let written = match content {
+                Content::Bytes(bytes) => crate::files::save_new_file(bytes, &path).await,
+                Content::File(copy) => crate::files::save_cached_file(copy, &path).await,
+            };
+            match written {
                 Ok(()) => {
                     // macOS quarantines what the app writes by itself.
                     #[cfg(windows)]

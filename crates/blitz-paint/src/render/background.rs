@@ -7,7 +7,7 @@ use blitz_dom::{BaseDocument, Node, NodeId, local_name};
 use kurbo::{self, Affine, BezPath, Point, Rect, Shape, Size, Vec2};
 use peniko::{self, Fill};
 use style::{
-    computed_values::border_collapse::T as BorderCollapse,
+    computed_values::{border_collapse::T as BorderCollapse, visibility::T as Visibility},
     properties::{
         generated::longhands::{
             background_attachment::single_value::computed_value::T as StyloBackgroundAttachment,
@@ -293,6 +293,9 @@ impl ElementCx<'_, '_> {
         let background_color = |node_id: NodeId| -> Option<Color> {
             let node = self.context.dom.get_node(node_id)?;
             let style = node.primary_styles()?;
+            if style.get_inherited_box().visibility != Visibility::Visible {
+                return None;
+            }
             let current_color = style.clone_color();
             let color = style
                 .get_background()

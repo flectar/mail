@@ -7,6 +7,7 @@ import { ColumnRoom, ListColumn, ListColumnsUi } from "../list-columns.slint";
 import { Icons } from "../look.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { EmailRow } from "../models.slint";
+import { ThreadCount } from "thread-count.slint";
 import { TypeScale } from "../typography.slint";
 
 // The mail list as a table (#1270): its head, and the cells of a row, which
@@ -382,7 +383,11 @@ export component MailTableRow inherits HorizontalLayout {
     in property <string> account;
     // The look fills the row with the accent.
     in property <bool> on-accent;
+    in property <bool> thread-expanded;
+    in property <bool> is-thread-child;
+    in property <bool> touch;
     callback star();
+    callback toggle-thread();
 
     spacing: 8px;
 
@@ -473,6 +478,7 @@ export component MailTableRow inherits HorizontalLayout {
         }
         // Marks that no column has stand at the end of the subject.
         if cell.subject : HorizontalLayout {
+            padding-left: root.is-thread-child ? 18px : 0px;
             spacing: 6px;
             cross-axis-alignment: center;
 
@@ -513,20 +519,17 @@ export component MailTableRow inherits HorizontalLayout {
                 image-fit: contain;
                 accessible-role: none;
             }
-            if root.mail.message_count > 1 : Rectangle {
-                width: max(24px, count.preferred-width + 12px);
-                height: max(20px, count.preferred-height + 2px);
-                border-radius: LayoutMetrics.corner-base * 1.1;
-                background: root.on-accent ? MailListMetrics.selected-chip-fill : AppTheme.accent-soft;
-                accessible-role: none;
-
-                count := Text {
-                    text: root.mail.message_count;
-                    color: root.on-accent ? root.ink : AppTheme.accent-text;
-                    font-size: TypeScale.caption;
-                    font-weight: 700;
-                    accessible-role: none;
-                }
+            if root.mail.message_count > 1 && !root.is-thread-child : ThreadCount {
+                width: max(24px, self.text-width + 12px) + (root.mail.counts_unsent ? 0px : 12px);
+                height: max(20px, self.text-height + 2px);
+                count: root.mail.message_count;
+                counts-unsent: root.mail.counts_unsent;
+                expanded: root.thread-expanded;
+                on-accent: root.on-accent;
+                touch: root.touch;
+                room-above: (root.height - self.height) / 2;
+                plain: true;
+                toggled => { root.toggle-thread(); }
             }
         }
     }

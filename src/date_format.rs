@@ -827,7 +827,7 @@ fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
     }
 }
 
-/// Regions whose weeks start on Sunday, from CLDR 48 `weekData`. The others
+/// Regions whose weeks start on Sunday, from CLDR 49 `weekData`. The others
 /// start them on Monday, but for those below.
 const SUNDAY_REGIONS: [&str; 56] = [
     "AG", "AS", "BD", "BR", "BS", "BT", "BW", "BZ", "CA", "CO", "DM", "DO", "ET", "GT", "GU", "HK",
@@ -845,7 +845,7 @@ const SATURDAY_REGIONS: [&str; 14] = [
 const FRIDAY_REGIONS: [&str; 1] = ["MV"];
 
 /// Languages whose likely region starts weeks on Sunday, for locales that
-/// name no region (CLDR 48 `likelySubtags`).
+/// name no region (CLDR 49 `likelySubtags`).
 const SUNDAY_LANGUAGES: [&str; 61] = [
     "aa", "af", "am", "as", "bn", "ch", "cr", "dz", "en", "gn", "gu", "he", "hi", "id", "ik", "in",
     "is", "iu", "iw", "ja", "jv", "jw", "ki", "km", "kn", "ko", "ks", "lo", "mh", "ml", "mr", "mt",

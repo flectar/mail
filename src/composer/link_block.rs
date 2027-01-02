@@ -114,7 +114,7 @@ fn details(link: &SharedLink, words: &BlockWords, until: &impl Fn(&str) -> Strin
 /// blank lines above it. With neither, the block goes after everything written.
 pub(super) fn block_offset(text: &str, managed: Option<&str>) -> usize {
     if let Some(at) =
-        managed.and_then(|block| crate::account_mail_preferences::managed_signature(text, block))
+        managed.and_then(|block| flectar_mail_core::signatures::managed_signature(text, block))
     {
         return at;
     }

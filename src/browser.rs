@@ -148,7 +148,7 @@ fn open_program(
 use std::process::{Command, Stdio};
 
 #[cfg(linux_desktop)]
-fn quiet_command(program: &str) -> Command {
+pub(super) fn quiet_command(program: &str) -> Command {
     let mut command = Command::new(program);
     command
         .stdin(Stdio::null())
@@ -158,7 +158,7 @@ fn quiet_command(program: &str) -> Command {
 }
 
 #[cfg(linux_desktop)]
-fn launch(mut command: Command) -> Result<(), String> {
+pub(super) fn launch(mut command: Command) -> Result<(), String> {
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     // xdg-open may exit before the browser starts, or live as long as the browser.
     // Detect immediate failures, but never block authorization on a browser exit.
@@ -166,7 +166,7 @@ fn launch(mut command: Command) -> Result<(), String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("browser launcher exited with {status}")),
+            Ok(Some(status)) => return Err(format!("the launcher ended with {status}")),
             Err(error) => return Err(error.to_string()),
             Ok(None) if std::time::Instant::now() >= deadline => {
                 std::thread::spawn(move || {

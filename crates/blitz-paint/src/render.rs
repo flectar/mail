@@ -292,10 +292,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             return;
         }
 
-        // Hide elements with a visibility style other than visible
-        if styles.get_inherited_box().visibility != StyloVisibility::Visible {
-            return;
-        }
+        // `visibility: hidden` leaves out the element's own box and content. A
+        // descendant can be visible again (CSS Display 3, section 4).
+        let visible = styles.get_inherited_box().visibility == StyloVisibility::Visible;
 
         let effects = styles.get_effects();
         // A non-atomic inline element has no box of its own to group its
@@ -489,11 +488,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             None,
         );
 
-        table_box.as_ref().unwrap_or(&cx).draw_outline(scene);
-        table_box
-            .as_ref()
-            .unwrap_or(&cx)
-            .draw_outset_box_shadow(scene);
+        if visible {
+            let box_cx = table_box.as_ref().unwrap_or(&cx);
+            box_cx.draw_outline(scene);
+            box_cx.draw_outset_box_shadow(scene);
+        }
 
         // clip-path clip ayer
         self.layer_manager.maybe_with_layer(
@@ -547,12 +546,16 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     |scene| {
                         let box_cx = table_box.as_ref().unwrap_or(&cx);
                         // The canvas background is painted on the canvas instead.
-                        if self.canvas_background_id != Some(node_id) {
+                        if visible && self.canvas_background_id != Some(node_id) {
                             box_cx.draw_background(scene);
                         }
-                        box_cx.draw_inset_box_shadow(scene);
+                        if visible {
+                            box_cx.draw_inset_box_shadow(scene);
+                        }
                         cx.draw_table_row_backgrounds(scene);
-                        table_box.as_ref().unwrap_or(&cx).draw_border(scene);
+                        if visible {
+                            box_cx.draw_border(scene);
+                        }
                         cx.stroke_devtools(scene);
 
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
@@ -582,16 +585,22 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                     x: -node.scroll_offset().x * self.scale,
                                     y: -node.scroll_offset().y * self.scale,
                                 });
-                                cx.draw_image(scene);
-                                #[cfg(feature = "svg")]
-                                cx.draw_svg(scene);
-                                #[cfg(feature = "custom-widget")]
-                                cx.draw_custom_widget(scene);
-                                cx.draw_sub_document(scene);
-                                cx.draw_input(scene);
-                                cx.draw_text_input_text(scene, content_position);
+                                if visible {
+                                    cx.draw_image(scene);
+                                    cx.draw_unavailable_image_text(scene);
+                                    #[cfg(feature = "svg")]
+                                    cx.draw_svg(scene);
+                                    #[cfg(feature = "custom-widget")]
+                                    cx.draw_custom_widget(scene);
+                                    cx.draw_sub_document(scene);
+                                    cx.draw_input(scene);
+                                    cx.draw_text_input_text(scene, content_position);
+                                }
+                                // Its lines can hold visible text all the same.
                                 cx.draw_inline_layout(scene, content_position);
-                                cx.draw_marker(scene, content_position);
+                                if visible {
+                                    cx.draw_marker(scene, content_position);
+                                }
                                 cx.draw_children(scene, cx.transform, child_clip_rect);
                             },
                         );
@@ -599,12 +608,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         // Collapsed table borders sit above the cells'
                         // backgrounds, inside the table's opacity and filters.
                         cx.transform = unscrolled_transform;
-                        cx.draw_collapsed_table_borders(scene);
+                        if visible {
+                            cx.draw_collapsed_table_borders(scene);
+                        }
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
                         #[cfg(feature = "scrollbars")]
-                        {
+                        if visible {
                             cx.transform = unscrolled_transform;
                             cx.draw_scrollbars(scene);
                         }
@@ -1101,6 +1112,7 @@ impl ElementCx<'_, '_> {
                     // painted, as the block may sit in the middle of a line.
                     let atomic = self.style.get_box().display.outside() == DisplayOutside::Inline;
                     crate::text::text_selection_rects(
+                        self.context.dom,
                         &text_layout.layout,
                         sel_start,
                         sel_end,
@@ -1119,7 +1131,7 @@ impl ElementCx<'_, '_> {
                 .into_iter()
                 .flatten()
                 .flat_map(|&(start, end, active)| {
-                    crate::text::text_range_rects(&text_layout.layout, start, end)
+                    crate::text::text_range_rects(self.context.dom, &text_layout.layout, start, end)
                         .into_iter()
                         .map(move |(line, rect)| (line, rect, active))
                 })
@@ -1536,6 +1548,57 @@ impl ElementCx<'_, '_> {
             None,
             None,
             paint,
+        );
+    }
+
+    /// The alt text of an image that won't load, on paper. On a screen the
+    /// embedder shows it with controls of its own.
+    fn draw_unavailable_image_text(&self, scene: &mut impl PaintScene) {
+        let content_box = self.frame.content_box;
+        // Smaller ones are trackers and spacers.
+        let smallest = 4.0 * self.scale;
+        let image = self.element.image_data();
+        if !matches!(image, Some(blitz_dom::node::ImageData::Unavailable))
+            || content_box.width() < smallest
+            || content_box.height() < smallest
+            || !crate::text::keeps_text(scene)
+        {
+            return;
+        }
+        // A little more than it was measured with, or rounding breaks its last word off.
+        let width = (content_box.width() / self.scale) as f32 + 1.0;
+        let dom = self.context.dom;
+        let Some((layout, text)) = dom.unavailable_image_text(self.node.id, width) else {
+            return;
+        };
+        let overflows = f64::from(layout.height()) > content_box.height() + 1.0
+            || f64::from(layout.full_width()) > content_box.width() + 1.0;
+        self.context.layer_manager.maybe_with_layer(
+            scene,
+            overflows,
+            1.0,
+            self.transform,
+            &self.frame.content_box_path(),
+            None,
+            None,
+            |scene| {
+                crate::text::stroke_text(
+                    scene,
+                    layout.lines(),
+                    dom,
+                    self.transform * Affine::translate(content_box.origin().to_vec2()),
+                    self.scale,
+                    self.node.id,
+                    &mut self.context.draw_text_context.borrow_mut(),
+                    crate::text::TextPaint {
+                        viewport: None,
+                        run_filter: None,
+                        text: &text,
+                        rtl: layout.is_rtl(),
+                        text_color: None,
+                    },
+                );
+            },
         );
     }
 

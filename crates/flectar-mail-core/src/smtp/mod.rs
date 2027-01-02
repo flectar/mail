@@ -69,6 +69,9 @@ struct Gate {
     /// from here the server may take it, and its reply may take as long as
     /// [`MESSAGE_REPLY_TIMEOUT`].
     ended: AtomicBool,
+    /// Something was written through the stream: until then the server's
+    /// reply is its greeting, and answers no command.
+    spoke: AtomicBool,
     /// The account's server timeout, which stretches the idle wait (#252).
     timeout: Duration,
     /// Runs before the end-of-data marker goes out; taken once it ran.
@@ -252,6 +255,7 @@ impl AsyncWrite for SmtpStream {
         buffer: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let this = self.get_mut();
+        this.gate.spoke.store(true, Ordering::Release);
         if this
             .gate
             .deadline
@@ -344,10 +348,25 @@ fn expect_smtp_status(response: &str, expected: &str, stage: &str) -> Result<()>
     }
 }
 
+/// `error` after the command that it ended, as in "AUTH LOGIN: permanent
+/// error (502): Unimplemented". It is the command's name alone, and for AUTH
+/// its mechanism, which [`crate::log_words`] knows as well.
+fn at_command(command: &str, error: &lettre::transport::smtp::Error) -> String {
+    if command.is_empty() {
+        return error.to_string();
+    }
+    format!("{command}: {error}")
+}
+
 /// TLS is negotiated before lettre sees the connection, so its errors are
-/// protocol and sign-in failures.
-fn map_smtp_error(cfg: &AccountConfig, error: lettre::transport::smtp::Error) -> CoreError {
-    let full = error.to_string();
+/// protocol and sign-in failures. `command` is the one that failed, empty
+/// before the first.
+fn map_smtp_error(
+    cfg: &AccountConfig,
+    command: &str,
+    error: &lettre::transport::smtp::Error,
+) -> CoreError {
+    let full = at_command(command, error);
     let reply = without_exchange_diagnostics(&full);
     if reply.len() < full.len() {
         // Only Microsoft can read the diagnostics, so only the log keeps them.
@@ -394,9 +413,12 @@ fn without_exchange_diagnostics(reply: &str) -> &str {
 fn map_smtp_sign_in_error(
     cfg: &AccountConfig,
     auth: &SmtpAuth,
+    mechanism: Option<Mechanism>,
     error: lettre::transport::smtp::Error,
 ) -> CoreError {
     let (host, port, user) = (&cfg.smtp_host, cfg.smtp_port, cfg.smtp_username());
+    let command = mechanism.map_or_else(|| "AUTH".to_owned(), |name| format!("AUTH {name}"));
+    let said = at_command(&command, &error);
     match error.status().map(u16::from) {
         // Only this AUTH reply can trigger the Microsoft fallback. A reply
         // quoting the same code during RCPT or DATA must never switch transports.
@@ -408,7 +430,7 @@ fn map_smtp_sign_in_error(
                 }) =>
         {
             CoreError::SmtpAuthPolicy {
-                detail: format!("{host} refused Authenticated SMTP ({error})"),
+                detail: format!("{host} refused Authenticated SMTP ({said})"),
                 refresh: !smtp_auth_turned_off(&error),
             }
         }
@@ -420,20 +442,20 @@ fn map_smtp_sign_in_error(
                 // the account that signs in: a shared mailbox's Outlook
                 // account.
                 Some(owner) => format!(
-                    "{host} has Authenticated SMTP turned off for {owner}, the account this shared mailbox sends through, so apps can't send mail from either. An administrator can turn it on for {owner} ({error})"
+                    "{host} has Authenticated SMTP turned off for {owner}, the account this shared mailbox sends through, so apps can't send mail from either. An administrator can turn it on for {owner} ({said})"
                 ),
                 None => format!(
-                    "{host} has Authenticated SMTP turned off for this mailbox, so apps can't send mail from it. An administrator can turn it on for the mailbox ({error})"
+                    "{host} has Authenticated SMTP turned off for this mailbox, so apps can't send mail from it. An administrator can turn it on for the mailbox ({said})"
                 ),
             })
         }
         Some(535) => CoreError::Auth(match auth {
             SmtpAuth::Password(_) | SmtpAuth::None => {
-                format!("{host} rejected the username {user} or its password ({error})")
+                format!("{host} rejected the username {user} or its password ({said})")
             }
             SmtpAuth::XOAuth2(_) => {
                 format!(
-                    "{host} rejected the OAuth sign-in for {} ({error})",
+                    "{host} rejected the OAuth sign-in for {} ({said})",
                     cfg.smtp_oauth_username()
                 )
             }
@@ -441,18 +463,18 @@ fn map_smtp_sign_in_error(
         // Google asks for an app password with it, for which no other sign-in
         // method helps. As with any 534, the send fails for good.
         Some(534) if crate::names_app_password(&error.to_string()) => CoreError::Smtp(format!(
-            "{host} rejected the username {user} or its password ({error})"
+            "{host} rejected the username {user} or its password ({said})"
         )),
         Some(534) => CoreError::Smtp(format!(
-            "{host}:{port} requires a stronger sign-in method than this account uses ({error})"
+            "{host}:{port} requires a stronger sign-in method than this account uses ({said})"
         )),
         Some(538) => CoreError::Smtp(format!(
-            "{host}:{port} accepts this sign-in only over an encrypted connection ({error}). Choose STARTTLS or SSL/TLS."
+            "{host}:{port} accepts this sign-in only over an encrypted connection ({said}). Choose STARTTLS or SSL/TLS."
         )),
         Some(_) if error.is_transient() => CoreError::Smtp(format!(
-            "{host}:{port} can't check sign-ins right now ({error})"
+            "{host}:{port} can't check sign-ins right now ({said})"
         )),
-        _ => map_smtp_error(cfg, error),
+        _ => map_smtp_error(cfg, &command, &error),
     }
 }
 
@@ -587,11 +609,14 @@ async fn connect(
         };
         let encrypted = stream.is_encrypted();
         let mut connection = AsyncSmtpConnection::connect_with_transport(
-            Box::new(SmtpStream::new(stream, greeting, gate)),
+            Box::new(SmtpStream::new(stream, greeting, Arc::clone(&gate))),
             &ClientId::Domain(EHLO_DOMAIN.to_owned()),
         )
         .await
-        .map_err(|error| map_smtp_error(cfg, error))?;
+        .map_err(|error| {
+            let greeted = gate.spoke.load(Ordering::Acquire);
+            map_smtp_error(cfg, if greeted { "EHLO" } else { "" }, &error)
+        })?;
         let Some((credentials, mechanisms)) = smtp_auth(auth, cfg) else {
             return Ok(connection);
         };
@@ -619,10 +644,11 @@ async fn connect(
             connection.abort().await;
             return Err(CoreError::Smtp(message));
         }
+        let mechanism = connection.server_info().get_auth_mechanism(&mechanisms);
         connection
             .auth(&mechanisms, &credentials)
             .await
-            .map_err(|error| map_smtp_sign_in_error(cfg, auth, error))?;
+            .map_err(|error| map_smtp_sign_in_error(cfg, auth, mechanism, error))?;
         Ok(connection)
     };
 
@@ -759,7 +785,7 @@ async fn submit(
     message: &[u8],
     gate: &Gate,
 ) -> Result<()> {
-    let not_sent = |error| map_smtp_error(cfg, error);
+    let not_sent = |command, error| map_smtp_error(cfg, command, &error);
     let mut options = Vec::new();
     // As lettre's own send: SMTPUTF8 (RFC 6531) for addresses beyond ASCII,
     // 8BITMIME (RFC 6152) for content beyond it.
@@ -812,7 +838,7 @@ async fn submit(
         .await
     {
         connection.abort().await;
-        return Err(not_sent(error));
+        return Err(not_sent("MAIL FROM", error));
     }
     for recipient in envelope.to() {
         if let Err(error) = connection
@@ -820,7 +846,7 @@ async fn submit(
             .await
         {
             connection.abort().await;
-            return Err(not_sent(error));
+            return Err(not_sent("RCPT TO", error));
         }
     }
     match connection.command(Data).await {
@@ -836,7 +862,7 @@ async fn submit(
         }
         Err(error) => {
             connection.abort().await;
-            return Err(not_sent(error));
+            return Err(not_sent("DATA", error));
         }
     }
     let parts = Parts {
@@ -857,10 +883,13 @@ async fn submit(
             if !gate.ended.load(Ordering::Acquire) || gate.refused.load(Ordering::Acquire) =>
         {
             connection.abort().await;
-            Err(gate.stopped().take().unwrap_or_else(|| not_sent(error)))
+            Err(gate
+                .stopped()
+                .take()
+                .unwrap_or_else(|| not_sent("DATA", error)))
         }
         // The server refused the finished message.
-        Err(error) if error.is_transient() || error.is_permanent() => Err(not_sent(error)),
+        Err(error) if error.is_transient() || error.is_permanent() => Err(not_sent("DATA", error)),
         Err(error) => Err(uncertain(format!("its reply was lost ({error})"))),
     }
 }

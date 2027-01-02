@@ -2312,6 +2312,9 @@ pub enum View {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
     pub id: i64,
+    /// The `mid:` link to its newest message that isn't a draft
+    /// ([`crate::mid_url`]), if that has a Message-ID.
+    pub link: Option<String>,
     pub account_id: i64,
     /// `None` for local mail, which has no address.
     pub account_email: Option<String>,
@@ -2348,7 +2351,39 @@ pub struct ThreadSummary {
     pub rights: RowRights,
     pub in_trash: InTrash,
     pub archivable: Archivable,
+    /// Some of its mail is in Spam or from a blocked sender.
+    pub unwanted: bool,
+    /// How many of its messages each kind of list is about.
+    #[serde(skip)]
+    pub listed: ShownCounts,
 }
+
+impl ThreadSummary {
+    /// How many messages the conversation has in a list about `mail`, or in
+    /// all where none of them is of that.
+    pub fn message_count_in(&self, mail: ShownMail) -> i64 {
+        match self.listed.0[mail as usize] {
+            0 => self.message_count,
+            count => count,
+        }
+    }
+}
+
+/// Which messages of a conversation a list is about: in Trash and the folders
+/// inside it those in Trash, in Spam alike, and everywhere else those in
+/// neither.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShownMail {
+    #[default]
+    Kept,
+    Trash,
+    Spam,
+}
+
+/// How many messages are of each [`ShownMail`], in its order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShownCounts(pub [i64; 3]);
 
 /// What the user may do with the mail of a list row, as the folders it is in
 /// and those it would go to say (see [`MailRights`]). A conversation allows
@@ -2468,6 +2503,9 @@ pub enum MailGrouping {
 #[serde(rename_all = "camelCase")]
 pub struct MessageSummary {
     pub id: i64,
+    /// The `mid:` link to it ([`crate::mid_url`]). None for a draft, and for a
+    /// message without a Message-ID.
+    pub link: Option<String>,
     pub thread_id: i64,
     pub account_id: i64,
     /// `None` for local mail, which has no address.
@@ -2504,6 +2542,8 @@ pub struct MessageSummary {
     pub rights: RowRights,
     pub in_trash: InTrash,
     pub archivable: Archivable,
+    /// Some of its mail is in Spam or from a blocked sender.
+    pub unwanted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2603,6 +2643,8 @@ pub struct AttachmentMeta {
 #[serde(rename_all = "camelCase")]
 pub struct MessageDetail {
     pub id: i64,
+    /// As in [`MessageSummary`].
+    pub link: Option<String>,
     pub thread_id: i64,
     pub account_id: i64,
     pub from: Address,
@@ -3438,6 +3480,30 @@ impl Settings {
             MailGrouping::Messages
         }
     }
+
+    /// The colors messages show in, as Message appearance offers them.
+    pub fn message_colors(&self) -> &'static str {
+        if self.original_message_colors {
+            "original"
+        } else {
+            self.message_appearance.as_str()
+        }
+    }
+
+    /// Choose `colors`, or change nothing and say false if there are none of
+    /// that name. "original" leaves the other choice as it was, for a version
+    /// or a device that doesn't know "original".
+    pub fn set_message_colors(&mut self, colors: &str) -> bool {
+        self.original_message_colors = if colors == "original" {
+            true
+        } else if let Some(appearance) = MessageAppearance::parse(colors) {
+            self.message_appearance = appearance;
+            false
+        } else {
+            return false;
+        };
+        true
+    }
 }
 
 impl ActionKind {
@@ -4139,6 +4205,7 @@ pub struct NonEmptyMailboxes {
     pub starred: bool,
     pub snoozed: bool,
     pub scheduled: bool,
+    pub archive: bool,
     pub spam: bool,
     pub trash: bool,
 }
@@ -4419,6 +4486,9 @@ pub enum SidebarVisibility {
     /// Below the More row of its part of the sidebar, as Gmail and Proton
     /// Mail keep the mailboxes people hide, so it stays a click away.
     UnderMore,
+    /// Not at all (#2039). Versions that don't know it show the mailbox as by
+    /// default, and keep the choice.
+    Never,
 }
 
 impl SidebarVisibility {
@@ -4427,6 +4497,7 @@ impl SidebarVisibility {
             Self::Always => "always",
             Self::IfNotEmpty => "ifNotEmpty",
             Self::UnderMore => "underMore",
+            Self::Never => "never",
         }
     }
 
@@ -4435,6 +4506,7 @@ impl SidebarVisibility {
             "always" => Some(Self::Always),
             "ifNotEmpty" => Some(Self::IfNotEmpty),
             "underMore" => Some(Self::UnderMore),
+            "never" => Some(Self::Never),
             _ => None,
         }
     }
@@ -4492,11 +4564,18 @@ impl SidebarView {
         }
     }
 
-    /// Whether it can show only while it holds mail. Sent and Archive hold
-    /// mail from the first days of an account, so that would be Always by
-    /// another name.
+    /// Whether it can show only while it holds mail. Sent holds mail from the
+    /// first days of an account, so that would be Always by another name.
+    /// Archive stays empty for those who never archive (#2039).
     pub const fn offers_if_not_empty(self) -> bool {
-        !matches!(self, Self::Sent | Self::Archive)
+        !matches!(self, Self::Sent)
+    }
+
+    /// Whether it can leave the sidebar whatever it holds. Starred is only a
+    /// view: its mail is in its folders too. The mail of the others would be in
+    /// a mailbox that nothing shows.
+    pub const fn offers_never(self) -> bool {
+        matches!(self, Self::Starred)
     }
 }
 
@@ -4514,8 +4593,10 @@ impl SidebarViews {
             .get(view.id())
             .and_then(serde_json::Value::as_str)
             .and_then(SidebarVisibility::parse)
-            .filter(|visibility| {
-                *visibility != SidebarVisibility::IfNotEmpty || view.offers_if_not_empty()
+            .filter(|visibility| match visibility {
+                SidebarVisibility::IfNotEmpty => view.offers_if_not_empty(),
+                SidebarVisibility::Never => view.offers_never(),
+                _ => true,
             })
             .unwrap_or(view.default_visibility())
     }
@@ -4526,7 +4607,26 @@ impl SidebarViews {
         self.0
             .insert(view.id().to_owned(), visibility.as_str().into());
     }
+
+    /// Whether the sidebar has its Categories section (#2067). It shows until
+    /// someone hides it.
+    pub fn shows_categories(&self) -> bool {
+        self.0.get(CATEGORIES).and_then(serde_json::Value::as_str)
+            != Some(SidebarVisibility::Never.as_str())
+    }
+
+    pub fn show_categories(&mut self, shows: bool) {
+        let choice = if shows {
+            SidebarVisibility::Always
+        } else {
+            SidebarVisibility::Never
+        };
+        self.0.insert(CATEGORIES.to_owned(), choice.as_str().into());
+    }
 }
+
+/// The Categories section among [`SidebarViews`].
+const CATEGORIES: &str = "categories";
 
 /// The interface's text size (#231), as a step on the system's own text size.
 /// Message zoom and the composer's text size stay separate.
@@ -4571,6 +4671,37 @@ impl InterfaceTextSize {
             Self::Large => 1.15,
             Self::Larger => 1.3,
             Self::Largest => 1.5,
+        }
+    }
+}
+
+/// Which buttons of the message toolbar show their names beside the icons,
+/// where there is room (#1931).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolbarNames {
+    #[default]
+    Icons,
+    /// Reply, Archive and Delete.
+    Main,
+    All,
+}
+
+impl ToolbarNames {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Icons => "icons",
+            Self::Main => "main",
+            Self::All => "all",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "icons" => Some(Self::Icons),
+            "main" => Some(Self::Main),
+            "all" => Some(Self::All),
+            _ => None,
         }
     }
 }
@@ -4825,11 +4956,74 @@ impl MessageView {
     }
 }
 
+/// Where a message's files show in the reader (#1593).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AttachmentsPlace {
+    /// After the message's text.
+    #[default]
+    Below,
+    /// Before it, seen without scrolling a long message.
+    Above,
+}
+
+impl AttachmentsPlace {
+    pub const ALL: [Self; 2] = [Self::Below, Self::Above];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Below => "below",
+            Self::Above => "above",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.as_str() == value)
+    }
+}
+
 /// Whether plain-text mail shows in a fixed-width font unless the user says
 /// otherwise: on the desktop, where it keeps text laid out in columns as it
 /// was written, and not on phones, whose narrow screens fit fewer columns.
 pub fn default_plain_text_fixed_width() -> bool {
     cfg!(desktop)
+}
+
+/// What the reader shows once the open message has left the list: deleted,
+/// archived, moved, marked as spam or snoozed (#1272).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AfterRemoval {
+    /// The message below it.
+    #[default]
+    Next,
+    /// The message above it.
+    Previous,
+    /// The nearest unread message, below or above it.
+    NextUnread,
+    /// No message, and on a phone the list.
+    List,
+}
+
+impl AfterRemoval {
+    pub const ALL: [Self; 4] = [Self::Next, Self::Previous, Self::NextUnread, Self::List];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Next => "next",
+            Self::Previous => "previous",
+            Self::NextUnread => "nextUnread",
+            Self::List => "list",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.as_str() == value)
+    }
 }
 
 /// When an unread message the user opens counts as read.
@@ -4961,12 +5155,26 @@ pub struct Settings {
     pub theme: String,
     #[serde(default)]
     pub message_appearance: MessageAppearance,
+    /// Messages show in their sender's colors, whatever `message_appearance`
+    /// says. A field of its own, as a version that doesn't know the choice
+    /// couldn't read the settings with a new value in `message_appearance`.
+    /// The two sync apart, so where one device chose this and another a color
+    /// scheme before they met, this wins until someone chooses again.
+    #[serde(default)]
+    pub original_message_colors: bool,
     /// Whether the interface reduces motion.
     #[serde(default)]
     pub reduce_motion: ReduceMotion,
     /// The interface's text size.
     #[serde(default)]
     pub interface_text_size: InterfaceTextSize,
+    /// The zoom that messages are written at, in percent. Each device keeps
+    /// its own.
+    #[serde(default = "default_compose_zoom")]
+    pub compose_zoom: u16,
+    /// Which of the message toolbar's buttons show their names (#1931).
+    #[serde(default)]
+    pub toolbar_names: ToolbarNames,
     /// How round the interface's corners are.
     #[serde(default)]
     pub corners: Corners,
@@ -5047,6 +5255,11 @@ pub struct Settings {
     /// "integrated" draws the title bar and window controls in the app.
     #[serde(default = "default_window_frame")]
     pub window_frame: String,
+    /// The app's windows stay out of screen sharing, recordings and
+    /// screenshots, where the system can do that (#1577). Each device keeps
+    /// its own.
+    #[serde(default)]
+    pub hide_from_screen_sharing: bool,
     /// Render mailbox and folder icons with a single neutral color instead of
     /// the default semantic palette.
     #[serde(default)]
@@ -5083,6 +5296,10 @@ pub struct Settings {
     /// Replies and forwards have a button that also archives the conversation (#1862).
     #[serde(default)]
     pub send_and_archive: bool,
+    /// The original a new reply quotes starts open below it, as a forward's
+    /// does (#2128).
+    #[serde(default)]
+    pub show_quote_in_replies: bool,
     /// The account new messages start from on this device (#571), or none
     /// for the account the mail view shows. Replies and forwards answer
     /// from the address the message reached either way. Account ids differ
@@ -5104,9 +5321,15 @@ pub struct Settings {
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
+    /// What the reader shows once the open message has left the list.
+    #[serde(default)]
+    pub after_removal: AfterRemoval,
     /// How messages show when they open.
     #[serde(default)]
     pub message_view: MessageView,
+    /// Where a message's files show in the reader.
+    #[serde(default)]
+    pub attachments_place: AttachmentsPlace,
     /// Plain-text mail shows in a fixed-width font. Each device keeps its own.
     #[serde(default = "default_plain_text_fixed_width")]
     pub plain_text_fixed_width: bool,
@@ -5180,9 +5403,6 @@ pub struct Settings {
     pub sound_enabled: bool,
     #[serde(flatten)]
     pub background: BackgroundSettings,
-    /// After archiving from a conversation, open the next thread (vs. back to list).
-    #[serde(default = "default_true")]
-    pub auto_advance: bool,
     /// After selecting a thread with `x`, move the cursor to the next row. Off
     /// makes `x` toggle in place (Gmail-style), leaving the cursor put.
     #[serde(default = "default_true")]
@@ -5569,6 +5789,9 @@ pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub workspace_sidebar_width: Option<i64>,
     pub window_frame: Option<String>,
+    /// `None` when saved settings couldn't be read, or there are none yet in
+    /// a store that exists.
+    pub hide_from_screen_sharing: Option<bool>,
     /// Resolved before the tray or the main window is shown.
     pub background: BackgroundSettings,
     pub app_icon: AppIcon,
@@ -5584,6 +5807,14 @@ pub struct StartupPresentation {
 }
 fn default_theme_preset() -> String {
     "default".into()
+}
+
+/// The least and the most a message being written is zoomed to, in percent.
+pub const MIN_COMPOSE_ZOOM: u16 = 100;
+pub const MAX_COMPOSE_ZOOM: u16 = 200;
+
+fn default_compose_zoom() -> u16 {
+    MIN_COMPOSE_ZOOM
 }
 
 fn default_preview_lines() -> u8 {
@@ -5603,8 +5834,11 @@ impl Default for Settings {
         Settings {
             theme: "system".into(),
             message_appearance: MessageAppearance::default(),
+            original_message_colors: false,
             reduce_motion: ReduceMotion::default(),
             interface_text_size: InterfaceTextSize::default(),
+            compose_zoom: default_compose_zoom(),
+            toolbar_names: ToolbarNames::default(),
             corners: Corners::default(),
             look: Look::default(),
             pause_downloads_when_metered: false,
@@ -5627,6 +5861,7 @@ impl Default for Settings {
             list_pane_width_before_table: None,
             workspace_sidebar_width: None,
             window_frame: default_window_frame(),
+            hide_from_screen_sharing: false,
             monochrome_sidebar_icons: false,
             sidebar_views: SidebarViews::default(),
             app_icon: AppIcon::default(),
@@ -5640,13 +5875,16 @@ impl Default for Settings {
             compose_markdown: false,
             reply_under_message: false,
             send_and_archive: false,
+            show_quote_in_replies: false,
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
             remote_image_senders: Default::default(),
             mark_read: MarkRead::Immediately,
+            after_removal: AfterRemoval::Next,
             message_view: MessageView::Original,
+            attachments_place: AttachmentsPlace::Below,
             plain_text_fixed_width: default_plain_text_fixed_width(),
             download_directory: String::new(),
             google_client_id: String::new(),
@@ -5667,7 +5905,6 @@ impl Default for Settings {
             sync_interval_minutes: default_sync_interval_minutes(),
             sound_enabled: true,
             background: BackgroundSettings::default(),
-            auto_advance: true,
             select_advance: true,
             auto_labels_enabled: true,
             ai_categorize: false,
@@ -5778,6 +6015,10 @@ pub struct CalendarEvent {
     /// created it. Set by [`crate::Core::list_events`].
     #[serde(default)]
     pub editable: bool,
+    /// An event the user may delete, including one made in another client.
+    /// Removing a cancelled invitation is a separate action.
+    #[serde(default)]
+    pub deletable: bool,
     /// CalDAV collection this event syncs with; None = local-only.
     pub calendar_id: Option<i64>,
     /// Raw RRULE when the event repeats (UI badges "repeats").
@@ -5817,6 +6058,21 @@ pub struct CalendarEvent {
     /// start the series gives it, which names it (its RECURRENCE-ID).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recurrence_id: Option<i64>,
+}
+
+/// Whether the guests of a meeting hear that it is deleted (see
+/// [`crate::Core::cancellation_notice`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CancellationNotice {
+    /// It has no guests but the user.
+    #[default]
+    NoGuests,
+    /// Its calendar server tells them.
+    Told,
+    /// Nobody tells them.
+    NotTold,
+    /// Only the server knows, or some of them hear of it.
+    MayBeTold,
 }
 
 /// How a calendar connection reaches its server. An account holds at most
@@ -5895,10 +6151,13 @@ pub struct Calendar {
     /// it.
     pub color_here: bool,
     pub read_only: bool,
+    /// The user may change its events and not take any out, as its CalDAV
+    /// server says (see [`crate::caldav::discovery::Rights`]).
+    pub keeps_events: bool,
     /// Another's calendar, shared with the user, as its CalDAV server says
-    /// (see [`crate::caldav::discovery::Rights`]), or on a JMAP server one
-    /// of a shared mailbox or of an `owner`. The user's own meetings there
-    /// are their guests' copies.
+    /// (see [`crate::caldav::discovery::Rights`]) or as the user's role at
+    /// Google does, or on a JMAP server one of a shared mailbox or of an
+    /// `owner`. The user's own meetings there are their guests' copies.
     pub shared_in: bool,
     /// Whose it is, on a JMAP server where someone shares it with the user
     /// whose mailbox isn't open here.
@@ -6313,8 +6572,16 @@ mod tests {
             assert_eq!(MarkRead::parse(choice.as_str()), Some(choice));
             assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
         }
+        for choice in AfterRemoval::ALL {
+            assert_eq!(AfterRemoval::parse(choice.as_str()), Some(choice));
+            assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
+        }
         for choice in MessageView::ALL {
             assert_eq!(MessageView::parse(choice.as_str()), Some(choice));
+            assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
+        }
+        for choice in AttachmentsPlace::ALL {
+            assert_eq!(AttachmentsPlace::parse(choice.as_str()), Some(choice));
             assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
         }
         assert_eq!(MarkRead::parse("sometimes"), None);
@@ -6340,6 +6607,26 @@ mod tests {
         assert_eq!(ai.ready(), crate::ai::offered());
     }
 
+    /// A version that doesn't know "original" skips its field, and shows
+    /// messages as they were before it was chosen.
+    #[test]
+    fn original_message_colors_leave_the_settings_readable_for_older_versions() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.message_colors(), "system");
+        for before in ["system", "light", "dark"] {
+            assert!(settings.set_message_colors(before));
+            assert!(settings.set_message_colors("original"));
+            let stored = serde_json::to_value(&settings).unwrap();
+            assert_eq!(stored["messageAppearance"], before);
+            let back: Settings = serde_json::from_value(stored).unwrap();
+            assert_eq!(back.message_colors(), "original");
+        }
+        assert!(!settings.set_message_colors("sepia"));
+        assert_eq!(settings.message_colors(), "original", "nothing changed");
+        assert!(settings.set_message_colors("light"));
+        assert_eq!(settings.message_colors(), "light");
+    }
+
     #[test]
     fn settings_serde_defaults_for_new_fields() {
         let s: Settings = serde_json::from_str(
@@ -6347,7 +6634,6 @@ mod tests {
         )
         .unwrap();
         assert!(s.notifications_enabled);
-        assert!(s.auto_advance);
         assert!(s.auto_labels_enabled);
         assert!(s.signature_list.is_empty());
         assert!(s.remote_image_senders.is_empty());
@@ -6365,8 +6651,13 @@ mod tests {
         ] {
             assert_eq!(ReduceMotion::parse(motion.as_str()), Some(motion));
         }
+        assert_eq!(s.toolbar_names, ToolbarNames::Icons);
+        for names in [ToolbarNames::Icons, ToolbarNames::Main, ToolbarNames::All] {
+            assert_eq!(ToolbarNames::parse(names.as_str()), Some(names));
+        }
         assert_eq!(s.interface_text_size, InterfaceTextSize::Default);
         assert_eq!(InterfaceTextSize::Default.factor(), 1.0);
+        assert_eq!(s.compose_zoom, 100);
         for size in [
             InterfaceTextSize::Smaller,
             InterfaceTextSize::Default,
@@ -6433,6 +6724,7 @@ mod tests {
         assert!(!s.compose_markdown);
         assert!(!s.reply_under_message);
         assert!(!s.send_and_archive);
+        assert!(!s.show_quote_in_replies);
         // New mail starts from the account the mail view shows.
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.
@@ -6461,6 +6753,24 @@ mod tests {
     }
 
     #[test]
+    fn only_starred_can_leave_the_sidebar_for_good() {
+        for view in SidebarView::ALL {
+            let mut views = SidebarViews::default();
+            views.set(view, SidebarVisibility::Never);
+            assert_eq!(
+                serde_json::to_value(&views).unwrap(),
+                serde_json::json!({ view.id(): "never" })
+            );
+            let shown = if view == SidebarView::Starred {
+                SidebarVisibility::Never
+            } else {
+                view.default_visibility()
+            };
+            assert_eq!(views.get(view), shown, "{view:?}");
+        }
+    }
+
+    #[test]
     fn sidebar_views_default_and_keep_what_this_version_does_not_know() {
         use SidebarView as View;
         use SidebarVisibility as Shown;
@@ -6475,20 +6785,26 @@ mod tests {
         }
         assert_eq!(saved.sidebar_views.get(View::Snoozed), Shown::IfNotEmpty);
         assert_eq!(saved.sidebar_views.get(View::Spam), Shown::Always);
-        for shown in [Shown::Always, Shown::IfNotEmpty, Shown::UnderMore] {
+        for shown in [
+            Shown::Always,
+            Shown::IfNotEmpty,
+            Shown::UnderMore,
+            Shown::Never,
+        ] {
             assert_eq!(Shown::parse(shown.as_str()), Some(shown));
         }
 
         let mut settings: Settings = serde_json::from_str(
             r#"{"theme":"system","undoSendSeconds":10,"sidebarViews":{
                 "spam":"underMore","trash":"pinned","reminders":"underMore",
-                "sent":"ifNotEmpty","snoozed":"always",
+                "sent":"ifNotEmpty","snoozed":"always","archive":"ifNotEmpty",
                 "drafts":{"shown":"underMore","order":2}}}"#,
         )
         .unwrap();
         let views = &settings.sidebar_views;
         assert_eq!(views.get(View::Spam), Shown::UnderMore);
         assert_eq!(views.get(View::Snoozed), Shown::Always);
+        assert_eq!(views.get(View::Archive), Shown::IfNotEmpty);
         // Choices from a later version, and one Sent doesn't offer, show
         // the default.
         assert_eq!(views.get(View::Trash), Shown::Always);
@@ -6504,6 +6820,7 @@ mod tests {
         assert_eq!(
             json["sidebarViews"],
             serde_json::json!({
+                "archive": "ifNotEmpty",
                 "drafts": { "order": 2, "shown": "underMore" },
                 "reminders": "underMore",
                 "scheduled": "ifNotEmpty",
@@ -6513,6 +6830,31 @@ mod tests {
                 "trash": "pinned",
             })
         );
+    }
+
+    #[test]
+    fn the_categories_section_shows_until_it_is_hidden() {
+        let read = |json: &str| serde_json::from_str::<SidebarViews>(json).unwrap();
+        for shown in [
+            "{}",
+            r#"{"categories":"always"}"#,
+            // From a later version.
+            r#"{"categories":"pinned"}"#,
+            r#"{"categories":{"shown":false}}"#,
+        ] {
+            assert!(read(shown).shows_categories(), "{shown}");
+        }
+
+        let mut views = read(r#"{"spam":"underMore"}"#);
+        views.show_categories(false);
+        assert!(!views.shows_categories());
+        assert_eq!(
+            serde_json::to_value(&views).unwrap(),
+            serde_json::json!({ "categories": "never", "spam": "underMore" })
+        );
+        views.show_categories(true);
+        assert!(views.shows_categories());
+        assert_eq!(views.get(SidebarView::Spam), SidebarVisibility::UnderMore);
     }
 
     #[test]

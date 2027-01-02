@@ -807,6 +807,7 @@ impl Core {
 
     /// Checks that the set-up translation service accepts its address and key.
     pub async fn check_translation_service(&self) -> Result<()> {
+        self.credentials.ask_again();
         let (_, service) = self.translation_setup().await?;
         service.check().await?;
         Ok(())

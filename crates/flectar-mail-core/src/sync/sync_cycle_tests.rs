@@ -4160,6 +4160,83 @@ fn the_folder_list_is_read_first_and_then_every_half_hour() {
     assert!(listing.due(start + FOLDER_LIST_INTERVAL));
 }
 
+/// A folder made on another device shows with the next check the user asks
+/// for, also with one right after another. A check the app makes by itself
+/// leaves the list to its half hour (#2156).
+#[tokio::test]
+async fn a_check_the_user_asks_for_reads_the_folder_list() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+    let there = Arc::new(Mutex::new(vec!["INBOX"]));
+    let listed = Arc::clone(&there);
+    let server = serve(listener, commands.clone(), move |command, fields| {
+        let tag = fields[0];
+        match fields[1] {
+            "CAPABILITY" => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK capability\r\n"),
+            "STATUS" => {
+                let name = command.split('"').nth(1).unwrap();
+                format!(
+                    "* STATUS \"{name}\" (MESSAGES 0 UIDNEXT 10 UNSEEN 0 UIDVALIDITY 7)\r\n\
+                     {tag} OK status\r\n"
+                )
+            }
+            "SELECT" => format!(
+                "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] valid\r\n\
+                 * OK [UIDNEXT 10] next\r\n{tag} OK [READ-WRITE] selected\r\n"
+            ),
+            "LIST" => {
+                let folders = listed.lock().unwrap();
+                let folders = folders
+                    .iter()
+                    .map(|name| format!("* LIST (\\HasNoChildren) \"/\" {name}\r\n"));
+                format!("{}{tag} OK listed\r\n", folders.collect::<String>())
+            }
+            _ => format!("{tag} OK done\r\n"),
+        }
+    });
+    let (_dir, ctx, config, _) = deleted_mail_context(port).await;
+    let asked = Arc::new(AtomicBool::new(false));
+    let (tx, actor) = spawn_actor_asked(&ctx, &config, Arc::clone(&asked));
+    let lists = || {
+        let commands = commands.lock().unwrap();
+        commands.iter().filter(|c| c.contains(" LIST ")).count()
+    };
+    let here = async || {
+        let folders = ctx.db.read(|conn| repo::folders::list(conn, None));
+        let folders = folders.await.unwrap();
+        folders
+            .into_iter()
+            .map(|folder| folder.path)
+            .collect::<Vec<_>>()
+    };
+    check_now(&tx).await.unwrap();
+    assert_eq!(lists(), 1, "a start reads it");
+
+    there.lock().unwrap().push("Travel");
+    check_now(&tx).await.unwrap();
+    assert_eq!(lists(), 1);
+    assert!(!here().await.contains(&"Travel".to_owned()));
+
+    // It is there once the check is over.
+    asked.store(true, Ordering::Relaxed);
+    check_now(&tx).await.unwrap();
+    assert_eq!(lists(), 2);
+    assert!(here().await.contains(&"Travel".to_owned()));
+
+    // One more, while the pass that follows a check may still go on.
+    there.lock().unwrap().push("Bills");
+    asked.store(true, Ordering::Relaxed);
+    check_now(&tx).await.unwrap();
+    assert_eq!(lists(), 3);
+    assert!(here().await.contains(&"Bills".to_owned()));
+
+    check_now(&tx).await.unwrap();
+    assert_eq!(lists(), 3);
+    actor.abort();
+    server.abort();
+}
+
 #[test]
 fn only_a_folder_refused_anew_calls_for_the_folder_list() {
     let mut listing = FolderListing::default();
@@ -4295,7 +4372,7 @@ async fn history_backfill_goes_on_past_a_refused_folder() {
     let worker = tokio::spawn(run_history_backfill(
         ctx.clone(),
         config.clone(),
-        rx,
+        (rx, FolderChecks::default()),
         pool_tx,
         settings_rx,
     ));
@@ -4356,7 +4433,7 @@ async fn history_backfill_uses_the_stored_mail_history() {
     let worker = tokio::spawn(run_history_backfill(
         ctx.clone(),
         config.clone(),
-        rx,
+        (rx, FolderChecks::default()),
         pool_tx,
         settings_rx,
     ));
@@ -5397,6 +5474,15 @@ pub(super) fn spawn_actor(
     ctx: &SyncCtx,
     config: &AccountConfig,
 ) -> (mpsc::Sender<SyncCmd>, tokio::task::JoinHandle<()>) {
+    spawn_actor_asked(ctx, config, Arc::default())
+}
+
+/// [`spawn_actor`], which reads the folder list when `folder_list_asked` says so.
+fn spawn_actor_asked(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    folder_list_asked: Arc<AtomicBool>,
+) -> (mpsc::Sender<SyncCmd>, tokio::task::JoinHandle<()>) {
     let (tx, rx) = mpsc::channel(8);
     let (pool_tx, _) = mpsc::channel(1);
     let (hist_tx, _) = mpsc::channel(1);
@@ -5406,9 +5492,10 @@ pub(super) fn spawn_actor(
         config.clone(),
         rx,
         pool_tx,
-        hist_tx,
+        (hist_tx, FolderChecks::default()),
         settings_rx,
         FolderChecks::default(),
+        folder_list_asked,
     ));
     (tx, actor)
 }
@@ -7877,6 +7964,45 @@ async fn mail_of_refused_moves_is_found_in_the_renamed_folder() {
     }
 }
 
+/// Another device renames the folder that a move is to take mail out of, and
+/// the user takes the move back while it waits. The mail isn't put into the old
+/// folder, which is hidden. It waits to be found in the renamed one.
+#[tokio::test]
+async fn undo_of_a_move_out_of_a_renamed_folder_looks_for_the_mail() {
+    for tried in [false, true] {
+        let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+        let account_id = config.id;
+        let (folders, message_id, moves) = moved_twice(&ctx, account_id).await;
+        let shown = folders[1].id;
+        let undone = ctx.db.write(move |conn| {
+            conn.execute("DELETE FROM pending_actions WHERE id = ?1", [moves[1]])?;
+            conn.execute("UPDATE messages SET folder_id = ?1", [shown])?;
+            if tried {
+                repo::actions::note_may_have_run(conn, moves[0])?;
+            }
+            let id = repo::folders::upsert(conn, account_id, "Journeys", Some("/"), None)?;
+            let listed = ["INBOX", "Projects", "Later", "Journeys"].map(str::to_owned);
+            repo::folders::mark_missing_on_server(conn, account_id, &listed.into())?;
+            assert!(crate::revert_actions(conn, &moves[..1])?.any);
+            assert!(repo::actions::waiting_on(conn, message_id)?.is_empty());
+            let waits = "SELECT relink_pending FROM messages WHERE id = ?1";
+            let waits: bool = conn.query_row(waits, [message_id], |row| row.get(0))?;
+            assert!(waits, "tried: {tried}");
+            Ok(repo::folders::get(conn, id)?.unwrap())
+        });
+        let renamed = undone.await.unwrap();
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, shown, None));
+        found_in(&ctx, &config, &renamed).await;
+        let [(id, folder, uid, ..)] = messages_here(&ctx).await[..] else {
+            panic!("one message");
+        };
+        assert_eq!((id, folder, uid), (message_id, renamed.id, Some(5)));
+    }
+}
+
 /// The folder that mail is on its way to is gone from an IMAP server. The mail
 /// is shown where the server has it, with the marks that wait. A move the
 /// server may have made leaves that to the next sync, and one out of the folder
@@ -7947,4 +8073,38 @@ async fn mail_on_its_way_to_a_missing_folder_is_back_where_it_was() {
             "{case:?}"
         );
     }
+}
+
+/// The server may have made the move into the missing folder, and then the mail
+/// went with it. The move behind that one finds nothing, and the mail waits to
+/// be looked for, so it doesn't stay for good without anything on the server.
+#[tokio::test]
+async fn mail_moved_on_from_a_missing_folder_is_looked_for() {
+    let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+    let account_id = config.id;
+    let ([trips, ..], message_id, moves) = moved_twice(&ctx, account_id).await;
+    let gone = ctx.db.write(move |conn| {
+        repo::actions::note_may_have_run(conn, moves[0])?;
+        let listed = ["INBOX", "Trips", "Later"].map(str::to_owned);
+        repo::folders::mark_missing_on_server(conn, account_id, &listed.into())?;
+        Ok(())
+    });
+    gone.await.unwrap();
+    let waiting = || {
+        ctx.db
+            .read(move |conn| repo::messages::oldest_relink_pending(conn, account_id))
+    };
+    // Its move goes first.
+    assert_eq!(waiting().await.unwrap(), None);
+    refused(&ctx, moves[1]).await;
+    assert_eq!(
+        messages_here(&ctx).await,
+        [(message_id, trips.id, None, true, true)]
+    );
+    assert!(waiting().await.unwrap().is_some());
+    let dropped = ctx
+        .db
+        .write(move |conn| repo::messages::drop_unrelinked_imap_mail(conn, account_id));
+    dropped.await.unwrap();
+    assert!(messages_here(&ctx).await.is_empty());
 }

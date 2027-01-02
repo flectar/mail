@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Core;
+use crate::attachment_cache::AttachmentHold;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::jmap::sync::DOWNLOAD_REFUSED;
@@ -23,6 +24,8 @@ pub struct FetchedFile {
     /// The file is the caller's, and goes when this is dropped. Otherwise it
     /// is the app's copy of the attachment.
     pub temporary: Option<tempfile::TempPath>,
+    /// Keeps the app's copy here for as long as the caller uses it.
+    pub held: Option<AttachmentHold>,
 }
 
 /// Why a missing file couldn't be fetched, as far as the user does something
@@ -365,12 +368,14 @@ impl Core {
         }
         let mut fetched = Vec::with_capacity(parts.len());
         for (id, filename) in parts {
+            let held = self.hold_attachment(id);
             let path = PathBuf::from(self.get_attachment(id).await?);
             fetched.push(FetchedFile {
                 size: tokio::fs::metadata(&path).await?.len(),
                 path,
                 filename: filename.unwrap_or_else(|| "attachment".into()),
                 temporary: None,
+                held: Some(held),
             });
         }
         Ok(fetched)
@@ -391,6 +396,7 @@ async fn whole_message(file: &MissingFile, path: tempfile::TempPath) -> Result<V
         filename: file.name(),
         size: tokio::fs::metadata(&path).await?.len(),
         temporary: Some(path),
+        held: None,
     }])
 }
 

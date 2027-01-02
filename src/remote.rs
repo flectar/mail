@@ -82,6 +82,16 @@ pub fn resource_key(id: usize, url: &str) -> (usize, u64) {
     url.hash(&mut hash);
     (id, hash.finish())
 }
+
+/// An embedded picture's address that the URL parser would write the same, so
+/// that its megabytes needn't be parsed again for its key. After a slash the
+/// parser reads a path or a host, and may tidy it up.
+pub(crate) fn plain_data_address(src: &str) -> Option<&str> {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"+/=;,:-._".contains(&byte);
+    let data = src.strip_prefix("data:")?;
+    (!data.starts_with('/') && data.bytes().all(plain)).then_some(src)
+}
+
 fn record(ledger: &ResourceLedger, id: usize, url: &str, state: ResourceState) {
     let mut map = ledger
         .lock()
@@ -570,6 +580,27 @@ pub(crate) fn load_data_image(url: &str) -> Option<Vec<u8>> {
         .filter(|bytes| composer_shows(bytes))
 }
 
+/// The pictures of a printed message, within the same limits as in the reader.
+#[cfg(any(test, feature = "print-pages"))]
+#[derive(Default)]
+pub(crate) struct PrintedPictures(Mutex<HashMap<usize, DocumentBudget>>);
+
+#[cfg(any(test, feature = "print-pages"))]
+impl PrintedPictures {
+    /// The picture in the `data:` address `url`. One `from_the_web` has been through the reader,
+    /// which wrote it anew in a format of its own. So its bytes say nothing about what was sent,
+    /// and only its pixels count.
+    pub(crate) fn load(&self, url: &str, from_the_web: bool) -> Option<Vec<u8>> {
+        if !reserve_request(&self.0, 0, !from_the_web) {
+            return None;
+        }
+        let bytes = load_data_image_checked(url).ok()?;
+        let work = validated_image_work(&bytes).ok()?;
+        let sent = if from_the_web { 0 } else { bytes.len() as u64 };
+        reserve_image(&self.0, 0, sent, work.pixels).then_some(bytes)
+    }
+}
+
 /// The composer reads its pictures one after another as it draws, without the
 /// reader's budgets, so a PNG has to fit the general limits there.
 fn composer_shows(bytes: &[u8]) -> bool {
@@ -734,6 +765,35 @@ fn safe_remote_url_shape(url: &reqwest::Url) -> bool {
 mod tests {
     use super::*;
 
+    /// A flat square as a PNG.
+    fn printed_png(side: u32) -> String {
+        use base64::Engine;
+        let mut png = Vec::new();
+        image::DynamicImage::new_luma8(side, side)
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let png = base64::engine::general_purpose::STANDARD.encode(png);
+        format!("data:image/png;base64,{png}")
+    }
+
+    #[test]
+    fn a_printed_message_has_as_many_pixels_as_the_reader_shows() {
+        let quarter = printed_png(2048);
+        let pictures = PrintedPictures::default();
+        for from_the_web in [false, true, false, true] {
+            assert!(pictures.load(&quarter, from_the_web).is_some());
+        }
+        assert!(pictures.load(&printed_png(1), false).is_none());
+        assert!(pictures.load(&printed_png(1), true).is_none());
+    }
+
+    #[test]
+    fn a_printed_message_takes_nothing_but_pictures() {
+        // The start of a TrueType font, which a style sheet may ask for.
+        let font = "data:image/png;base64,AAEAAAAKAIAAAwAgT1MvMg==";
+        assert!(PrintedPictures::default().load(font, false).is_none());
+    }
+
     #[test]
     fn document_budget_is_bounded() {
         let budgets = Mutex::new(HashMap::new());
@@ -758,6 +818,33 @@ mod tests {
         assert!(!safe_remote_url_shape(&url));
     }
     const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    #[test]
+    fn a_plain_data_address_keeps_its_key() {
+        let base = url::Url::parse("https://example.com/mail/").unwrap();
+        let parsed = |src: &str| base.join(src).unwrap().to_string();
+        for src in [PIXEL, "data:image/svg+xml;charset=utf-8;base64,PHN2Zy8+", "data:,"] {
+            assert_eq!(plain_data_address(src), Some(src));
+            assert_eq!(resource_key(1, src), resource_key(1, &parsed(src)));
+        }
+        // What the parser may write differently is left to it.
+        for src in [
+            "data:image/png;base64,iVBO\r\n Rw0K",
+            "data:image/png;base64,iVBO Rw0K",
+            " data:image/png;base64,iVBORw0K",
+            "data:image/png;base64,iVBORw0K#part",
+            "data:image/png;base64,iVBORw0K?part",
+            "data:image/svg+xml,<svg/>",
+            "data:image/png;base64,iVBORw0Ké",
+            "DATA:image/png;base64,iVBORw0K",
+            "data:/a/../b",
+            "data://Host/a",
+            "https://example.com/picture.png",
+        ] {
+            assert_eq!(plain_data_address(src), None, "{src:?}");
+        }
+    }
+
     struct Counter(Arc<std::sync::atomic::AtomicUsize>);
     impl NetHandler for Counter {
         fn bytes(self: Box<Self>, _: String, _: Bytes) {

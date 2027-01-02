@@ -133,6 +133,7 @@ export component SummaryCard inherits Rectangle {
                 wrap: word-wrap;
             }
             Button {
+                focus-on-click: false;
                 width: max(96px, self.content-width);
                 text: AiSummary.failure == "not-set-up" ? @tr("AI settings") : @tr("Try again");
                 clicked => {
@@ -245,6 +246,7 @@ export component SummaryCard inherits Rectangle {
             for reply in AiSummary.replies : HorizontalLayout {
                 alignment: start;
                 Button {
+                    focus-on-click: false;
                     preferred-width: self.content-width;
                     height: max(30px, self.preferred-height);
                     text: reply;
@@ -270,6 +272,7 @@ export component SummaryCard inherits Rectangle {
             spacing: 8px;
             alignment: start;
             if AiSummary.proposed-reply != "" : Button {
+                focus-on-click: false;
                 preferred-width: max(110px, self.content-width);
                 height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
                 wrap-label: root.compact;
@@ -284,6 +287,7 @@ export component SummaryCard inherits Rectangle {
                 }
             }
             if AiSummary.replies-state == "" || AiSummary.replies-state == "failed" : Button {
+                focus-on-click: false;
                 preferred-width: max(110px, self.content-width);
                 height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
                 wrap-label: root.compact;

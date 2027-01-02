@@ -261,6 +261,40 @@ pub(super) fn reply_addresses(
     Ok(ReplyAddresses { from, to, cc })
 }
 
+/// Whether everyone in `recipients` took part in `source`, as its author, a
+/// recipient or its mailing list, or is the user. Someone else at the domain of
+/// a wildcard identity isn't.
+pub(super) fn all_took_part(
+    source: &ComposeSource,
+    recipients: &[flectar_mail_core::models::Address],
+) -> bool {
+    let identities = source
+        .sender_identities
+        .iter()
+        .filter(|identity| !identity.is_wildcard())
+        .cloned()
+        .collect::<Vec<_>>();
+    let is_own = |email: &str| is_own_address(&identities, email);
+    let list = source
+        .reply_list
+        .iter()
+        .map(|email| flectar_mail_core::models::Address {
+            name: None,
+            email: email.clone(),
+        })
+        .collect::<Vec<_>>();
+    let people = || {
+        std::iter::once(&source.from)
+            .chain(&source.reply_to)
+            .chain(&source.to)
+            .chain(&source.cc)
+            .chain(&list)
+    };
+    let with_recipients = people().chain(recipients);
+    deduplicated_addresses(with_recipients, is_own).len()
+        == deduplicated_addresses(people(), is_own).len()
+}
+
 pub(super) fn compose_addresses(addresses: &[flectar_mail_core::models::Address]) -> String {
     join_addresses(addresses)
 }
@@ -396,14 +430,12 @@ pub(super) fn perform_selected_action(
 ) -> Result<(), String> {
     let (selected_id, target, operation, core, using_core) = {
         let state = state.borrow();
-        let selected = state
-            .selected_id
-            .and_then(|id| state.messages.iter().find(|message| message.id == id));
+        let selected = state.marked_row();
         if selected.is_some_and(|message| message.drafts_lack(action)) {
             return Ok(());
         }
         (
-            state.selected_id,
+            selected.map(|message| message.id),
             selected.and_then(MailTarget::of),
             selected.and_then(|row| mail_work::Operation::on_row(action, row)),
             state.core.clone(),
@@ -555,6 +587,7 @@ pub(super) fn compose_editor_style(ui: &ComposerUi<'_>) -> ComposeEditorStyle {
         // Plain text is written in the font it's read in (#544).
         fixed_width: ui.get_plain_text() && crate::plain_text_view::look().fixed_width,
         layout_colors: crate::composer::message_colors(),
+        zoom: crate::compose_zoom::factor(),
     }
 }
 
@@ -601,9 +634,6 @@ pub(super) fn apply_rich_compose_state(
     ui.set_active_image_alt(image.map_or("", |image| &*image.alt).into());
     ui.set_active_image_width(image.map_or(0, |image| image.width.min(i32::MAX as u32) as i32));
     ui.set_signature_edited(document.changed_since_saved());
-    ui.set_active_image_shown_width(
-        image.map_or(0, |image| image.shown_size().0.min(i32::MAX as u32) as i32),
-    );
     ui.set_active_layout(document.selected_layout().is_some());
 }
 
@@ -786,6 +816,29 @@ mod tests {
             pictures: Vec::new(),
             shows_messages: false,
         }
+    }
+
+    /// Compared as a reply to all leaves the user out, but for those a wildcard covers.
+    #[test]
+    fn who_took_part_in_a_message() {
+        let mut source = source();
+        source.reply_to = vec![address("", "office@example.com")];
+        source.reply_list = Some("list@example.org".to_owned());
+        source
+            .sender_identities
+            .push(identity("*@team.example", false, false));
+        let took_part = |emails: &[&str]| {
+            let recipients: Vec<_> = emails.iter().map(|email| address("", email)).collect();
+            all_took_part(&source, &recipients)
+        };
+        assert!(took_part(&[]));
+        assert!(took_part(&["MAYA@example.com", "jon@example.com"]));
+        assert!(took_part(&["lena@example.com", "office@example.com"]));
+        assert!(took_part(&["maya@example.com", "List@example.org"]));
+        assert!(took_part(&["maya@example.com", "Work+notes@example.net"]));
+        assert!(!took_part(&["maya@example.com", "eve@example.com"]));
+        assert!(!took_part(&["maya+x@example.com"]));
+        assert!(!took_part(&["maya@example.com", "eve@team.example"]));
     }
 
     #[test]
@@ -1236,6 +1289,7 @@ mod tests {
             filename: name.to_owned(),
             size: 3 * 1024 * 1024 / 2,
             _import: None,
+            _held: None,
             shrinkable: false,
             original: None,
         };

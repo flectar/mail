@@ -338,6 +338,43 @@ pub fn by_message_id(
         .optional()?)
 }
 
+/// The messages with this RFC Message-ID that a link to it can mean, as their
+/// ids, in the order they come into question: those outside Trash and Spam
+/// first, then those of `account_id`, then as `accounts` has the others. No
+/// draft, which has no link.
+pub fn linked(
+    conn: &Connection,
+    message_id: &str,
+    account_id: i64,
+    accounts: &[i64],
+) -> Result<Vec<LinkedMessage>> {
+    let away = super::folders::ids_with_role_sql(&[roles::TRASH, roles::SPAM]);
+    let sql = format!(
+        "SELECT m.account_id, m.thread_id, m.id, COALESCE(m.folder_id IN ({away}), 0)
+         FROM messages m
+         WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.is_draft = 0
+           AND m.thread_id IS NOT NULL
+         ORDER BY m.id"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut found = Vec::new();
+    for account in accounts {
+        let rows = stmt.query_map(params![account, message_id], |row| {
+            let message = LinkedMessage {
+                account_id: row.get(0)?,
+                thread_id: row.get(1)?,
+                message_id: row.get(2)?,
+            };
+            Ok((row.get::<_, bool>(3)?, message))
+        })?;
+        for row in rows {
+            found.push(row?);
+        }
+    }
+    found.sort_by_key(|(away, message)| (*away, message.account_id != account_id));
+    Ok(found.into_iter().map(|(_, message)| message).collect())
+}
+
 /// Conservatively adopt a row created by another transport. RFC 8621 allows
 /// multiple Emails with the same Message-ID, so Message-ID by itself is not a
 /// safe remote identity.
@@ -1744,12 +1781,15 @@ pub fn store_written_body(
 /// message. A draft keeps what was written here.
 pub(crate) const READ_WHOLE: &str = "(m.raw_path IS NOT NULL AND m.is_draft = 0)";
 
-/// The text and HTML of a kept body, from its columns and [`READ_WHOLE`].
+/// The text and HTML of a kept body, from its columns and [`READ_WHOLE`]. HTML
+/// that shows nothing beside the text is left out, here and in
+/// [`detail_from_row`], so that all that takes a body takes the same (#2153).
 pub(crate) fn kept_body(row: &rusqlite::Row) -> rusqlite::Result<(Option<String>, Option<String>)> {
     let (text, mut html): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
     if row.get(2)? {
         html = crate::mime::without_parsed_text(html, text.as_deref());
     }
+    let html = crate::mime::without_blank_html(html, text.as_deref());
     Ok((text, html))
 }
 
@@ -2471,6 +2511,14 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// The link to a message with this Message-ID, if it has one and isn't a draft,
+/// whose Message-ID can change until it goes out.
+pub(super) fn link(header_id: Option<String>, draft: bool) -> Option<String> {
+    header_id
+        .filter(|_| !draft)
+        .and_then(|id| crate::mid_url::for_message_id(&id))
+}
+
 fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     let subject: String = row.get("subject")?;
     let prefix: String = row.get("local_subject_prefix")?;
@@ -2480,6 +2528,10 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     let mut html_body: Option<String> = row.get("html_body")?;
     if row.get("read_whole")? {
         html_body = crate::mime::without_parsed_text(html_body, text_body.as_deref());
+    }
+    // A draft stays as it was written.
+    if !row.get::<_, bool>("is_draft")? {
+        html_body = crate::mime::without_blank_html(html_body, text_body.as_deref());
     }
     let text_repair = super::text_readings::text_repair(
         row.get("text_repair")?,
@@ -2492,6 +2544,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     );
     Ok(MessageDetail {
         id: row.get("id")?,
+        link: link(row.get("header_id")?, row.get("is_draft")?),
         thread_id: row.get::<_, Option<i64>>("thread_id")?.unwrap_or(0),
         account_id: row.get("account_id")?,
         from: Address {
@@ -2657,8 +2710,10 @@ const SEND_STATE_COLS: &str = "
 // paths, and address fields the reader never touches. Besides avoiding large
 // unused text values, the explicit projection keeps decoding independent of
 // the physical table column order.
-fn detail_message_cols() -> String {
-    format!(
+fn detail_message_cols(conn: &Connection) -> Result<String> {
+    let spam = super::folders::ids_with_role(conn, &[roles::SPAM])?;
+    let spam = super::folders::id_list(&spam);
+    Ok(format!(
         "
     m.id AS id, m.thread_id AS thread_id, m.account_id AS account_id,
     m.from_name AS from_name, m.from_addr AS from_addr, m.to_json AS to_json,
@@ -2668,13 +2723,13 @@ fn detail_message_cols() -> String {
     m.is_outgoing AS is_outgoing, m.snippet AS snippet, m.body_state AS body_state,
     m.local_body_note AS local_body_note, m.list_unsubscribe AS list_unsubscribe,
     m.list_unsubscribe_post AS list_unsubscribe_post, m.list_post AS list_post,
-    m.sender_addr AS sender_addr,
+    m.sender_addr AS sender_addr, m.message_id AS header_id,
     m.sender_verification AS sender_verification, m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,
     m.receipt_handled AS receipt_handled,
-    EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'spam')
-        OR EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                   WHERE mf.message_id = m.id AND f.role = 'spam') AS in_spam,
+    COALESCE(m.folder_id IN ({spam}), 0)
+        OR EXISTS (SELECT 1 FROM message_folders mf
+                   WHERE mf.message_id = m.id AND +mf.folder_id IN ({spam})) AS in_spam,
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'drafts')
         AS in_drafts,
     EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND f.role = 'trash')
@@ -2689,7 +2744,7 @@ fn detail_message_cols() -> String {
     {READ_WHOLE} AS read_whole,
     {} AS text_repair",
         super::text_readings::STATE_COLUMN
-    )
+    ))
 }
 
 /// The columns [`attachment_meta_from_row`] reads, of the attachments
@@ -2761,7 +2816,7 @@ pub fn in_folder_for_export(conn: &Connection, folder_id: i64) -> Result<Vec<Exp
 }
 
 pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
-    let columns = detail_message_cols();
+    let columns = detail_message_cols(conn)?;
     let sql = format!(
         "SELECT {columns}, b.text_body, b.html_body, {SEND_STATE_COLS}
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
@@ -2919,7 +2974,7 @@ pub fn agent_folder_ids(conn: &Connection, message_id: i64) -> Result<Vec<i64>> 
 }
 
 pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
-    let columns = detail_message_cols();
+    let columns = detail_message_cols(conn)?;
     let sql = format!(
         "SELECT {columns}, b.text_body, b.html_body, {SEND_STATE_COLS}
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
@@ -2964,7 +3019,7 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
 /// attachment rows. The reader uses this for its virtualized thread timeline
 /// and loads only the expanded message body separately.
 pub fn list_outline_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
-    let columns = detail_message_cols();
+    let columns = detail_message_cols(conn)?;
     let sql = format!(
         "SELECT {columns}, NULL AS text_body, NULL AS html_body, {SEND_STATE_COLS}
          FROM messages m

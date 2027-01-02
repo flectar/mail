@@ -153,10 +153,11 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reminder.set_open_remind_time(Default::default());
     reminder.set_open_due(false);
     reminder.set_can_remind(false);
-    host.colors().set_original(false);
+    host.colors().set_switched(false);
     host.preferences().invoke_close_reader();
     host.unsubscribe().set_available(false);
     host.email().set_reply_list(Default::default());
+    host.global::<MessageLink>().set_shown(Default::default());
     let block = host.block_sender();
     block.set_available(false);
     block.set_blocked(false);
@@ -185,6 +186,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     ui.set_selected_text("".into());
     ui.set_has_selection(false);
     ui.set_remote_images_shown(false);
+    ui.set_large_pictures(false);
 }
 
 /// Ask again for a body that couldn't be downloaded. The reader shows it
@@ -370,6 +372,8 @@ pub(super) fn apply_email(
     host.unsubscribe().set_available(email.can_unsubscribe);
     host.email()
         .set_reply_list(email.reply_list.clone().unwrap_or_default().into());
+    host.global::<MessageLink>()
+        .set_shown(email.link.clone().unwrap_or_default().into());
     let block = host.block_sender();
     block.set_available(email.can_block);
     block.set_offered(email.sender_blocked || !email.in_shared_mailbox);
@@ -394,7 +398,7 @@ pub(super) fn apply_email(
         0.0
     };
     if !same_message {
-        host.colors().set_original(false);
+        host.colors().set_switched(false);
         host.preferences().invoke_close_reader();
         reader.set_auto_fit(true);
         email_renderer.borrow_mut().set_auto_fit(true);
@@ -460,6 +464,8 @@ pub(super) fn apply_email(
     ui.set_selected_source(email.html.as_deref().unwrap_or(&fallback_html).into());
     ui.set_remote_images_blocked(blocked);
     ui.set_remote_images_shown(allow_remote_images && scanned.has_remote_images());
+    // Those of the message before. Its own are counted once they are in.
+    ui.set_large_pictures(false);
     ui.set_email_scroll_y(scroll);
     let (viewport_width, viewport_height) = email_viewport_size(host);
     let scale = host.window().scale_factor();
@@ -482,7 +488,7 @@ pub(super) fn apply_email(
         .filter(|(id, _)| *id == email.id)
         .map(|(_, end)| end)
         .filter(|end| {
-            let compared = end.messages.is_empty() || end.look == look.number();
+            let compared = end.is_none() || end.look == look.number();
             if !compared {
                 // Other colors open what is folded, as in a message that shows.
                 renderer::set_quote_opened(email.id, true);
@@ -590,6 +596,7 @@ pub(super) fn apply_email(
         let missing_images = renderer.missing_image_counts();
         reader.set_failed_images(missing_images.failed);
         reader.set_limited_images(missing_images.limited);
+        ui.set_large_pictures(renderer.has_large_pictures());
         reader.set_notice(renderer.notice.clone().unwrap_or_default().into());
         reader.set_revision(renderer.metadata_revision as i32);
         drop(renderer);
@@ -809,6 +816,7 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     let missing_images = renderer.missing_image_counts();
     reader.set_failed_images(missing_images.failed);
     reader.set_limited_images(missing_images.limited);
+    ui.set_large_pictures(renderer.has_large_pictures());
     publish_reader_items(host, &renderer);
     publish_quote(host, &renderer);
     reader.set_images(ModelRc::new(VecModel::from(renderer.image_placeholders())));
@@ -823,7 +831,10 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
 
 #[cfg(test)]
 mod tests {
-    use super::{GpuEmailRenderer, MailMessage, apply_email, mailbox_text, release_email_tiles};
+    use super::{
+        GpuEmailRenderer, MailMessage, apply_email, mailbox_text, release_email_tiles,
+        sync_reader_metadata,
+    };
     use crate::{AppWindow, EmailTile, ReaderRef, ReaderUi};
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -892,6 +903,51 @@ mod tests {
         ui.set_email_scroll_y(-200.0);
         assert_eq!(show(&email, true), (false, -136.0));
         assert_eq!(show(&email, false), (true, -200.0));
+    }
+
+    /// While the window is closed nothing is painted, and the next message can
+    /// take the place of one with a photo.
+    #[test]
+    fn a_message_without_pictures_has_no_large_ones_while_nothing_is_painted() {
+        use base64::Engine;
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let host = ReaderRef::main(&app);
+        let ui = app.global::<ReaderUi>();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut renderer = GpuEmailRenderer::default();
+        renderer
+            .configure_resources(runtime.handle().clone(), false)
+            .unwrap();
+        renderer.set_suspended(true);
+        let renderer = Rc::new(RefCell::new(renderer));
+        let show = |id: i32, html: String| {
+            let email = MailMessage {
+                id,
+                html: Some(html),
+                ..Default::default()
+            };
+            apply_email(&host, email, &renderer, false, false).unwrap();
+        };
+        let mut photo = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(1000, 800, image::Rgb([200, 30, 30]))
+            .write_to(&mut photo, image::ImageFormat::Png)
+            .unwrap();
+        let photo = base64::engine::general_purpose::STANDARD.encode(photo.into_inner());
+        show(1, format!("<img src='data:image/png;base64,{photo}'>"));
+        for _ in 0..1000 {
+            if ui.get_large_pictures() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            renderer.borrow_mut().poll_resources();
+            sync_reader_metadata(&host, &renderer);
+        }
+        assert!(ui.get_large_pictures(), "the photo should load");
+
+        show(2, "<p>Hello</p>".into());
+        assert!(!ui.get_large_pictures());
     }
 
     #[test]

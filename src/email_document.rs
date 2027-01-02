@@ -52,8 +52,12 @@ struct Scan {
     /// a time, and a URL or a block can span lines.
     style: String,
     emit_export: bool,
-    /// For a printed message, the pictures its reader shows, by their addresses.
-    pictures: Option<Pictures>,
+    /// The pictures the message's reader shows, by their addresses.
+    pictures: Pictures,
+    /// The addresses of those written so far, and how many bytes were written again.
+    printed_pictures: std::collections::HashSet<String>,
+    repeated_bytes: usize,
+    printed: bool,
     /// The attributes of a printed message's `<html>` and `<body>`.
     printed_html: Option<String>,
     printed_body: Option<String>,
@@ -70,7 +74,7 @@ impl Scan {
         let style = std::mem::take(&mut self.style);
         self.remote |= css_remote(&style);
         self.excessive |= excessive_css(&style);
-        if self.pictures.is_some() {
+        if self.printed {
             self.export.push_str(&printed_sheet(&style));
         }
     }
@@ -107,7 +111,8 @@ fn void_element(name: &str) -> bool {
     )
 }
 
-/// A picture that a reader shows from the web, to print with its message.
+/// A picture that a reader shows from the web, for the page its message is printed or opened in a
+/// browser from.
 pub(crate) struct Picture {
     /// The picture itself, as a `data:` address.
     pub(crate) data: String,
@@ -117,15 +122,34 @@ pub(crate) struct Picture {
 /// By the addresses that the message has for them.
 pub(crate) type Pictures = std::collections::HashMap<String, Picture>;
 
-/// An `<img>` as a printed message has it: with the picture its reader shows, at once, and
-/// without the other sizes a browser would choose from.
-fn export_picture(output: &mut String, attributes: &[html5ever::Attribute], pictures: &Pictures) {
+/// An `<img>` as an exported message has it: with the picture its reader shows, at once, and
+/// without the other sizes a browser would choose from. Each picture is written once, and again
+/// for up to [`MAX_HTML_BYTES`] on the whole page.
+fn export_picture(
+    output: &mut String,
+    attributes: &[html5ever::Attribute],
+    pictures: &Pictures,
+    printed: &mut std::collections::HashSet<String>,
+    repeated_bytes: &mut usize,
+) {
     let attribute = |name: &str| {
         attributes
             .iter()
             .find(|attribute| attribute.name.local.as_str() == name)
     };
-    let shown = attribute("src").and_then(|source| pictures.get(source.value.as_ref()));
+    let shown = attribute("src").and_then(|source| {
+        let picture = pictures.get(source.value.as_ref())?;
+        if printed.contains(source.value.as_ref()) {
+            let repeated = *repeated_bytes + picture.data.len();
+            if repeated > MAX_HTML_BYTES {
+                return None;
+            }
+            *repeated_bytes = repeated;
+        } else {
+            printed.insert(source.value.to_string());
+        }
+        Some(picture)
+    });
     output.push_str("<img");
     for attribute in attributes {
         let name = attribute.name.local.as_str();
@@ -190,7 +214,7 @@ impl TokenSink for Sink {
                         s.end_style();
                         s.raw = None;
                     }
-                    let page = s.pictures.is_some() && page_element(name.as_str());
+                    let page = s.printed && page_element(name.as_str());
                     if s.emit_export
                         && !page
                         && !matches!(name.as_str(), "meta" | "base" | "link" | "script")
@@ -235,14 +259,18 @@ impl TokenSink for Sink {
                         }
                     }
                     let s = &mut *s;
-                    if let Some(pictures) = &s.pictures
-                        && matches!(name.as_str(), "img" | "source")
-                    {
+                    if s.emit_export && matches!(name.as_str(), "img" | "source") {
                         // A `<source>` only offers the picture beside it in other sizes.
                         if name.as_str() == "img" {
-                            export_picture(&mut s.export, &tag.attrs, pictures);
+                            export_picture(
+                                &mut s.export,
+                                &tag.attrs,
+                                &s.pictures,
+                                &mut s.printed_pictures,
+                                &mut s.repeated_bytes,
+                            );
                         }
-                    } else if s.pictures.is_some() && page_element(name.as_str()) {
+                    } else if s.printed && page_element(name.as_str()) {
                         let mut attributes = String::new();
                         export_attributes(&mut attributes, &tag.attrs, |_| true);
                         match name.as_str() {
@@ -287,7 +315,7 @@ impl TokenSink for Sink {
                 if s.raw.as_deref() == Some("style") {
                     s.style.push_str(&text);
                     // A printed message's sheet waits for its end (`end_style`).
-                    if s.emit_export && s.pictures.is_none() {
+                    if s.emit_export && !s.printed {
                         s.export.push_str(&text);
                     }
                 } else if s.raw.as_deref() != Some("script") {
@@ -673,9 +701,9 @@ pub fn fallback(html: &str) -> String {
     ScannedHtml::new(html).text()
 }
 
-/// The page a browser opens `html` in.
-pub fn export_html(html: &str) -> String {
-    export(html, "", None)
+/// The page a browser opens `html` in, with the `pictures` its reader shows.
+pub(crate) fn export_html(html: &str, pictures: Pictures) -> String {
+    export(html, "", None, pictures)
 }
 
 /// What a printed message has beside its own HTML.
@@ -718,19 +746,17 @@ const PRINT: &str = "addEventListener('load',()=>print());\
 /// The page `html` prints as, which opens the browser's print dialog.
 pub(crate) fn print_html(html: &str, page: PrintedPage<'_>) -> String {
     let title = format!("<title>{}</title>", escape(page.title));
-    export(html, &title, Some((page.head, page.pictures)))
+    export(html, &title, Some(page.head), page.pictures)
 }
 
 /// A printed message is in a shadow root, which its style sheets don't reach out of (CSS Scoping
 /// 1, section 3). So whatever they hold, the page and the lines above the message keep their look.
-fn export(html: &str, title: &str, print: Option<(&str, Pictures)>) -> String {
+fn export(html: &str, title: &str, printed_head: Option<&str>, pictures: Pictures) -> String {
     // Exports never fetch live remote content. Embedded MIME resources remain
     // available; explicit clicked links still open normally in the browser.
     use base64::Engine;
     use sha2::{Digest, Sha256};
-    let (head, pictures) = print.map_or(("", None), |(head, pictures)| (head, Some(pictures)));
-    let print = pictures.is_some();
-    let policy = if print {
+    let policy = if printed_head.is_some() {
         format!(
             "script-src 'sha256-{}'",
             base64::engine::general_purpose::STANDARD.encode(Sha256::digest(PRINT.as_bytes()))
@@ -744,13 +770,14 @@ fn export(html: &str, title: &str, print: Option<(&str, Pictures)>) -> String {
     let scan = Scan {
         emit_export: true,
         pictures,
+        printed: printed_head.is_some(),
         ..Default::default()
     };
     let scan = scan_into(html, scan);
     let message = scan.export;
-    if !print {
+    let Some(head) = printed_head else {
         return format!("{start}<body>{message}</body></html>");
-    }
+    };
     let colors = scan.printed_colors;
     let html = scan.printed_html.unwrap_or_default();
     let body = scan.printed_body.unwrap_or_default();
@@ -1717,29 +1744,49 @@ mod tests {
     }
 
     #[test]
-    fn a_printed_message_has_its_head_and_the_pictures_its_reader_shows() {
-        let picture = Picture {
-            data: "data:image/png;base64,AAAA".into(),
-            width: 300,
+    fn exported_messages_have_the_pictures_their_reader_shows() {
+        let pictures = || {
+            let picture = Picture {
+                data: "data:image/png;base64,AAAA".into(),
+                width: 300,
+            };
+            Pictures::from([("https://example.com/a.png?x=1&y=2".to_owned(), picture)])
         };
-        let pictures = Pictures::from([("https://example.com/a.png?x=1&y=2".to_owned(), picture)]);
         let html = "<picture><source srcset='https://example.com/a.webp'>\
              <img src='https://example.com/a.png?x=1&amp;y=2' srcset='https://example.com/b.png 2x' \
              loading=lazy onerror='bad()' alt='A &quot;plan&quot;'></picture>\
              <img src='https://example.com/a.png?x=1&amp;y=2' width=40>\
              <img src='https://example.com/not-shown.png'>";
-        let page = print_html(html, printed(pictures));
+        let page = print_html(html, printed(pictures()));
         assert!(page.contains("<title>Plans &lt;1&gt;</title>"));
         assert!(page.contains("<p id=head>From: Ada</p><div "));
-        assert!(page.contains(
-            "<picture><img src=\"data:image/png;base64,AAAA\" alt=\"A &quot;plan&quot;\" width=\"300\"></picture>"
-        ));
-        assert!(page.contains("<img src=\"data:image/png;base64,AAAA\" width=\"40\">"));
-        assert!(page.contains("<img src=\"https://example.com/not-shown.png\">"));
-        // The browser gets the message as it is.
-        let browser = export_html(html);
-        assert!(browser.contains("srcset=") && !browser.contains("AAAA"));
+        let browser = export_html(html, pictures());
         assert!(!browser.contains("<title>"));
+        for page in [page, browser] {
+            assert!(page.contains(
+                "<picture><img src=\"data:image/png;base64,AAAA\" alt=\"A &quot;plan&quot;\" width=\"300\"></picture>"
+            ));
+            assert!(page.contains("<img src=\"data:image/png;base64,AAAA\" width=\"40\">"));
+            // The page may load no picture from elsewhere, so this one stays out.
+            assert!(page.contains("<img src=\"https://example.com/not-shown.png\">"));
+            assert!(page.contains("img-src data:;"));
+        }
+    }
+
+    #[test]
+    fn a_picture_shown_again_and_again_keeps_the_page_small() {
+        let address = "https://example.com/wide.png";
+        let picture = |size| Picture {
+            data: format!("data:image/png;base64,{}", "A".repeat(size)),
+            width: 300,
+        };
+        let html = format!("<img src='{address}'>").repeat(50);
+        // The first, and then as many as fit. One that is larger than that shows once.
+        for (size, shown) in [(1 << 20, 24), (MAX_HTML_BYTES, 1)] {
+            let page = export_html(&html, Pictures::from([(address.into(), picture(size))]));
+            assert_eq!(page.matches("data:image/png").count(), shown);
+            assert_eq!(page.matches(address).count(), 50 - shown);
+        }
     }
 
     #[test]
@@ -1786,7 +1833,7 @@ mod tests {
             "<printed-html printed-root><printed-body><style>printed-body{color:red}</style>\
              <p>Hello</p></printed-body></printed-html>"
         ));
-        assert!(!export_html(html).contains("printed-"));
+        assert!(!export_html(html, Pictures::new()).contains("printed-"));
     }
 
     #[test]
@@ -1916,7 +1963,7 @@ mod tests {
         ));
         assert!(page.contains("<style>@not-printed { size: a5 }"));
         assert!(!page.contains("@page"));
-        assert!(export_html(html).contains("@page\n{ size: a5 }"));
+        assert!(export_html(html, Pictures::new()).contains("@page\n{ size: a5 }"));
     }
 
     #[test]
@@ -1928,7 +1975,7 @@ mod tests {
             let exported = if print {
                 print_html(html, printed(Pictures::new()))
             } else {
-                export_html(html)
+                export_html(html, Pictures::new())
             };
             assert!(!exported.contains("unexpected"));
             assert!(exported.contains("img-src data:"));
@@ -1957,6 +2004,7 @@ mod tests {
         assert!(bounded_html(&html).1.is_some());
         let exported = export_html(
             "<meta http-equiv='refresh' content='0;url=https://evil.test'><p>Hello</p><script>bad()</script>",
+            Pictures::new(),
         );
         assert!(!exported.contains("refresh"));
         assert!(!exported.contains("bad()"));

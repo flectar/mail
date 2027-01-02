@@ -1,0 +1,21 @@
+[package]
+name = "flectar-print"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+anyrender = "0.14"
+blitz-dom = { version = "=0.3.0-beta.4", default-features = false, features = ["floats", "system-fonts", "text-transform-icu"] }
+blitz-paint = { version = "=0.3.0-beta.4", default-features = false }
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
+kurbo = "0.13.1"
+parley = { version = "=0.12.0", default-features = false }
+peniko = "0.6"
+skrifa = "0.44"
+
+[dev-dependencies]
+blitz-html = "=0.3.0-beta.4"
+blitz-traits = "=0.3.0-beta.4"
+pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881", "thread_safe"] }

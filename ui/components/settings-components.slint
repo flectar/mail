@@ -1,10 +1,12 @@
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MailIconPalette, SettingsMetrics, SidebarMetrics } from "../design-system.slint";
 import { MailboxWords } from "../mailbox-words.slint";
+import { WindowChrome } from "../window-chrome.slint";
 import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
 import { Select } from "select.slint";
 import { IconButton, LineEdit } from "controls.slint";
+import { FittingSize } from "fitting-size.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
@@ -38,7 +40,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
     on-accent: SettingsMetrics.accent-selection;
 
     Image {
-        x: SidebarStyle.icon-left;
+        x: SidebarMetrics.page-icon-left;
         y: (parent.height - self.height) / 2;
         width: SidebarStyle.icon-size;
         height: SidebarStyle.icon-size;
@@ -49,7 +51,7 @@ export component SettingsNavItem inherits SidebarRowSurface {
         accessible-role: none;
     }
     Text {
-        x: SidebarStyle.icon-left + SidebarStyle.label-offset;
+        x: SidebarMetrics.page-icon-left + SidebarStyle.label-offset;
         width: max(0px, parent.width - self.x - 6px);
         height: parent.height;
         text: root.text;
@@ -117,6 +119,13 @@ export component SettingsCard inherits CardSurface {
 export global SettingsRowRoom {
     out property <length> start: SettingsMetrics.flush-rows ? 0px : 2 * StyleMetrics.layout-padding;
     out property <length> end: SettingsMetrics.flush-rows ? 0px : StyleMetrics.layout-padding;
+
+    // How tall a row is whose control stands beside its texts: two boxes'
+    // padding above them, 2px between them, and the room below them, which is
+    // the same under every row.
+    public pure function height-beside(title: length, description: length) -> length {
+        return 2 * StyleMetrics.layout-padding + title + 2px + description + 5px;
+    }
 }
 
 // Shared preference row for boolean appearance and behavior settings. Keeping
@@ -126,7 +135,9 @@ export component SettingsSwitchRow inherits Rectangle {
     in property <bool> compact: false;
     in property <length> compact-title-height: 17px;
     in property <length> compact-description-height: 34px;
-    in property <length> desktop-height: 48px;
+    // At least this tall on a desktop while each text has one line, for a card
+    // that leaves no room of its own between its rows.
+    in property <length> desktop-height: 0px;
     in property <string> title;
     in property <string> description;
     // Bound with `<=>`, the switch keeps showing the value when it changes elsewhere, such as
@@ -143,7 +154,8 @@ export component SettingsSwitchRow inherits Rectangle {
     // Both texts grow past their designed heights with larger platform fonts.
     height: root.compact
         ? 27px + title-text.height + description-text.height
-        : root.desktop-height + title-text.height + description-text.height - 34px;
+        : max(SettingsRowRoom.height-beside(title-text.height, description-text.height),
+            root.desktop-height + title-text.height + description-text.height - 34px);
     opacity: root.enabled ? 1 : 0.5;
 
     HorizontalBox {
@@ -214,9 +226,13 @@ export component SettingsSidebarViewRow inherits Rectangle {
     in property <color> title-color;
     in property <color> neutral-icon-color;
 
+    // Stands in a list with Always, If not empty and Under More.
+    private property <string> never: @tr("when the sidebar shows a mailbox" => "Never");
+
     pure function index-of(view: SidebarViewChoice) -> int {
         return view.visibility == SidebarVisibility.always ? 0
             : view.visibility == SidebarVisibility.if-not-empty ? 1
+            : view.visibility == SidebarVisibility.never ? 3
             : view.offers_if_not_empty ? 2 : 1;
     }
 
@@ -286,7 +302,9 @@ export component SettingsSidebarViewRow inherits Rectangle {
                 max-width: self.min-width;
                 compact: root.compact;
                 accessible-label: MailboxWords.name(root.view.role);
-                choices: root.view.offers_if_not_empty
+                choices: root.view.offers_never
+                    ? [@tr("Always"), @tr("If not empty"), @tr("Under More"), root.never]
+                    : root.view.offers_if_not_empty
                     ? [@tr("Always"), @tr("If not empty"), @tr("Under More")]
                     : [@tr("Always"), @tr("Under More")];
                 selected-index: root.index-of(root.view);
@@ -295,6 +313,7 @@ export component SettingsSidebarViewRow inherits Rectangle {
                         root.view.role,
                         index == 0 ? SidebarVisibility.always
                             : index == 1 && root.view.offers_if_not_empty ? SidebarVisibility.if-not-empty
+                            : index == 3 ? SidebarVisibility.never
                             : SidebarVisibility.under-more,
                     );
                 }
@@ -324,7 +343,7 @@ export component SettingsSelectRow inherits Rectangle {
     min-width: 0px;
     height: root.stacked
         ? 30px + compact-title.height + compact-description.height + under.height
-        : 23px + desktop-title.height + desktop-description.height;
+        : SettingsRowRoom.height-beside(desktop-title.height, desktop-description.height);
     vertical-stretch: 0;
 
     HorizontalBox {
@@ -473,7 +492,7 @@ export component SettingsPickerRow inherits Rectangle {
     callback clicked();
 
     height: root.compact ? 66px + compact-title.height + compact-description.height
-        : 23px + desktop-title.height + desktop-description.height;
+        : SettingsRowRoom.height-beside(desktop-title.height, desktop-description.height);
     vertical-stretch: 0;
 
     HorizontalBox {
@@ -554,10 +573,10 @@ export component SettingsLinkRow inherits Rectangle {
         height: parent.height - 14px;
         spacing: 1px;
         // One whose longest word is a little wider than the row gets smaller.
-        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: TypeScale.body * clamp((root.width - 83px) / max(1px, link-words.min-width), 0.8, 1); font-weight: 600; wrap: word-wrap; }
+        link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: link-size.fitted; font-weight: 600; wrap: word-wrap; }
         link-description := Text { height: max(16px, self.preferred-height); text: root.description; color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; }
     }
-    link-words := Text { x: 0px; y: 0px; visible: false; text: root.text; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; accessible-role: none; }
+    link-size := FittingSize { text: root.text; size: TypeScale.body; weight: 600; room: root.width - 83px; least: 0.8; wraps: true; }
     if root.external : Image {
         x: parent.width - 27px;
         y: (parent.height - self.height) / 2;
@@ -884,7 +903,7 @@ export component SettingsTextRow inherits Rectangle {
 
     height: root.compact
         ? 66px + compact-title.height + compact-description.height
-        : 23px + desktop-title.height + desktop-description.height;
+        : SettingsRowRoom.height-beside(desktop-title.height, desktop-description.height);
     vertical-stretch: 0;
 
     HorizontalBox {
@@ -981,6 +1000,25 @@ export component FormField inherits VerticalBox {
     // Return was pressed.
     callback accepted();
     forward-focus: field;
+
+    // The field is disabled while a server checks the password. A form that
+    // is still there afterwards has failed, so if the cursor is still in the
+    // password, that is selected and the next one replaces it.
+    private property <bool> in-check: false;
+    private property <bool> has-cursor: field.has-focus;
+    changed enabled => {
+        if !root.enabled {
+            root.in-check = root.input-type == InputType.password && field.has-focus;
+        } else if root.in-check {
+            root.in-check = false;
+            field.select-all();
+        }
+    }
+    // The cursor stays in the field while the person is in another window,
+    // as to look the password up.
+    changed has-cursor => {
+        if !root.has-cursor && WindowChrome.active { root.in-check = false; }
+    }
 
     padding: 0px;
     spacing: 5px;

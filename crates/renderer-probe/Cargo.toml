@@ -40,6 +40,7 @@ html5ever = "0.40"
 keyboard-types = "0.8"
 parley = "=0.12.0"
 sha2 = "0.10"
+skrifa = "0.44"
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 unicode-properties = { version = "0.1", default-features = false, features = ["emoji", "general-category"] }
 unicode-segmentation = "1.13"

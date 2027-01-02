@@ -1,6 +1,7 @@
 //! Android integration used by platform/android. The Kotlin/Java activity and
 //! JNI services live in that shell; this module only holds what the shared
 //! application needs at runtime.
+use crate::touch_feedback::Touch;
 use flectar_mail_core::connectivity::Report;
 use flectar_mail_core::models::AppIcon;
 use std::{
@@ -122,6 +123,24 @@ pub(crate) fn show_app_icon(icon: AppIcon) {
     if let Some(switch) = LAUNCHER_ICON.get() {
         switch(icon.as_str());
     }
+}
+
+/// Hides the activity's window from screen sharing, or shows it there again,
+/// and with the second one true keeps the choice for the next start.
+/// Returns whether the activity took it.
+type ScreenSharingSwitch = Box<dyn Fn(bool, bool) -> bool + Send + Sync>;
+static SCREEN_SHARING: OnceLock<ScreenSharingSwitch> = OnceLock::new();
+
+/// Supply the bridge to FlectarActivity.hideFromScreenSharing.
+pub fn configure_screen_sharing(switch: impl Fn(bool, bool) -> bool + Send + Sync + 'static) {
+    let _ = SCREEN_SHARING.set(Box::new(switch));
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn hide_from_screen_sharing(hidden: bool, keep: bool) -> bool {
+    SCREEN_SHARING
+        .get()
+        .is_some_and(|switch| switch(hidden, keep))
 }
 
 /// Android and iOS reach system fonts through the fontique system backend.
@@ -324,6 +343,33 @@ pub(crate) fn watch_reduce_motion() {}
 
 /// Slint gives the icons in the system's bars a color that shows on the window.
 pub(crate) fn appearance_changed(_app: &crate::AppWindow) {}
+
+type Feel = Box<dyn Fn(i32) + Send + Sync>;
+
+static FEEL: OnceLock<Feel> = OnceLock::new();
+
+/// Supply the bridge to FlectarActivity.feel, once.
+pub fn configure_touch_feedback(feel: impl Fn(i32) + Send + Sync + 'static) {
+    let _ = FEEL.set(Box::new(feel));
+}
+
+pub(crate) fn touch_feedback(_window: &slint::Window, touch: Touch) {
+    if let Some(feel) = FEEL.get() {
+        match touch {
+            Touch::Held => feel(0),
+            Touch::Begun => {}
+            Touch::Armed(true) => feel(1),
+            Touch::Armed(false) => feel(2),
+        }
+    }
+}
+
+/// How long people hold something, which they choose in Android's settings.
+pub(crate) fn hold_time(window: &slint::Window) -> Option<std::time::Duration> {
+    let window = i_slint_core::window::WindowInner::from_pub(window);
+    let platform = window.context().platform();
+    Some(platform.long_press_interval(i_slint_core::InternalToken))
+}
 
 type SystemSwipes = Box<dyn Fn(f32) -> bool + Send + Sync>;
 

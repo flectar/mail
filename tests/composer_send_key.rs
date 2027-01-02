@@ -4,7 +4,7 @@
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::input::{InternalKeyEvent, KeyEventType};
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
-use i_slint_core::items::AccessibleRole;
+use i_slint_core::items::{AccessibleRole, TextInput};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -154,16 +154,31 @@ impl Writing {
     fn hold_send(&self) {
         let window = self.ui.window();
         let held = SharedString::from(Key::Control);
-        let text = SharedString::from(Key::Return);
         window.dispatch_event(WindowEvent::KeyPressed { text: held.clone() });
+        self.hold(Key::Return);
+        window.dispatch_event(WindowEvent::KeyReleased { text: held });
+        self.settle();
+    }
+
+    /// Holds a key down until it has come four times.
+    fn hold(&self, key: Key) {
+        let window = self.ui.window();
+        let text = SharedString::from(key);
         window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         for _ in 0..3 {
             self.settle();
             window.dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() });
         }
         window.dispatch_event(WindowEvent::KeyReleased { text });
-        window.dispatch_event(WindowEvent::KeyReleased { text: held });
         self.settle();
+    }
+
+    /// What is typed in the field that has the keyboard, without its chips.
+    fn typed(&self) -> String {
+        let inner = WindowInner::from_pub(self.ui.window());
+        let item = inner.focus_item.borrow().upgrade().unwrap();
+        let field = item.downcast::<TextInput>().expect("a text field");
+        field.as_pin_ref().text().into()
     }
 
     fn compose(&self, word: &str) {
@@ -334,6 +349,21 @@ fn a_held_key_sends_once() {
         assert_eq!(writing.sent.take().len(), 1, "{name}");
     }
     assert_eq!(writing.composer().get_body(), "", "the key is no new line");
+}
+
+/// The key that opens a chip would make a chip of it again.
+#[test]
+fn a_held_return_edits_a_recipient_once() {
+    let writing = Writing::new("new", false);
+    writing.go("To");
+    writing.key(Key::LeftArrow);
+    writing.hold(Key::Return);
+    assert_eq!(writing.typed(), "ann@example.com", "the chip is edited");
+
+    writing.hold(Key::Return);
+    assert_eq!(writing.typed(), "", "the address is a chip again");
+    assert_eq!(writing.focused(), "To", "the key goes no further");
+    assert_eq!(writing.composer().get_to(), "ann@example.com");
 }
 
 #[test]

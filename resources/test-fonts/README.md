@@ -128,3 +128,13 @@ grep -oP '[\x{AC00}-\x{D7A3}\x{3131}-\x{318E}]' lang/ko/LC_MESSAGES/flectar-mail
 python3 -m fontTools.subset NotoSansKR-Regular.otf --text-file=letters.txt \
   --unicodes=U+0020 --output-file=resources/test-fonts/NotoSansKR-app.otf
 ```
+
+# Hinting regression fixture
+
+`Hinting.ttf` is a test-only font made from scratch by
+`scripts/make-hinting-test-font.py`, under the repository's license. Its hyphen
+is a stroke with a program like those of Windows' fonts, which makes it two
+pixels thick unless edges are smoothed from top to bottom. Its `gasp` table asks
+for that smoothing above 19 pixels, and for no grid fitting up to 9. Its bar
+opts out of backward compatibility, as SimSun does, and moves sideways by half a
+pixel (issue #2172).

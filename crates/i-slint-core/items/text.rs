@@ -1336,7 +1336,15 @@ impl Item for TextInput {
                 );
                 self.paste_clipboard(window_adapter, self_rc, Clipboard::SelectionClipboard);
             }
-            MouseEvent::Exit => self.as_ref().pressed.set(0),
+            MouseEvent::Exit => {
+                // The focus that the finger would have brought doesn't come, and what it held
+                // would stay selected.
+                #[cfg(target_os = "android")]
+                if self.pressed.get() > 1 && !self.has_focus() {
+                    self.anchor_position_byte_offset.set(self.cursor_position_byte_offset());
+                }
+                self.as_ref().pressed.set(0)
+            }
             MouseEvent::Moved { position, .. } => {
                 let pressed = self.as_ref().pressed.get();
                 if pressed > 0 {
@@ -1498,6 +1506,7 @@ impl Item for TextInput {
                     return KeyEventResult::EventIgnored;
                 }
 
+                self.align_to_text(&self.text(), self_rc);
                 // save real anchor/cursor for undo/redo
                 let (real_cursor, real_anchor) = {
                     let text = self.text();
@@ -1604,7 +1613,9 @@ impl Item for TextInput {
     ) -> FocusEventResult {
         match event {
             FocusEvent::FocusIn(_reason) => {
-                if !self.enabled() {
+                // A field that is disabled while it has the focus keeps it, also when the window
+                // was away in between. It gets the keys once it is enabled again.
+                if !self.enabled() && *_reason != FocusReason::WindowActivation {
                     return FocusEventResult::FocusIgnored;
                 }
                 self.has_focus.set(true);
@@ -1629,9 +1640,11 @@ impl Item for TextInput {
                         self.select_all(window_adapter, self_rc);
                     }
                 }
-                // A press puts the cursor where it is seen. Otherwise the application can still
-                // move it, as after a press that it handles itself, so this waits for that.
-                if matches!(_reason, FocusReason::Programmatic | FocusReason::TabNavigation) {
+                // A press leaves the content where it is. Otherwise the application can still
+                // move the cursor, so this waits for that.
+                if matches!(_reason, FocusReason::Programmatic | FocusReason::TabNavigation)
+                    && !window_inner.is_focused_by_press(*_reason)
+                {
                     let item = self_rc.downgrade();
                     self_rc.slint_context().single_shot(Default::default(), move || {
                         let Some(item) = item.upgrade() else { return };
@@ -1863,6 +1876,12 @@ pub(crate) fn mask_password(text: &str) -> SharedString {
     core::iter::repeat_n(PASSWORD_CHARACTER, text.chars().count()).collect()
 }
 
+/// The place in the masked `text` for one in `text` itself. A place within a letter or behind
+/// the end is no reason to fail, and goes on to the end of the letter or of the text.
+fn masked_byte_offset(text: &str, byte_offset: usize) -> usize {
+    text[..text.ceil_char_boundary(byte_offset)].chars().count() * PASSWORD_CHARACTER.len_utf8()
+}
+
 impl TextInputVisualRepresentation {
     /// If the given `TextInput` renders a password, then all characters in this `TextInputVisualRepresentation` are replaced
     /// with [`PASSWORD_CHARACTER`] and the selection/preedit-ranges/cursor position are adjusted.
@@ -1874,14 +1893,14 @@ impl TextInputVisualRepresentation {
         let text = &mut self.text;
         let fixup_range = |r: &mut core::ops::Range<usize>| {
             if !core::ops::Range::is_empty(r) {
-                r.start = text[..r.start].chars().count() * PASSWORD_CHARACTER.len_utf8();
-                r.end = text[..r.end].chars().count() * PASSWORD_CHARACTER.len_utf8();
+                r.start = masked_byte_offset(text, r.start);
+                r.end = masked_byte_offset(text, r.end);
             }
         };
         fixup_range(&mut self.preedit_range);
         fixup_range(&mut self.selection_range);
         if let Some(cursor_pos) = self.cursor_position.as_mut() {
-            *cursor_pos = text[..*cursor_pos].chars().count() * PASSWORD_CHARACTER.len_utf8();
+            *cursor_pos = masked_byte_offset(text, *cursor_pos);
         }
         self.text_without_password = Some(core::mem::replace(text, mask_password(text)));
     }
@@ -1903,7 +1922,7 @@ impl TextInputVisualRepresentation {
     /// This is the opposite of `map_byte_offset_from_byte_offset_in_visual_text`.
     pub fn map_byte_offset_from_actual_to_visual_text(&self, byte_offset: usize) -> usize {
         if let Some(text_without_password) = self.text_without_password.as_ref() {
-            text_without_password[..byte_offset].chars().count() * PASSWORD_CHARACTER.len_utf8()
+            masked_byte_offset(text_without_password, byte_offset)
         } else {
             byte_offset
         }
@@ -2222,6 +2241,8 @@ impl TextInput {
         self_rc: &ItemRc,
         trigger_callbacks: TextChangeNotify,
     ) {
+        // The change handler may not have run yet, as for undo
+        self.align_to_text(&self.text(), self_rc);
         let text: String = self.text().into();
         if text.is_empty() {
             return;
@@ -2346,6 +2367,7 @@ impl TextInput {
             return;
         }
 
+        self.align_to_text(&self.text(), self_rc);
         let (real_cursor, real_anchor) = {
             let text = self.text();
             (self.cursor_position(&text), self.anchor_position(&text))
@@ -2677,10 +2699,14 @@ impl TextInput {
             return (drawn_cursor.translate(offset), drawn_anchor.translate(offset));
         }
         let text = self.text();
-        let (cursor_position, anchor_position) =
+        let (cursor_position, mut anchor_position) =
             (self.cursor_position(&text), self.anchor_position(&text));
         if cursor_position == anchor_position {
             return (cursor, cursor);
+        }
+        // What is being composed shows at the cursor, in front of the letters after it
+        if anchor_position > cursor_position {
+            anchor_position += self.preedit_text().len();
         }
         // Each end shows beside the letter that is selected there, which isn't where the next
         // one is if that runs in the other direction or is on the next line.
@@ -2735,7 +2761,12 @@ impl TextInput {
         window_adapter: &Rc<dyn WindowAdapter>,
         self_rc: &ItemRc,
     ) -> (usize, TextCursorAffinity) {
-        window_adapter.renderer().text_input_byte_offset_for_position(self, self_rc, pos)
+        let (byte_offset, affinity) =
+            window_adapter.renderer().text_input_byte_offset_for_position(self, self_rc, pos);
+        // What is being composed shows, but isn't in the text yet
+        let composition = self.text_with_preedit().1;
+        let composed = byte_offset.saturating_sub(composition.start).min(composition.len());
+        (byte_offset - composed, affinity)
     }
 
     /// Whether what a user types goes into the text.
@@ -2802,6 +2833,8 @@ impl TextInput {
     }
 
     fn add_undo_item(self: Pin<&Self>, item: UndoItem) {
+        // What was undone belongs to the text before this edit
+        self.redo_items.set(Default::default());
         let mut items = self.undo_items.take();
         // try to merge with the last item
         if let Some(last) = items.make_mut_slice().last_mut() {
@@ -2852,9 +2885,9 @@ impl TextInput {
                     .concat();
                 self.set_text_internal(text.into());
 
-                self.anchor_position_byte_offset.set(last.anchor as i32);
+                self.anchor_position_byte_offset.set(last.pos as i32);
                 self.set_cursor_position(
-                    last.cursor as i32,
+                    last.pos as i32,
                     true,
                     TextChangeNotify::TriggerCallbacks,
                     window_adapter,
@@ -2898,9 +2931,10 @@ impl TextInput {
                 text.insert_str(last.pos, &last.text);
                 self.set_text_internal(text.into());
 
-                self.anchor_position_byte_offset.set(last.anchor as i32);
+                let end = last.pos + last.text.len();
+                self.anchor_position_byte_offset.set(end as i32);
                 self.set_cursor_position(
-                    last.cursor as i32,
+                    end as i32,
                     true,
                     TextChangeNotify::TriggerCallbacks,
                     window_adapter,
@@ -2913,9 +2947,9 @@ impl TextInput {
                     .concat();
                 self.set_text_internal(text.into());
 
-                self.anchor_position_byte_offset.set(last.anchor as i32);
+                self.anchor_position_byte_offset.set(last.pos as i32);
                 self.set_cursor_position(
-                    last.cursor as i32,
+                    last.pos as i32,
                     true,
                     TextChangeNotify::TriggerCallbacks,
                     window_adapter,

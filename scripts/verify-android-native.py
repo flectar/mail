@@ -33,6 +33,7 @@ NATIVE_METHODS = {
     "NetworkWatch": ("nativeChanged",),
     "MailCheckJob": ("nativeCheck", "nativeStop"),
     "NotificationActionReceiver": ("nativeRespond",),
+    "PrintJob": ("nativeFinished", "nativeWrite"),
     "QrScanner": ("nativeResult",),
     "ReminderReceiver": ("nativeRemind",),
 }

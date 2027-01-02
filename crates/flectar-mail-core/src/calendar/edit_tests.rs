@@ -186,6 +186,47 @@ fn a_time_the_calendar_cannot_place_is_written_in_utc() {
 }
 
 #[test]
+fn occurrences_take_the_names_their_series_gives_them() {
+    let raw = calendar(
+        "DTSTART;TZID=Europe/Madrid:20270105T100000\r\nRRULE:FREQ=WEEKLY\r\n\
+         EXDATE;TZID=Europe/Madrid:20270119T110000,20270706T100000\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID:20270112T100000Z\r\n\
+         DTSTART:20270112T100000Z\r\nDTEND:20270112T110000Z\r\nSUMMARY:Other\r\nEND:VEVENT\r\n",
+    );
+    // An hour late in winter only.
+    let summer = at(2027, 3, 28, 0, 0);
+    let off = |name| if name < summer { 3_600_000 } else { 0 };
+    let out = renamed_occurrences(&raw, "a@example.com", off).unwrap();
+    let expected = raw
+        .replace(
+            "20270119T110000,20270706T100000",
+            "20270119T100000,20270706T100000",
+        )
+        .replace("DTEND:20270112T110000Z", "DTEND:20270112T100000Z")
+        .replace(
+            "RECURRENCE-ID:20270112T100000Z",
+            "RECURRENCE-ID:20270112T090000Z",
+        )
+        .replace("DTSTART:20270112T100000Z", "DTSTART:20270112T090000Z");
+    assert_eq!(lines(&out), lines(&expected));
+    let same = renamed_occurrences(&raw, "a@example.com", |_| 0).unwrap();
+    assert_eq!(lines(&same), lines(&raw));
+}
+
+#[test]
+fn a_moved_event_stays_in_the_windows_time_zone_it_names() {
+    let raw = calendar("DTSTART;TZID=Pacific Standard Time:20270105T100000\r\n", "");
+    let event = event_of(&raw);
+    assert_eq!(event.starts_at_ms, at(2027, 1, 5, 18, 0));
+    let mut edit = unchanged(&event);
+    edit.starts_at = at(2027, 7, 6, 18, 0);
+    let out = edited(&raw, &edit).unwrap();
+    let start = "DTSTART;TZID=Pacific Standard Time:20270706T110000";
+    assert!(lines(&out).iter().any(|line| line == start), "{out}");
+    assert_eq!(event_of(&out).starts_at_ms, edit.starts_at);
+}
+
+#[test]
 fn a_length_given_as_a_duration_stays_one() {
     let raw = calendar("DTSTART:20261102T090000Z\r\nDURATION:PT1H\r\n", "");
     let event = event_of(&raw);
@@ -1989,4 +2030,129 @@ fn a_calendar_on_google_reads_its_copies_as_html_whatever_their_product() {
         own.description.as_deref(),
         Some("Agenda moved\nDeploy & verify")
     );
+}
+
+/// A date changed here that its series no longer has, as an event of its own
+/// (see [`QueuedOccurrence::alone`](crate::caldav::task::QueuedOccurrence)).
+#[test]
+fn a_date_its_series_no_longer_has_stands_alone() {
+    use crate::caldav::task::{OccurrenceChange, QueuedOccurrence};
+    use crate::calendar::editor::{EventEditorPatch, read};
+    let uid = "a@example.com";
+    let changed = |occurrence, change| QueuedOccurrence {
+        event_id: 1,
+        occurrence,
+        change: Some(change),
+        at: at(2026, 12, 15, 0, 0),
+        schedule: false,
+    };
+    // Mondays at 10:00 in Madrid moved to Tuesdays. The date of the 28th has
+    // a text of its own, which stays with the series.
+    let series = calendar(
+        "DTSTART;TZID=Europe/Madrid:20261215T100000\r\n\
+         DTEND;TZID=Europe/Madrid:20261215T113000\r\nSUMMARY:Release\r\n\
+         RRULE:FREQ=WEEKLY\r\nEXDATE;TZID=Europe/Madrid:20261222T100000\r\n\
+         LOCATION:Room 1\r\nX-NOTE:kept\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+         TRIGGER:-PT10M\r\nDESCRIPTION:Release\r\nEND:VALARM\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\n\
+         RECURRENCE-ID;TZID=Europe/Madrid:20261229T100000\r\n\
+         DTSTART;TZID=Europe/Madrid:20261229T120000\r\nSUMMARY:Later\r\nEND:VEVENT\r\n",
+    );
+    let monday = at(2026, 12, 21, 9, 0);
+    let alone = |queued: &QueuedOccurrence, raw: &str| {
+        let raw = queued.alone(raw, uid, false)?;
+        let events = parse_ics(&raw);
+        assert_eq!(events.len(), 1, "{raw}");
+        for word in ["RRULE:FREQ=WEEKLY", "EXDATE", "RECURRENCE-ID"] {
+            assert!(!raw.contains(word), "{raw}");
+        }
+        Some((raw, events.into_iter().next().unwrap()))
+    };
+
+    // Only the time moves.
+    let moved = changed(
+        monday,
+        OccurrenceChange {
+            starts_at: Some(monday + 7_200_000),
+            ..Default::default()
+        },
+    );
+    let (raw, event) = alone(&moved, &series).unwrap();
+    assert_eq!(event.starts_at_ms, monday + 7_200_000);
+    assert_eq!(event.ends_at_ms, Some(monday + 7_200_000 + 5_400_000));
+    assert_eq!(event.summary.as_deref(), Some("Release"));
+    assert!(raw.contains("X-NOTE:kept") && raw.contains("TRIGGER:-PT10M"));
+
+    // Texts, a length and what only the editor writes, on a date that the
+    // series leaves out now.
+    let left_out = at(2026, 12, 22, 9, 0);
+    let written = changed(
+        left_out,
+        OccurrenceChange {
+            summary: Some("Release party".into()),
+            location: Some(String::new()),
+            length: Some(3_600_000),
+            editor: Some(EventEditorPatch {
+                categories: Some(vec!["Fun".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let (raw, event) = alone(&written, &series).unwrap();
+    assert_eq!(event.summary.as_deref(), Some("Release party"));
+    assert_eq!(event.location, None);
+    assert_eq!(
+        (event.starts_at_ms, event.ends_at_ms),
+        (left_out, Some(left_out + 3_600_000))
+    );
+    assert_eq!(read(&raw, uid, None).categories, ["Fun"]);
+
+    // The series went to another time zone: the date is at the same moment.
+    let elsewhere = series
+        .replace("TZID=Europe/Madrid", "TZID=America/New_York")
+        .replace("TZID:Europe/Madrid", "TZID:America/New_York");
+    let (_, event) = alone(&moved, &elsewhere).unwrap();
+    assert_eq!(event.starts_at_ms, monday + 7_200_000);
+
+    // A whole day stays one. A series that turned into the other kind doesn't
+    // say how long the date was, or on which day.
+    let days = calendar(
+        "DTSTART;VALUE=DATE:20261215\r\nDTEND;VALUE=DATE:20261216\r\nSUMMARY:Trip\r\n\
+         RRULE:FREQ=WEEKLY\r\n",
+        "",
+    );
+    let day = at(2026, 12, 21, 0, 0);
+    let trip = changed(
+        day,
+        OccurrenceChange {
+            summary: Some("Long trip".into()),
+            whole_day: Some(true),
+            ..Default::default()
+        },
+    );
+    let (raw, event) = alone(&trip, &days).unwrap();
+    assert!(event.all_day);
+    assert_eq!(event.starts_at_ms, day);
+    assert!(raw.contains("DTSTART;VALUE=DATE:20261221"), "{raw}");
+    assert_eq!(trip.alone(&series, uid, false), None);
+    assert_eq!(moved.alone(&days, uid, false), None);
+    // For a change queued before that was noted, only its start can tell. One
+    // at midnight UTC has a time in a series that has one, as at nine in Tokyo.
+    let mut older = trip.clone();
+    older.change.as_mut().unwrap().whole_day = None;
+    assert_eq!(
+        older.alone(&days, uid, false),
+        trip.alone(&days, uid, false)
+    );
+    assert!(!alone(&older, &series).unwrap().1.all_day);
+
+    // A deletion has nothing to keep, and a copy without the series nothing
+    // to keep it from.
+    let deleted = QueuedOccurrence {
+        change: None,
+        ..moved.clone()
+    };
+    assert_eq!(deleted.alone(&series, uid, false), None);
+    assert_eq!(moved.alone(&series, "other@example.com", false), None);
 }

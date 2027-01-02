@@ -429,6 +429,7 @@ impl ComposeSession {
                 filename: part.filename,
                 size: part.size,
                 _import: None,
+                _held: part.held.map(Rc::new),
                 original: None,
             });
         }

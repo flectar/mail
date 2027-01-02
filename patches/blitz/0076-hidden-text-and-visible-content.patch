@@ -1,0 +1,523 @@
+diff --git a/crates/blitz-dom/src/document.rs b/crates/blitz-dom/src/document.rs
+index 9c2c1eb8c9..31d2fdad77 100644
+--- a/crates/blitz-dom/src/document.rs
++++ b/crates/blitz-dom/src/document.rs
+@@ -2973,15 +2973,28 @@ impl BaseDocument {
+         }
+     }
+ 
+-    /// The text of `range` in an inline formatting context, leaving out text
+-    /// whose `visibility` hides it, as browsers do when copying.
+-    fn visible_text(
++    /// Whether `visibility` hides the text of `id`. It inherits, so the nearest
++    /// node with a style has the value.
++    pub fn hides_text(&self, id: NodeId) -> bool {
++        use style::computed_values::visibility::T as Visibility;
++        let mut current = Some(id);
++        while let Some(node) = current.and_then(|id| self.get_node(id)) {
++            if let Some(styles) = node.primary_styles() {
++                return styles.get_inherited_box().visibility != Visibility::Visible;
++            }
++            current = node.parent;
++        }
++        false
++    }
++
++    /// The parts of `range` in an inline formatting context that show nothing,
++    /// sorted: text that `visibility` hides, and what the layout added.
++    pub fn unseen_text(
+         &self,
+         inline_layout: &crate::node::TextLayout,
+         range: std::ops::Range<usize>,
+-    ) -> String {
+-        use style::computed_values::visibility::T as Visibility;
+-        let mut hidden: Vec<std::ops::Range<usize>> = Vec::new();
++    ) -> Vec<std::ops::Range<usize>> {
++        let mut unseen: Vec<std::ops::Range<usize>> = Vec::new();
+         let mut last: Option<(NodeId, bool)> = None;
+         for line in inline_layout.layout.lines() {
+             for run in line.runs() {
+@@ -2992,38 +3005,42 @@ impl BaseDocument {
+                     }
+                     // A run can mix styles, so each cluster is checked.
+                     let brush = cluster.style().brush;
+-                    if brush.generated != crate::node::GeneratedText::None {
+-                        // An inline element's edge is laid out as a
+-                        // placeholder character that isn't the document's.
+-                        hidden
+-                            .push(text_range.start.max(range.start)..text_range.end.min(range.end));
+-                        continue;
+-                    }
+-                    let id = brush.id;
+-                    let is_hidden = match last {
+-                        Some((last_id, is_hidden)) if last_id == id => is_hidden,
+-                        _ => {
+-                            let is_hidden = self
+-                                .get_node(id)
+-                                .and_then(|node| node.primary_styles())
+-                                .is_some_and(|styles| {
+-                                    styles.get_inherited_box().visibility != Visibility::Visible
+-                                });
+-                            last = Some((id, is_hidden));
+-                            is_hidden
+-                        }
+-                    };
+-                    if is_hidden {
+-                        hidden
++                    // An inline element's edge is laid out as a placeholder
++                    // character that isn't the document's.
++                    let is_unseen = brush.generated != crate::node::GeneratedText::None
++                        || match last {
++                            Some((id, hidden)) if id == brush.id => hidden,
++                            _ => {
++                                let hidden = self.hides_text(brush.id);
++                                last = Some((brush.id, hidden));
++                                hidden
++                            }
++                        };
++                    if is_unseen {
++                        unseen
+                             .push(text_range.start.max(range.start)..text_range.end.min(range.end));
+                     }
+                 }
+             }
+         }
++        unseen.sort_by_key(|range| range.start);
++        unseen
++    }
++
++    /// The text of `range` in an inline formatting context, leaving out text
++    /// whose `visibility` hides it, as browsers do when copying.
++    fn visible_text(
++        &self,
++        inline_layout: &crate::node::TextLayout,
++        range: std::ops::Range<usize>,
++    ) -> String {
+         // A preserved tab is laid out as the spaces up to its tab stop, and
+         // copies as the tab.
+-        let mut replaced: Vec<(std::ops::Range<usize>, &str)> =
+-            hidden.into_iter().map(|hidden| (hidden, "")).collect();
++        let mut replaced: Vec<(std::ops::Range<usize>, &str)> = self
++            .unseen_text(inline_layout, range.clone())
++            .into_iter()
++            .map(|hidden| (hidden, ""))
++            .collect();
+         for tab in &inline_layout.tabs {
+             let tab = tab.start.max(range.start)..tab.end.min(range.end);
+             if !tab.is_empty()
+diff --git a/crates/blitz-dom/src/node/node.rs b/crates/blitz-dom/src/node/node.rs
+index b0f132a305..45c6dac95b 100644
+--- a/crates/blitz-dom/src/node/node.rs
++++ b/crates/blitz-dom/src/node/node.rs
+@@ -1461,21 +1461,17 @@ impl Node {
+         use style::computed_values::pointer_events::T as PointerEvents;
+         use style::computed_values::visibility::T as Visibility;
+ 
+-        // Don't hit on visbility:hidden elements
+-        if let Some(style) = self.primary_styles() {
+-            if matches!(
+-                style.clone_visibility(),
+-                Visibility::Hidden | Visibility::Collapse
+-            ) {
+-                return None;
+-            }
+-        }
+-
+         // pointer-events:none makes this element transparent to hits, but its
+         // descendants are still tested (one may restore pointer-events:auto).
+-        let pointer_events_none = self
++        // So does visibility:hidden, as a descendant can be visible again (CSS
++        // Display 3, section 4).
++        let hidden = self
+             .primary_styles()
+-            .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
++            .is_some_and(|style| style.clone_visibility() != Visibility::Visible);
++        let pointer_events_none = hidden
++            || self
++                .primary_styles()
++                .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
+ 
+         let mut x = x - self.final_layout().location.x + self.scroll_offset().x as f32;
+         let mut y = y - self.final_layout().location.y + self.scroll_offset().y as f32;
+@@ -1535,6 +1531,7 @@ impl Node {
+         // Descendants overwrite, so the innermost scroll container's thumb
+         // wins. Thumb coords are border-box relative (unscrolled).
+         if matches_self
++            && !hidden
+             && let Some(sb) = self.scrollbar_at_local(
+                 (x - self.scroll_offset().x as f32) as f64,
+                 (y - self.scroll_offset().y as f32) as f64,
+@@ -1658,6 +1655,7 @@ impl Node {
+     fn inline_content_at(&self, inline: &TextLayout, x: f32, y: f32) -> Option<(NodeId, bool)> {
+         use parley::{GlyphRun, PositionedLayoutItem};
+         use style::computed_values::pointer_events::T as PointerEvents;
++        use style::computed_values::visibility::T as Visibility;
+ 
+         let layout = &inline.layout;
+         let scale = layout.scale();
+@@ -1672,8 +1670,10 @@ impl Node {
+             )
+         };
+         let hittable = |node: &Node| {
+-            node.primary_styles()
+-                .is_none_or(|style| style.clone_pointer_events() != PointerEvents::None)
++            node.primary_styles().is_none_or(|style| {
++                style.clone_pointer_events() != PointerEvents::None
++                    && style.clone_visibility() == Visibility::Visible
++            })
+         };
+         let mut beside_text = None;
+         for line in (0..layout.len()).rev().filter_map(|i| layout.get(i)) {
+diff --git a/crates/blitz-paint/src/render.rs b/crates/blitz-paint/src/render.rs
+index 0ab33130c6..6fb6b77a2e 100644
+--- a/crates/blitz-paint/src/render.rs
++++ b/crates/blitz-paint/src/render.rs
+@@ -292,10 +292,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+             return;
+         }
+ 
+-        // Hide elements with a visibility style other than visible
+-        if styles.get_inherited_box().visibility != StyloVisibility::Visible {
+-            return;
+-        }
++        // `visibility: hidden` leaves out the element's own box and content. A
++        // descendant can be visible again (CSS Display 3, section 4).
++        let visible = styles.get_inherited_box().visibility == StyloVisibility::Visible;
+ 
+         let effects = styles.get_effects();
+         // A non-atomic inline element has no box of its own to group its
+@@ -489,11 +488,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+             None,
+         );
+ 
+-        table_box.as_ref().unwrap_or(&cx).draw_outline(scene);
+-        table_box
+-            .as_ref()
+-            .unwrap_or(&cx)
+-            .draw_outset_box_shadow(scene);
++        if visible {
++            let box_cx = table_box.as_ref().unwrap_or(&cx);
++            box_cx.draw_outline(scene);
++            box_cx.draw_outset_box_shadow(scene);
++        }
+ 
+         // clip-path clip ayer
+         self.layer_manager.maybe_with_layer(
+@@ -547,12 +546,16 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+                     |scene| {
+                         let box_cx = table_box.as_ref().unwrap_or(&cx);
+                         // The canvas background is painted on the canvas instead.
+-                        if self.canvas_background_id != Some(node_id) {
++                        if visible && self.canvas_background_id != Some(node_id) {
+                             box_cx.draw_background(scene);
+                         }
+-                        box_cx.draw_inset_box_shadow(scene);
++                        if visible {
++                            box_cx.draw_inset_box_shadow(scene);
++                        }
+                         cx.draw_table_row_backgrounds(scene);
+-                        table_box.as_ref().unwrap_or(&cx).draw_border(scene);
++                        if visible {
++                            box_cx.draw_border(scene);
++                        }
+                         cx.stroke_devtools(scene);
+ 
+                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
+@@ -582,16 +585,21 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+                                     x: -node.scroll_offset().x * self.scale,
+                                     y: -node.scroll_offset().y * self.scale,
+                                 });
+-                                cx.draw_image(scene);
+-                                #[cfg(feature = "svg")]
+-                                cx.draw_svg(scene);
+-                                #[cfg(feature = "custom-widget")]
+-                                cx.draw_custom_widget(scene);
+-                                cx.draw_sub_document(scene);
+-                                cx.draw_input(scene);
+-                                cx.draw_text_input_text(scene, content_position);
++                                if visible {
++                                    cx.draw_image(scene);
++                                    #[cfg(feature = "svg")]
++                                    cx.draw_svg(scene);
++                                    #[cfg(feature = "custom-widget")]
++                                    cx.draw_custom_widget(scene);
++                                    cx.draw_sub_document(scene);
++                                    cx.draw_input(scene);
++                                    cx.draw_text_input_text(scene, content_position);
++                                }
++                                // Its lines can hold visible text all the same.
+                                 cx.draw_inline_layout(scene, content_position);
+-                                cx.draw_marker(scene, content_position);
++                                if visible {
++                                    cx.draw_marker(scene, content_position);
++                                }
+                                 cx.draw_children(scene, cx.transform, child_clip_rect);
+                             },
+                         );
+@@ -599,12 +607,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+                         // Collapsed table borders sit above the cells'
+                         // backgrounds, inside the table's opacity and filters.
+                         cx.transform = unscrolled_transform;
+-                        cx.draw_collapsed_table_borders(scene);
++                        if visible {
++                            cx.draw_collapsed_table_borders(scene);
++                        }
+ 
+                         // Overlay scrollbars, drawn unscrolled above the
+                         // clipped content.
+                         #[cfg(feature = "scrollbars")]
+-                        {
++                        if visible {
+                             cx.transform = unscrolled_transform;
+                             cx.draw_scrollbars(scene);
+                         }
+@@ -1101,6 +1111,7 @@ impl ElementCx<'_, '_> {
+                     // painted, as the block may sit in the middle of a line.
+                     let atomic = self.style.get_box().display.outside() == DisplayOutside::Inline;
+                     crate::text::text_selection_rects(
++                        self.context.dom,
+                         &text_layout.layout,
+                         sel_start,
+                         sel_end,
+@@ -1119,7 +1130,7 @@ impl ElementCx<'_, '_> {
+                 .into_iter()
+                 .flatten()
+                 .flat_map(|&(start, end, active)| {
+-                    crate::text::text_range_rects(&text_layout.layout, start, end)
++                    crate::text::text_range_rects(self.context.dom, &text_layout.layout, start, end)
+                         .into_iter()
+                         .map(move |(line, rect)| (line, rect, active))
+                 })
+diff --git a/crates/blitz-paint/src/render/background.rs b/crates/blitz-paint/src/render/background.rs
+index 7b6658aac8..2bd448360e 100644
+--- a/crates/blitz-paint/src/render/background.rs
++++ b/crates/blitz-paint/src/render/background.rs
+@@ -7,7 +7,7 @@ use blitz_dom::{BaseDocument, Node, NodeId, local_name};
+ use kurbo::{self, Affine, BezPath, Point, Rect, Shape, Size, Vec2};
+ use peniko::{self, Fill};
+ use style::{
+-    computed_values::border_collapse::T as BorderCollapse,
++    computed_values::{border_collapse::T as BorderCollapse, visibility::T as Visibility},
+     properties::{
+         generated::longhands::{
+             background_attachment::single_value::computed_value::T as StyloBackgroundAttachment,
+@@ -293,6 +293,9 @@ impl ElementCx<'_, '_> {
+         let background_color = |node_id: NodeId| -> Option<Color> {
+             let node = self.context.dom.get_node(node_id)?;
+             let style = node.primary_styles()?;
++            if style.get_inherited_box().visibility != Visibility::Visible {
++                return None;
++            }
+             let current_color = style.clone_color();
+             let color = style
+                 .get_background()
+diff --git a/crates/blitz-paint/src/text.rs b/crates/blitz-paint/src/text.rs
+index 5ab68633f4..6ae0e3cc81 100644
+--- a/crates/blitz-paint/src/text.rs
++++ b/crates/blitz-paint/src/text.rs
+@@ -277,6 +277,8 @@ struct LineRun {
+     /// The run's advance across the line's height.
+     extent: Rect,
+     shadows: Option<Arc<[TextShadow]>>,
++    /// `visibility` hides it: it takes its room and nothing of it is drawn.
++    hidden: bool,
+ }
+ 
+ /// A glyph run under an underline or overline on the current line.
+@@ -648,7 +650,7 @@ fn ink_gaps(
+     bottom: f64,
+     dilation: f64,
+ ) -> Vec<(f64, f64)> {
+-    let mut gaps = Vec::new();
++    let mut gaps = inked.hidden.to_vec();
+     let (band_top, band_bottom) = (top + 0.5, (bottom - 0.5).max(top + 0.5));
+     for run in inked.runs {
+         if !inked.boxes[run.boxes.clone()].contains(&index) {
+@@ -674,17 +676,34 @@ fn ink_gaps(
+             }
+         }
+     }
+-    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+-    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(gaps.len());
+-    for gap in gaps {
++    merged(gaps)
++}
++
++/// `spans` sorted, with those that touch made one.
++fn merged(mut spans: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
++    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
++    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
++    for span in spans {
+         match merged.last_mut() {
+-            Some(last) if gap.0 <= last.1 => last.1 = last.1.max(gap.1),
+-            _ => merged.push(gap),
++            Some(last) if span.0 <= last.1 => last.1 = last.1.max(span.1),
++            _ => merged.push(span),
+         }
+     }
+     merged
+ }
+ 
++/// Where text that `visibility` hides lies on a line, sorted and merged.
++fn hidden_spans(doc: &BaseDocument, line: &Line<'_, TextBrush>) -> Vec<(f64, f64)> {
++    let spans = line.items().filter_map(|item| match item {
++        PositionedLayoutItem::GlyphRun(run) if doc.hides_text(run.style().brush.id) => {
++            let start = f64::from(run.offset());
++            Some((start, start + f64::from(run.advance())))
++        }
++        _ => None,
++    });
++    merged(spans.collect())
++}
++
+ /// Paint the decorations accumulated for one line, one line per decorating
+ /// box, positioned and sized as Blink does (`TextDecorationOffset`,
+ /// `TextDecorationInfo`, `DecorationLinePainter`).
+@@ -853,7 +872,7 @@ fn flush_line_decorations(
+                     brush: &brush,
+                     style: deco.style,
+                     double_offset: (thickness + 1.0).floor(),
+-                    gaps: &[],
++                    gaps: inked.hidden,
+                 },
+             );
+         }
+@@ -980,7 +999,8 @@ pub(crate) fn stroke_text<'a>(
+                 }
+ 
+                 // Highlights repaint text without its shadows.
+-                let shadows = if color_override.is_some() {
++                let hidden = doc.hides_text(style.brush.id);
++                let shadows = if color_override.is_some() || hidden {
+                     None
+                 } else {
+                     stack.last().and_then(|entry| entry.text_shadows.clone())
+@@ -988,9 +1008,9 @@ pub(crate) fn stroke_text<'a>(
+ 
+                 // The run's ink, to skip runs that can't reach the viewport and
+                 // to place shadows. A font without usable bounds is never skipped.
+-                let mut culled = false;
++                let mut culled = hidden;
+                 let mut ink = None;
+-                if viewport.is_some() || shadows.is_some() {
++                if !hidden && (viewport.is_some() || shadows.is_some()) {
+                     let mut glyphs = glyph_run.positioned_glyphs();
+                     match glyphs.next() {
+                         None => culled = true,
+@@ -1048,6 +1068,7 @@ pub(crate) fn stroke_text<'a>(
+                         f64::from(line_metrics.block_max_coord),
+                     ),
+                     shadows,
++                    hidden,
+                 });
+ 
+                 // Accumulate this run's contribution to each decorating box on its ancestor
+@@ -1108,7 +1129,8 @@ pub(crate) fn stroke_text<'a>(
+ 
+                 // Keep the glyphs an underline or overline over this run skips.
+                 // CJK text keeps the line whole, as in Blink.
+-                let skips_ink = inked_boxes.len() > boxes_start
++                let skips_ink = !hidden
++                    && inked_boxes.len() > boxes_start
+                     && !text.get(run.text_range()).is_some_and(|run_text| {
+                         run_text.chars().any(crate::ink_skip::never_skips_ink)
+                     });
+@@ -1160,7 +1182,15 @@ pub(crate) fn stroke_text<'a>(
+             acc.max_x = acc.max_x.min(content_x1.max(acc.min_x));
+         }
+ 
++        let hidden = merged(
++            line_runs
++                .iter()
++                .filter(|run| run.hidden)
++                .map(|run| (run.extent.x0, run.extent.x1))
++                .collect(),
++        );
+         let inked = InkedLine {
++            hidden: &hidden,
+             runs: inked_runs,
+             glyphs: inked_glyphs,
+             coords: inked_coords,
+@@ -1453,6 +1483,10 @@ fn outside_viewport(painted: Rect, viewport: Rect) -> bool {
+ 
+ /// The glyphs a line's underlines and overlines skip.
+ struct InkedLine<'a> {
++    /// Where the line's hidden text is, sorted and disjoint. Decorations leave
++    /// it out, and are placed as if it were visible (CSS Text Decoration 3,
++    /// section 2).
++    hidden: &'a [(f64, f64)],
+     runs: &'a [InkedRun],
+     glyphs: &'a [(u32, f32, f32)],
+     coords: &'a [i16],
+@@ -1479,14 +1513,16 @@ fn synthetic_bold(font_size: f64) -> kurbo::Vec2 {
+ /// is selected: after a `<br>` (where Parley draws a narrower box), after a
+ /// word wrapped within itself, and after the text when the selection
+ /// `continues` beyond it. A wrap after white space needs none, as the
+-/// highlighted space shows it.
++/// highlighted space shows it. Hidden text isn't marked, nor a line break
++/// after it.
+ pub fn text_selection_rects(
++    doc: &BaseDocument,
+     layout: &Layout<TextBrush>,
+     selection_start: usize,
+     selection_end: usize,
+     continues: bool,
+ ) -> Vec<(usize, Rect)> {
+-    let mut rects = text_range_rects(layout, selection_start, selection_end);
++    let mut rects = text_range_rects(doc, layout, selection_start, selection_end);
+ 
+     let line_count = layout.len();
+     for (index, line) in layout.lines().enumerate() {
+@@ -1523,6 +1559,7 @@ pub fn text_selection_rects(
+             .end
+             .checked_sub(1)
+             .and_then(|index| parley::Cluster::from_byte_index(layout, index))
++            .filter(|cluster| !doc.hides_text(cluster.style().brush.id))
+             .and_then(|cluster| space_advance(&cluster.run()))
+         else {
+             continue;
+@@ -1551,8 +1588,10 @@ pub fn text_selection_rects(
+ 
+ /// The rectangles of a byte range of a layout's text, with the line each is
+ /// on, from Parley's selection geometry. A letter is marked with all that is
+-/// drawn as one with it, also where the range ends before its vowel sign.
++/// drawn as one with it, also where the range ends before its vowel sign, and
++/// hidden text isn't marked.
+ pub(crate) fn text_range_rects(
++    doc: &BaseDocument,
+     layout: &Layout<TextBrush>,
+     start: usize,
+     end: usize,
+@@ -1565,11 +1604,28 @@ pub(crate) fn text_range_rects(
+     let anchor = Cursor::from_byte_index(layout, start, Affinity::Downstream);
+     let focus = Cursor::from_byte_index(layout, end, Affinity::Upstream);
+     let mut rects = Vec::new();
++    let mut hidden = (usize::MAX, Vec::new());
+     Selection::new(anchor, focus).geometry_with(layout, |rect, line_idx| {
+-        rects.push((
+-            line_idx,
+-            kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1),
+-        ));
++        if hidden.0 != line_idx {
++            let spans = layout
++                .get(line_idx)
++                .map(|line| hidden_spans(doc, &line))
++                .unwrap_or_default();
++            hidden = (line_idx, spans);
++        }
++        let mut start = rect.x0;
++        for &(hidden_start, hidden_end) in &hidden.1 {
++            if hidden_end <= start || hidden_start >= rect.x1 {
++                continue;
++            }
++            if hidden_start > start {
++                rects.push((line_idx, Rect::new(start, rect.y0, hidden_start, rect.y1)));
++            }
++            start = hidden_end;
++        }
++        if start < rect.x1 || start == rect.x0 {
++            rects.push((line_idx, Rect::new(start, rect.y0, rect.x1, rect.y1)));
++        }
+     });
+     rects
+ }

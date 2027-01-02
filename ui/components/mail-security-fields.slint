@@ -119,8 +119,10 @@ export component MailSecurityFields inherits VerticalBox {
     }
 
     Text { text: @tr("Connection security"); color: AppTheme.heading; font-size: TypeScale.secondary; font-weight: 600; }
-    HorizontalBox {
-        height: LayoutMetrics.medium-control-height + 22px;
+    encryption := HorizontalBox {
+        // A long label wraps in its column, and both selectors stay level.
+        property <length> label-height: max(18px, incoming-encryption-label.preferred-height, smtp-encryption-label.preferred-height);
+        height: LayoutMetrics.medium-control-height + 4px + self.label-height;
         min-width: 0px;
         padding: 0px;
         spacing: 8px;
@@ -131,7 +133,14 @@ export component MailSecurityFields inherits VerticalBox {
             horizontal-stretch: 1;
             padding: 0px;
             spacing: 4px;
-            Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : @tr("IMAP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+            incoming-encryption-label := Text {
+                height: encryption.label-height;
+                text: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : @tr("IMAP encryption");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                vertical-alignment: bottom;
+                wrap: word-wrap;
+            }
             incoming-encryption := Select {
                 height: LayoutMetrics.medium-control-height;
                 min-width: 0px;
@@ -150,7 +159,14 @@ export component MailSecurityFields inherits VerticalBox {
             spacing: 4px;
             // Kept in the layout, so the IMAP selector stays half wide.
             visible: root.sends-mail;
-            Text { text: @tr("SMTP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+            smtp-encryption-label := Text {
+                height: encryption.label-height;
+                text: @tr("SMTP encryption");
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                vertical-alignment: bottom;
+                wrap: word-wrap;
+            }
             smtp-encryption := Select {
                 height: LayoutMetrics.medium-control-height;
                 min-width: 0px;
@@ -311,8 +327,10 @@ export component MailAdvancedFields inherits VerticalBox {
                 }
             }
         }
-        HorizontalBox {
-            height: LayoutMetrics.medium-control-height + 22px;
+        sign-in := HorizontalBox {
+            // A long label wraps in its column, and both selectors stay level.
+            property <length> label-height: max(18px, incoming-sign-in-label.preferred-height, smtp-sign-in-label.preferred-height);
+            height: LayoutMetrics.medium-control-height + 4px + self.label-height;
             min-width: 0px;
             padding: 0px;
             spacing: 8px;
@@ -322,7 +340,14 @@ export component MailAdvancedFields inherits VerticalBox {
                 horizontal-stretch: 1;
                 padding: 0px;
                 spacing: 4px;
-                Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 sign-in") : @tr("IMAP sign-in"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+                incoming-sign-in-label := Text {
+                    height: sign-in.label-height;
+                    text: root.incoming-protocol == "pop3" ? @tr("POP3 sign-in") : @tr("IMAP sign-in");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    vertical-alignment: bottom;
+                    wrap: word-wrap;
+                }
                 Select {
                     height: LayoutMetrics.medium-control-height;
                     min-width: 0px;
@@ -342,7 +367,14 @@ export component MailAdvancedFields inherits VerticalBox {
                 padding: 0px;
                 spacing: 4px;
                 visible: root.sends-mail;
-                Text { text: @tr("SMTP sign-in"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+                smtp-sign-in-label := Text {
+                    height: sign-in.label-height;
+                    text: @tr("SMTP sign-in");
+                    color: AppTheme.secondary;
+                    font-size: TypeScale.caption;
+                    vertical-alignment: bottom;
+                    wrap: word-wrap;
+                }
                 Select {
                     height: LayoutMetrics.medium-control-height;
                     min-width: 0px;

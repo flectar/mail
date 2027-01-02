@@ -345,16 +345,19 @@ mod tests {
         shared.read_only = true;
         let mut paused = row(3, "Paused");
         paused.enabled = false;
-        let rows = [row(1, "Work"), shared, paused];
+        // A closed list in the sidebar hides a row, and takes no choice away.
+        let mut collapsed = row(4, "Collapsed");
+        collapsed.list_closed = true;
+        let rows = [row(1, "Work"), shared, paused, collapsed];
 
-        assert_eq!(ids(&rows, Question::Import), [Some(1), None]);
+        assert_eq!(ids(&rows, Question::Import), [Some(1), Some(4), None]);
         assert_eq!(
             ids(&rows, Question::Export),
-            [Some(1), Some(2), Some(3), None]
+            [Some(1), Some(2), Some(3), Some(4), None]
         );
         let named = choices(rows.iter().cloned(), Question::Import, "Here".to_owned());
         assert_eq!(named[0].name, "Work · me@example.com");
-        assert_eq!(named[1].name, "Here");
+        assert_eq!(named[2].name, "Here");
     }
 
     #[test]

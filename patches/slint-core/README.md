@@ -104,11 +104,16 @@ message it covered Send.
 On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 1.19 doesn't at its top, unless the application binds its `content-y`.
 
+What a finger holds should answer after the phone's own time. A `Flickable` that
+can scroll keeps a press to itself for 100 ms, and one inside another does so
+again. Slint 1.19 doesn't tell what is pressed how long the finger has been down
+by then, nor the backend that a text input without the focus is held.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
-`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus thirty-one patches. The
-ninth, the eleventh, the twelfth, the sixteenth, the eighteenth and the
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus the patches below. The ninth,
+the eleventh, the twelfth, the sixteenth, the eighteenth and the
 twenty-second bring Slint's own changes, the others are ours.
 
 `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
@@ -298,9 +303,10 @@ limit.
 `0025-text-inputs-above-the-keyboard.patch` brings the line with the cursor into
 view where the whole input doesn't fit, when a keyboard opens, when the window
 changes its size beside one, and when the application or the Tab key gives an
-input the focus. A press leaves the content where it is, as the cursor goes to a
-place in view. A `Flickable` inside another one scrolls to the line first, and
-the outer one then to as much of the input as the inner one shows. Only the
+input the focus. A press leaves the content where it is, also one for which the
+application gives the input the focus itself. A right click can leave the cursor
+out of view. A `Flickable` inside another one scrolls to the line first, and the
+outer one then to as much of the input as the inner one shows. Only the
 outermost has less room for the keyboard, since it scrolls the others above it.
 An application can lay out its page for the keyboard in a `changed` callback, so
 that callback runs before the content scrolls. A keyboard that goes hides
@@ -410,6 +416,13 @@ not for one followed by U+FE0E
 The fonts for text were asked first. Segoe UI and Arial have a heart of their
 own, DejaVu Sans has faces, and these stayed black.
 
+`0035-what-a-finger-holds.patch` tells the application how long ago a press
+reached the window, and the backend which text input is pressed. On Android an
+input gets the focus only as a finger lifts from it. A word held in it is
+selected before that, and not selected any more if the touch is taken away. The
+Android backend's `0016-a-held-word-without-the-focus.patch` goes together with
+it.
+
 `0040-text-without-spare-room.patch` keeps the layout of a text on the screen
 in exactly the room it takes. Parley's lists grow by doubling while a text is
 shaped and its lines are broken, and its layouts stay in the cache with what
@@ -429,6 +442,64 @@ its element there, with the focus. winit's Linux backends deliver the size and
 the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
+
+`0073-ask-who-gets-a-key-without-a-focus.patch` lets the application say who
+gets a key that is pressed while nothing has the focus. A control that goes
+away takes the focus with it, and no key reached a shortcut then until a click.
+The application gets the items that were around the control, as the control
+itself can't be asked any more. It is asked at the key and not as the control
+goes, so nothing moves while a screen reader still speaks.
+
+`0077-a-held-key-stays-where-it-was-pressed.patch` drops the repeats of a held
+key where the focus came while it was down. A dialog, a form or a menu that a
+key opens got them as its first letters or its first choice. Only Return, Space
+and what types in a text input stop. Tab, the arrows and Backspace go on, and so
+do letters in a list, whose rows take the focus one after the other. A key that
+patch 0073 gives to somebody counts as pressed there, and it goes on when held.
+
+`0078-undo-behind-the-end-of-a-password.patch` puts the cursor where the text
+changed as an edit is undone or redone. It went to where it was before the edit,
+which is behind the end of the text after a selection was typed over, and a
+password field that counts its dots up to there failed. The places are those of
+[slint#15494](https://github.com/slint-ui/slint/pull/15494), merged on 12 December
+2026 and not in 1.19.1, whose new shortcuts aren't here. Drop it with the Slint
+release that has them.
+
+`0079-a-new-edit-ends-redo.patch` forgets what could be redone once the text is
+edited. The place of an undone edit could be gone by then, and Redo failed there.
+Slint's main branch doesn't have this on 1 January 2027.
+
+`0081-a-disabled-field-keeps-the-focus.patch` gives the focus back to a
+`TextInput` that was disabled while it had it, also when the window was away in
+between. It got the keys once it was enabled again, but showed no cursor and
+said it had no focus.
+
+`0082-a-selection-behind-a-composed-word.patch` works out where a selection made
+backwards ends while a word is composed at its start. The word wasn't counted
+in, so the place was too far in front, and a password field that counts its dots
+up to there failed within a letter of the word. Slint's main branch counts like
+that on 1 January 2027.
+
+`0083-an-edit-after-the-text-was-set.patch` looks before every edit whether the
+app has set the text, as Undo and Redo did already. An edit right after it hid
+that from them, and Undo failed at the steps of the text from before. No field
+of the app is known to get there. Slint's main branch doesn't look on 1 January
+2027.
+
+`0084-a-press-beside-a-composed-word.patch` finds the letter under the mouse
+while a word is composed in front of it. The word was counted in, so the cursor
+went too far behind. A hidden password failed there, when a letter was begun
+while the mouse button was held and the mouse then moved. A hidden password
+also no longer fails at any other place within a letter or behind its end, nor
+at a selection that an input method gives within its own word. Slint's main
+branch has neither on 1 January 2027.
+
+`0095-a-window-told-its-size-again.patch` leaves the content where it was
+scrolled to when a window is told the size that it has already. Each such event
+brought the focused item into view. winit sends one on iOS whenever a view is
+added to the window's or taken away again, which the application does for a menu
+of UIKit's. So a form went back to the field with the cursor as a menu further
+down opened. Slint's main branch still does so on 2 January 2027.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
@@ -457,17 +528,22 @@ rows the swipes across them and a list the quick drags over its scroll bar,
 keeps a touch when the mouse pointer leaves, lets the application ask for the
 keyboard, clicks nothing with two fingers, gives the hover to what is under the
 mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
-line of a tall text input in view, tells the backend when an input is pressed
+line of a tall text input in view, leaves the content alone in a window that
+keeps its size, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
-with a finger that stops a list, takes a swipe by the finger's own times, asks
-the application where the text is that it draws itself, places each end of a
-selection beside its own letter, pastes a line without its line break and a
-password without any, asks the
-font for emoji first for an emoji and glides after a touchpad as other apps do
-(the times of patch 0032 can go before that, once a release has slint#15678 and
-its winit backend passes the time, which master doesn't yet, and GTK's measure
-and glide with slint#15680, though KDE's glide isn't in either),
-remove the vendored crate, this directory, the three manifest patches, the root
+with a finger that stops a list, takes a swipe by the finger's own times, tells
+how long ago a press was and which input it is on, asks the application where
+the text is that it draws itself, places each end of a selection beside its own
+letter, pastes a line without its line break and a password without any, keeps a
+held key from what gets the focus meanwhile, lets the application say who gets a
+key without a focus, keeps the cursor in the text as an
+edit is undone, ends Redo with a new edit, gives a disabled field its focus back
+with the window, asks the font for emoji first for an emoji and glides after a
+touchpad as other apps
+do (the times of patch 0032 can go before that, once a release has slint#15678
+and its winit backend passes the time, which master doesn't yet, and GTK's
+measure and glide with slint#15680, though KDE's glide isn't in either), remove
+the vendored crate, this directory, the three manifest patches, the root
 workspace exclusion, the `.gitattributes` entry, the verifier, its CI step, and
 its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and

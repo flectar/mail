@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/flectar-mail-ui", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
+members = ["crates/flectar-mail-core", "crates/flectar-print", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/cosmic-text", "crates/flectar-mail-ui", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-compiler", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/slint", "crates/skrifa", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/vtable", "crates/web_atoms", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -42,6 +42,9 @@ vtable = { path = "crates/vtable" }
 fontique = { path = "crates/fontique" }
 # Vello drops Calibri's letters on the GPU; see patches/vello/README.md.
 vello = { path = "crates/vello" }
+# Letters in messages came out with doubled strokes on Windows, as fonts there
+# choose by size how their edges are smoothed; see patches/skrifa/README.md.
+skrifa = { path = "crates/skrifa" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
 jmap-client = { path = "crates/jmap-client" }
@@ -83,6 +86,9 @@ gpu-renderer = [
 # runtime setting remains off by default. `--no-default-features` omits all
 # remote body-image loading code for a capability-free minimal build.
 remote-content = []
+# Phones have no browser that prints a page for the app, so it writes the PDF
+# itself (src/print_job.rs).
+print-pages = ["dep:flectar-print"]
 # The Flatpak sandbox omits Slint's legacy StatusNotifierItem integration.
 # Native packages retain the system tray and close-to-tray behavior.
 flatpak = []
@@ -195,6 +201,7 @@ blitz-dom = { version = "=0.3.0-beta.4", default-features = false, features = ["
 blitz-html = "=0.3.0-beta.4"
 blitz-paint = { version = "=0.3.0-beta.4", default-features = false }
 blitz-traits = "=0.3.0-beta.4"
+flectar-print = { path = "crates/flectar-print", optional = true }
 base64 = "0.22"
 percent-encoding = "2"
 data-url = "0.3"
@@ -302,10 +309,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# The Microsoft Store build's startup task and new-mail toasts are WinRT
-# APIs, as are the accent colours of the taskbar's unread count and the
-# connection's cost (src/platform/metered); the toast activator is a COM
-# server. Slint and wgpu already build
+# The Microsoft Store build's startup task and jump list and the new-mail
+# toasts are WinRT APIs, as are the accent colours of the taskbar's unread
+# count and the connection's cost (src/platform/metered); the toast activator
+# is a COM server. Slint and wgpu already build
 # this version of the crate.
 windows = { version = "0.62", default-features = false, features = [
     "std",
@@ -315,6 +322,7 @@ windows = { version = "0.62", default-features = false, features = [
     "Foundation_Collections",
     "Networking_Connectivity",
     "UI_Notifications",
+    "UI_StartScreen",
     "UI_ViewManagement",
     "Win32_Foundation",
     "Win32_Globalization",
@@ -326,6 +334,7 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_System_Variant",
     "Win32_UI_Notifications",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -424,7 +433,7 @@ async-trait = "0.1"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFString"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObjCRuntime", "NSRange"] }
 objc2-security = { version = "0.3", default-features = false, features = ["std", "SecBase", "SecItem"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIGeometry", "UIGestureRecognizer", "UIInterface", "UIPanGestureRecognizer", "UIResponder", "UIScreenEdgePanGestureRecognizer", "UIScrollView", "UITextChecker", "UITouch", "UIView", "UIWindow"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIFeedbackGenerator", "UIGeometry", "UIGestureRecognizer", "UIImpactFeedbackGenerator", "UIInterface", "UIPanGestureRecognizer", "UIResponder", "UIScreenEdgePanGestureRecognizer", "UIScrollView", "UISelectionFeedbackGenerator", "UITextChecker", "UITouch", "UIView", "UIWindow"] }
 
 # This is `desktop`; keep it in step with the `mobile` alias in build.rs.
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
@@ -484,6 +493,8 @@ ignored = ["fontique_0_12", "wayland-backend", "winresource", "cc", "cfg_aliases
 i-slint-core = { version = "=1.19.1", default-features = false }
 # The Android input tests use the backend's UTF-16 conversion on the host.
 i-slint-common = { version = "=1.19.1", default-features = false }
+# src/print_job.rs, which only the phones build otherwise.
+flectar-print = { path = "crates/flectar-print" }
 # src/updates.rs tests its schedule on tokio's paused clock.
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.
@@ -504,6 +515,11 @@ rand = "0.9"
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
+
+# Runs on the main thread, where a Mac makes its windows.
+[[test]]
+name = "redraws_on_a_mac"
+harness = false
 
 [build-dependencies]
 cc = "1"

@@ -1637,6 +1637,7 @@ mod tests {
     ) -> crate::models::MessageDetail {
         crate::models::MessageDetail {
             id,
+            link: None,
             thread_id: 1,
             account_id: 1,
             from: crate::models::Address {

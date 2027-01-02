@@ -22,12 +22,13 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { MailView } from "../ui/views/mail-view.slint";
-    export { EmailLink, EmailReader, ThreadMessageRow } from "../ui/models.slint";
+    export { EmailLink, EmailReader, ReaderCaret, ThreadMessageRow } from "../ui/models.slint";
     export { ReaderUi } from "../ui/reader-ui.slint";
 
     export component ReaderScrollHarness inherits Window {
         in property <length> text-size;
         out property <length> message-room: mail.email-viewport-height;
+        in-out property <length> list-width <=> mail.list-pane-width;
         preferred-width: 1200px;
         preferred-height: 600px;
         default-font-size: root.text-size;
@@ -290,6 +291,22 @@ fn the_wheel_and_scrollbar_keep_the_renderer_in_step_as_the_heading_slides() {
 }
 
 #[test]
+fn a_long_subject_takes_the_width_of_its_pane() {
+    const SUBJECT: &str = "The numbers for the third quarter and a few questions about the next";
+    let h = Harness::new();
+    h.ui.global::<ReaderUi>()
+        .set_selected_subject(SUBJECT.into());
+    // Beside a list of the usual width, beside one that somebody widened, and on a phone.
+    for (width, list, margin) in [(1200, 390.0, 24.0), (1200, 850.0, 24.0), (390, 390.0, 12.0)] {
+        h.ui.window().set_size(slint::PhysicalSize::new(width, 600));
+        h.ui.set_list_width(list);
+        h.settle();
+        let subject = h.rect(SUBJECT).expect("the subject");
+        assert_near(subject.max_x(), width as f32 - margin);
+    }
+}
+
+#[test]
 fn fitting_a_wide_message_restores_the_left_edge() {
     let h = Harness::new();
     let email = h.ui.global::<EmailReader>();
@@ -494,6 +511,70 @@ fn two_fingers_on_a_link_do_not_open_it() {
             }
             assert_eq!(clicks.take(), [""; 0], "{last} lifts last, {width}");
         }
+    }
+}
+
+/// A finger scrolls the message as it moves, next to the list of messages as on
+/// a phone, and selects a word as it holds still. What it selects has a bar of
+/// its own. Next to the list a mouse selects as it moves, and has the menu.
+#[test]
+fn a_finger_scrolls_a_message_and_selects_as_it_holds_still() {
+    let h = Harness::new();
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let log = told.clone();
+    let reader = h.ui.global::<ReaderUi>();
+    reader.on_email_pointer_event(move |_, _, kind, _, _, _, _| {
+        if kind != "move" && kind != "cancel" {
+            log.borrow_mut().push(kind.to_string());
+        }
+    });
+    let caret = |y| ReaderCaret {
+        x: 40.0,
+        y,
+        height: 16.0,
+        valid: true,
+        ..Default::default()
+    };
+    let email = h.ui.global::<EmailReader>();
+    email.set_selection_start(caret(150.0));
+    email.set_selection_end(caret(170.0));
+    for (id, width) in [(2, 1200), (3, 390)] {
+        h.ui.window().set_size(slint::PhysicalSize::new(width, 600));
+        h.open(id, 8.0);
+        h.settle();
+        let (x, y) = (width as f32 - 150.0, 500.0);
+        for rest in [0, 200] {
+            let start = h.position().y;
+            h.touch(x, y, TouchPhase::Started);
+            h.advance(rest);
+            for step in 1..=20 {
+                h.touch(x, y - 10.0 * step as f32, TouchPhase::Moved);
+            }
+            h.touch(x, y - 200.0, TouchPhase::Ended);
+            h.settle();
+            let case = format!("{width}, after {rest} ms");
+            assert!(h.position().y < start - 150.0, "it scrolls, {case}");
+            assert_eq!(told.take(), [""; 0], "it selects nothing, {case}");
+        }
+
+        h.open(id + 10, 8.0);
+        h.settle();
+        h.touch(x, y, TouchPhase::Started);
+        for _ in 0..8 {
+            h.advance(100);
+        }
+        h.touch(x, y, TouchPhase::Ended);
+        assert_eq!(told.take(), ["long-press", "up"], "{width}");
+        reader.set_has_selection(true);
+        h.settle();
+        assert!(h.rect("Copy").is_some(), "the bar at {width}");
+
+        h.click(LogicalPoint::new(x, y));
+        h.settle();
+        assert_eq!(told.take(), ["down", "up"], "a mouse at {width}");
+        let on_a_phone = width == 390;
+        assert_eq!(h.rect("Copy").is_some(), on_a_phone, "the bar at {width}");
+        reader.set_has_selection(false);
     }
 }
 

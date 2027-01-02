@@ -16,18 +16,20 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::caldav::gone_dates::tell_deleted;
 use crate::caldav::push::{push_failure, sync_failure};
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
 use crate::calendar::editor::event_copy as graph_event_copy;
+use crate::calendar::windows_zones::{graph_time_zone, older_zone};
 use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in, own_meeting_link};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::calendar::{EditedFields, SyncRow};
 use crate::db::repo::event_reminders::OutlookReminder;
 use crate::error::{CoreError, Result};
-use crate::events::NewEventInfo;
+use crate::events::{EventBus, NewEventInfo};
 use crate::graph::{self, ReminderSignal};
 use crate::models::{Calendar, now_ms};
 use crate::net::proxy::Owner;
@@ -47,6 +49,7 @@ const MAX_NEW_EVENT_NOTIFICATIONS: usize = 1_000;
 /// pull sees (and agrees with) their results, then every enabled calendar.
 pub async fn sync_connection(
     db: &Db,
+    bus: &EventBus,
     token: &str,
     account_id: i64,
     connection_id: i64,
@@ -65,7 +68,7 @@ pub async fn sync_connection(
     };
     for cal in calendars.into_iter().filter(|c| c.enabled) {
         let mut kept = false;
-        let pulled = sync_calendar(db, token, account_id, cal.id, &cal.url, pushes).await;
+        let pulled = sync_calendar(db, bus, token, account_id, cal.id, &cal.url, pushes).await;
         let result = pulled.and_then(|pulled| {
             synced.changed |= pulled.changed;
             synced.add_new_events(pulled.new_events);
@@ -197,6 +200,10 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             if !row.edited.is_empty() {
                 let mut ev = graph_event(&row.event, row.edited);
                 editor_fields(&mut ev, row, row.edited)?;
+                ev.zone_there = zone_there(owner, token, row, href).await?;
+                if ev.zone_there.is_some() && !row.edited.any(EditedFields::RECURRENCE) {
+                    ev.recurrence = None;
+                }
                 graph::update_calendar_event(owner, token, href, &ev).await?;
             }
             href.clone()
@@ -334,6 +341,48 @@ pub(crate) fn editor_fields(
     editor_fields_at(ev, row, fields, None)
 }
 
+/// The time zone the event of `row` is in.
+fn time_zone(row: &SyncRow) -> Option<String> {
+    crate::calendar::editor::time_zone(row.ical_raw.as_deref().unwrap_or_default(), &row.ical_uid)
+}
+
+/// Windows' name for the zone of `row`, when it is one that Windows has only
+/// had since the autumn of 2026.
+fn new_zone(row: &SyncRow) -> Option<String> {
+    let zone = graph_time_zone(&time_zone(row)?).ok()?;
+    older_zone(&zone).is_some().then_some(zone)
+}
+
+/// The name Outlook has for the zone of the series `row`, `href` there, when
+/// that is one of the two its zone goes by (see [`older_zone`]). Its times
+/// can then change without the pattern, which would have Outlook forget the
+/// dates that were changed on their own.
+///
+/// The zone of the pattern says so, as that is what goes up with each change
+/// of zone. The event's `originalStartTimeZone` is the one it was made in.
+async fn zone_there(
+    owner: Owner,
+    token: &str,
+    row: &SyncRow,
+    href: &str,
+) -> Result<Option<String>> {
+    let Some(new) = new_zone(row) else {
+        return Ok(None);
+    };
+    if row.event.rrule.is_none()
+        || !row
+            .edited
+            .any(EditedFields::TIMES | EditedFields::RECURRENCE)
+    {
+        return Ok(None);
+    }
+    let there = graph::series_time_zone(owner, token, href).await?;
+    Ok(there.filter(|there| {
+        graph_time_zone(there)
+            .is_ok_and(|there| there == new || older_zone(&new) == Some(there.as_str()))
+    }))
+}
+
 fn editor_fields_at(
     ev: &mut graph::GraphEvent<'_>,
     row: &SyncRow,
@@ -368,22 +417,23 @@ fn editor_fields_at(
     if fields.any(EditedFields::CATEGORIES) {
         ev.categories = Some(details.categories);
     }
-    if fields.any(EditedFields::RECURRENCE) {
+    let zone = time_zone(row);
+    // Outlook may still have a series in the zone that Windows had for this
+    // place before (see [`zone_there`]). It takes another one only along with
+    // the pattern.
+    let changes_zone = fields.any(EditedFields::TIMES)
+        && occurrence.is_none()
+        && details.rrule.is_some()
+        && new_zone(row).is_some();
+    if fields.any(EditedFields::RECURRENCE) || changes_zone {
         ev.recurrence = Some(crate::calendar::editor::graph_recurrence_in(
             details.rrule.as_deref(),
             row.event.starts_at,
-            crate::calendar::editor::time_zone(
-                row.ical_raw.as_deref().unwrap_or_default(),
-                &row.ical_uid,
-            )
-            .as_deref(),
+            zone.as_deref(),
         )?);
     }
     if details.rrule.is_some() && fields.any(EditedFields::RECURRENCE | EditedFields::TIMES) {
-        ev.time_zone = crate::calendar::editor::time_zone(
-            row.ical_raw.as_deref().unwrap_or_default(),
-            &row.ical_uid,
-        );
+        ev.time_zone = zone;
         if occurrence.is_none() {
             ev.times = Some(graph::GraphTimes {
                 start_ms: row.event.starts_at,
@@ -657,6 +707,7 @@ struct Pulled {
 /// up.
 async fn sync_calendar(
     db: &Db,
+    bus: &EventBus,
     token: &str,
     account_id: i64,
     calendar_id: i64,
@@ -669,6 +720,7 @@ async fn sync_calendar(
     let until = until.and_then(|until| until.parse::<i64>().ok());
     let round = Round {
         db,
+        bus,
         token,
         account_id,
         calendar_id,
@@ -697,6 +749,7 @@ async fn sync_calendar(
 /// One pull of a calendar, to its next delta link.
 struct Round<'a> {
     db: &'a Db,
+    bus: &'a EventBus,
     token: &'a str,
     account_id: i64,
     calendar_id: i64,
@@ -715,6 +768,7 @@ impl Round<'_> {
     ) -> Result<(bool, Vec<NewEventInfo>, bool)> {
         let &Self {
             db,
+            bus,
             token,
             account_id,
             calendar_id,
@@ -743,6 +797,9 @@ impl Round<'_> {
         let mut pages = 0usize;
         let mut masters = Arc::new(HashMap::new());
         let mut deferred = PendingOccurrences::default();
+        // How many events have a start that can't be read, and how the first
+        // of them is written.
+        let mut unread: Option<(usize, String)> = None;
 
         loop {
             if pages == MAX_GRAPH_DELTA_PAGES {
@@ -766,6 +823,7 @@ impl Round<'_> {
                 incremental = false;
                 Arc::make_mut(&mut masters).clear();
                 deferred = PendingOccurrences::default();
+                unread = None;
                 url = fresh_url()?;
                 until = Some(now + WINDOW_FUTURE_MS);
                 named.clear();
@@ -788,7 +846,9 @@ impl Round<'_> {
                 for ev in upserts {
                     if ev.event_type.as_deref() == Some("seriesMaster") {
                         Arc::make_mut(&mut masters).insert(ev.id.clone(), ev);
-                    } else if ev.start_ms != 0 {
+                    } else if let Some(form) = &ev.unread_start {
+                        unread.get_or_insert_with(|| (0, form.clone())).0 += 1;
+                    } else {
                         page_events.push(ev);
                     }
                 }
@@ -825,24 +885,27 @@ impl Round<'_> {
                 }
                 // An event outside the window is named here when it changed at
                 // all, so only one inside is gone for sure.
-                db.write(move |conn| {
-                    let tx = conn.transaction()?;
-                    for ev in &removed {
-                        match until {
-                            Some(until) => repo::calendar::delete_by_href_between(
-                                &tx,
-                                calendar_id,
-                                &ev.id,
-                                until - WINDOW_FUTURE_MS - WINDOW_PAST_MS,
-                                until,
-                            )?,
-                            None => repo::calendar::delete_by_href(&tx, calendar_id, &ev.id)?,
+                let deleted = db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        let mut deleted = Vec::new();
+                        for ev in &removed {
+                            deleted.extend(match until {
+                                Some(until) => repo::calendar::delete_by_href_between(
+                                    &tx,
+                                    calendar_id,
+                                    &ev.id,
+                                    until - WINDOW_FUTURE_MS - WINDOW_PAST_MS,
+                                    until,
+                                )?,
+                                None => repo::calendar::delete_by_href(&tx, calendar_id, &ev.id)?,
+                            });
                         }
-                    }
-                    tx.commit()?;
-                    Ok(())
-                })
-                .await?;
+                        tx.commit()?;
+                        Ok(deleted)
+                    })
+                    .await?;
+                tell_deleted(bus, deleted);
             }
 
             match page.next_link {
@@ -852,6 +915,18 @@ impl Round<'_> {
                     break;
                 }
             }
+        }
+
+        // One event that can't be read holds up no other. What is here of it
+        // stays, and it gets another try when the window moves on.
+        if let Some((events, start)) = unread {
+            tracing::warn!(
+                account_id,
+                calendar_id,
+                events,
+                start,
+                "left out events of an Outlook calendar whose start can't be read"
+            );
         }
 
         let deferred = deferred.into_events();
@@ -921,7 +996,7 @@ impl Round<'_> {
             }
         }
         let synced_at = now_ms();
-        changed_any |= db
+        let (gone, deleted) = db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let gone = match gone_from {
@@ -933,7 +1008,7 @@ impl Round<'_> {
                         from,
                         gone_until,
                     )?,
-                    None => false,
+                    None => (false, Vec::new()),
                 };
                 let until = until.map(|until| until.to_string());
                 repo::caldav::set_sync_state(
@@ -947,6 +1022,8 @@ impl Round<'_> {
                 Ok(gone)
             })
             .await?;
+        changed_any |= gone;
+        tell_deleted(bus, deleted);
         Ok((changed_any, new_events, !incremental))
     }
 }
@@ -959,7 +1036,16 @@ fn original_start(ev: &graph::DeltaEvent, master: &SyncRow) -> Option<i64> {
         return Some(original);
     }
     // Graph's all-day originalStart is an instant in the creation zone;
-    // our DATE recurrence IDs name UTC midnight on that calendar day.
+    // our DATE recurrence IDs name UTC midnight on that calendar day. When
+    // that day can't be told, the change goes to the nearest date of the
+    // series rather than being left out.
+    let original = graph::whole_day(
+        ev.event_type.as_deref(),
+        ev.all_day.then_some(ev.start_ms),
+        original,
+        ev.original_start_zone.as_deref(),
+    )
+    .unwrap_or(original);
     crate::caldav::rrule::expand(
         master.event.rrule.as_deref()?,
         master.event.starts_at,
@@ -976,6 +1062,58 @@ fn original_start(ev: &graph::DeltaEvent, master: &SyncRow) -> Option<i64> {
     .into_iter()
     .min_by_key(|occurrence| (occurrence.original - original).abs())
     .map(|occurrence| occurrence.original)
+}
+
+/// How far, in ms, Outlook shows the occurrence `original` of the series
+/// `row` from where the series' own copy has it (see [`off_clock`]).
+pub(crate) fn apart(row: &SyncRow, original: i64) -> i64 {
+    // With an edit still to go up, the copy's own time is the one shown.
+    if row.edited.is_empty() {
+        off_clock(row, original)
+    } else {
+        0
+    }
+}
+
+/// How far, in ms, `original` is from the occurrence it names in the own copy
+/// of the series `row`, made here. That is nothing unless Outlook still has
+/// the series in the zone that Windows had for its place before. On any other
+/// server a name can also be left from where the series was before, which says
+/// nothing about where it is.
+pub(crate) fn off_clock(row: &SyncRow, original: i64) -> i64 {
+    const HALF_DAY_MS: i64 = DAY_MS / 2;
+    let Some(rule) = row.event.rrule.as_deref() else {
+        return 0;
+    };
+    if !row.on_outlook || row.event.all_day || row.caldav_href.is_none() || new_zone(row).is_none()
+    {
+        return 0;
+    }
+    crate::caldav::rrule::expand(
+        rule,
+        row.event.starts_at,
+        0,
+        false,
+        row.ical_raw.as_deref(),
+        original - HALF_DAY_MS,
+        original + HALF_DAY_MS,
+    )
+    .into_iter()
+    .flatten()
+    .map(|occurrence| original - occurrence.original)
+    .min_by_key(|apart| apart.abs())
+    .unwrap_or_default()
+}
+
+/// The own copy of the series `row` with its occurrences changed or left out
+/// on their own named by the copy's time, not by the one Outlook showed them
+/// at (see [`off_clock`]). None for a series that isn't on Outlook, or in any
+/// zone but the ones new in Windows.
+pub(crate) fn on_own_clock(row: &SyncRow) -> Option<String> {
+    new_zone(row).filter(|_| row.on_outlook)?;
+    let raw = row.ical_raw.as_deref()?;
+    let off = |original| off_clock(row, original);
+    crate::calendar::edit::renamed_occurrences(raw, &row.ical_uid, off)
 }
 
 /// Keep only real server exceptions in the master, under its own UID. Ordinary
@@ -1008,8 +1146,11 @@ fn keep_graph_exception(
 }
 
 /// Apply one queued occurrence action to the real Graph instance, including
-/// changes queued before create. A missing master/instance waits, never counts
-/// as a successful no-op.
+/// changes queued before create. A missing master/instance waits, and never
+/// counts as a successful no-op before a sync since then has finished. After
+/// one, the deletion of an occurrence is done when the series says that
+/// Outlook doesn't have it, as one may have been moved far from where it was
+/// known to be.
 pub(crate) async fn change_occurrence(
     db: &Db,
     token: &str,
@@ -1077,18 +1218,32 @@ pub(crate) async fn change_occurrence(
                     let pulled = db
                         .read(move |conn| {
                             let Some(id) = calendar_id else {
-                                return Ok(false);
+                                return Ok(None);
                             };
                             Ok(repo::caldav::get_calendar(conn, id)?
-                                .and_then(|calendar| calendar.last_synced_at)
-                                .is_some_and(|synced| synced > at))
+                                .filter(|calendar| calendar.last_synced_at > Some(at)))
                         })
                         .await?;
-                    return Err(if pulled {
-                        CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into())
-                    } else {
-                        CoreError::Offline
-                    });
+                    let Some(calendar) = pulled else {
+                        return Err(CoreError::Offline);
+                    };
+                    if queued.change.is_some() {
+                        return Err(CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into()));
+                    }
+                    let moved = graph::changed_occurrence_id(
+                        owner,
+                        token,
+                        &calendar.url,
+                        series,
+                        original,
+                        master.event.all_day,
+                    )
+                    .await?;
+                    match moved {
+                        Some(id) => id,
+                        // Deleted there as well, it has nothing left to do.
+                        None => return Ok(false),
+                    }
                 }
             }
         }
@@ -1751,6 +1906,7 @@ mod tests {
             event_type: Some("singleInstance".into()),
             series_master_id: None,
             original_start_ms: None,
+            original_start_zone: None,
             etag: None,
             subject: Some("Planning".into()),
             body: None,
@@ -1761,6 +1917,7 @@ mod tests {
             join_url: None,
             start_ms: 1_000,
             end_ms: Some(2_000),
+            unread_start: None,
             all_day: false,
             cancelled: false,
             reminder_minutes: None,
@@ -1926,6 +2083,7 @@ mod tests {
             rsvp_status: None,
             is_local: true,
             editable: true,
+            deletable: true,
             calendar_id: Some(1),
             rrule: None,
             starts_at: 1_000,

@@ -1,5 +1,7 @@
+use crate::caldav::gone_dates::{DeletedSeries, keep_deleted};
 use crate::calendar::IcsEvent;
 use crate::calendar::lone_occurrence::Named;
+use crate::calendar::stored_times::{StoredCopy, StoredTimes};
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{CalendarConnectionKind, CalendarEvent, EventAttendee, UpdateEventArgs};
@@ -31,7 +33,10 @@ macro_rules! sync_event_select {
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
             "edited_fields, server_raw, reminder_minutes, server_schedules, ",
             "(SELECT url FROM calendars WHERE calendars.id = calendar_events.calendar_id) ",
-            "AS calendar_url ",
+            "AS calendar_url, ",
+            "EXISTS (SELECT 1 FROM calendars c ",
+            "JOIN calendar_connections k ON k.id = c.connection_id ",
+            "WHERE c.id = calendar_events.calendar_id AND k.kind = 'microsoft') AS on_outlook ",
             "FROM calendar_events ",
             $($tail),+
         )
@@ -75,6 +80,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         rsvp_status: row.get("rsvp_status")?,
         is_local: row.get::<_, i64>("is_local")? != 0,
         editable: false,
+        deletable: false,
         calendar_id: row.get("calendar_id")?,
         rrule: row.get("rrule")?,
         starts_at: row.get("starts_at")?,
@@ -115,6 +121,9 @@ pub struct SyncRow {
     /// Its calendar is on Google, whose copies keep a formatted description
     /// as HTML in DESCRIPTION (see [`crate::calendar::description_text`]).
     pub on_google: bool,
+    /// Its calendar is on Outlook, which keeps each occurrence of a series as
+    /// an event of its own.
+    pub on_outlook: bool,
 }
 
 fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
@@ -131,6 +140,7 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         edited: EditedFields::from_bits(row.get("edited_fields")?),
         server_schedules: row.get::<_, i64>("server_schedules")? != 0,
         on_google: on_google(row.get("calendar_url")?),
+        on_outlook: row.get("on_outlook")?,
     })
 }
 
@@ -703,6 +713,8 @@ pub fn keep_added(
 
 /// Bring back the event `event_id`, added from a message, that the user
 /// removed here while its server still has it, with the status it has there.
+/// What its deletion kept of the server's copy goes, as no edit of it waits
+/// (see [`mark_deleted`]).
 pub fn restore_added(conn: &Connection, event_id: i64) -> Result<()> {
     let status = sync_row_for(conn, event_id)?.and_then(|row| {
         crate::calendar::parse_ics(row.ical_raw.as_deref()?)
@@ -711,7 +723,9 @@ pub fn restore_added(conn: &Connection, event_id: i64) -> Result<()> {
             .status
     });
     conn.execute(
-        "UPDATE calendar_events SET deleted = 0, status = ?2 WHERE id = ?1",
+        "UPDATE calendar_events
+         SET deleted = 0, status = ?2, server_raw = iif(dirty = 0, NULL, server_raw)
+         WHERE id = ?1",
         params![event_id, status],
     )?;
     Ok(())
@@ -1498,7 +1512,13 @@ pub fn mark_dirty(conn: &Connection, event_id: i64) -> Result<()> {
 }
 
 /// Tombstone: hidden from every listing, deleted on the server at next push.
+/// In a JMAP calendar it keeps what the server has of the event now, which
+/// tells whether the server changed it before the deletion gets there. The
+/// copy here may differ from that, as by a date whose change the server
+/// refused. An event with an edit waiting to go up has the copy that edit
+/// was made over already.
 pub fn mark_deleted(conn: &Connection, event_id: i64) -> Result<()> {
+    super::jmap_calendars::keep_server_copy(conn, event_id)?;
     conn.execute(
         "UPDATE calendar_events SET deleted = 1, status = 'CANCELLED' WHERE id = ?1",
         params![event_id],
@@ -1797,10 +1817,15 @@ pub fn take_copy(
 /// The event `row`, which went up with answers heard here alone, when its
 /// server's copy, `href` in calendar `calendar_id`, was removed meanwhile:
 /// the event goes too, as a pull would take it away, unless it was edited
-/// here meanwhile.
-pub fn take_removal(conn: &Connection, row: &SyncRow, calendar_id: i64, href: &str) -> Result<()> {
+/// here meanwhile. Gives it as [`delete_by_href`] does.
+pub fn take_removal(
+    conn: &Connection,
+    row: &SyncRow,
+    calendar_id: i64,
+    href: &str,
+) -> Result<Vec<DeletedSeries>> {
     if !waits_with_answers_alone(conn, row)? {
-        return Ok(());
+        return Ok(Vec::new());
     }
     conn.execute(
         "UPDATE calendar_events SET dirty = 0 WHERE id = ?1",
@@ -2180,7 +2205,23 @@ pub fn hrefs_for_calendar(
 /// item carrying the series master's id, which was never stored as its own
 /// row - see `graphcal.rs` - so it must cascade to every occurrence row that
 /// recorded it as their master).
-pub fn delete_by_href(conn: &Connection, calendar_id: i64, href: &str) -> Result<()> {
+///
+/// Dates of a series that were changed here and never went up stay in
+/// copies (see [`keep_deleted`]). Gives the series they are of.
+pub fn delete_by_href(
+    conn: &Connection,
+    calendar_id: i64,
+    href: &str,
+) -> Result<Vec<DeletedSeries>> {
+    let series: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM calendar_events
+             WHERE calendar_id = ?1 AND (caldav_href = ?2 OR series_master_id = ?2)
+               AND rrule IS NOT NULL AND dirty = 0 AND deleted = 0",
+        )?
+        .query_map(params![calendar_id, href], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let kept = keep_deleted(conn, &series)?;
     conn.execute(
         "UPDATE calendar_events
          SET deleted = 1, status = 'CANCELLED',
@@ -2195,7 +2236,7 @@ pub fn delete_by_href(conn: &Connection, calendar_id: i64, href: &str) -> Result
            AND dirty = 0 AND deleted = 0",
         params![calendar_id, href],
     )?;
-    Ok(())
+    Ok(kept)
 }
 
 /// The columns that [`Place::of`] reads.
@@ -2265,7 +2306,7 @@ pub fn delete_by_href_between(
     href: &str,
     from: i64,
     until: i64,
-) -> Result<()> {
+) -> Result<Vec<DeletedSeries>> {
     let gone: Vec<Option<i64>> = conn
         .prepare(&format!(
             "SELECT id, {PLACE} FROM calendar_events
@@ -2280,10 +2321,12 @@ pub fn delete_by_href_between(
             touches.then(|| row.get(0)).transpose()
         })?
         .collect::<rusqlite::Result<_>>()?;
-    for id in gone.into_iter().flatten() {
+    let gone: Vec<i64> = gone.into_iter().flatten().collect();
+    let kept = keep_deleted(conn, &gone)?;
+    for id in gone {
         remove_row(conn, id)?;
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// An event that its server didn't name.
@@ -2359,8 +2402,8 @@ pub fn unnamed(
         .collect())
 }
 
-/// Removes the [`unnamed`] events, as [`delete_by_href`] does. True when any
-/// went.
+/// Removes the [`unnamed`] events, as [`delete_by_href`] does. Whether any went,
+/// and the series of which dates stay.
 pub fn remove_unnamed(
     conn: &Connection,
     calendar_id: i64,
@@ -2368,12 +2411,16 @@ pub fn remove_unnamed(
     sent: &HashSet<i64>,
     from: i64,
     until: i64,
-) -> Result<bool> {
-    let gone = unnamed(conn, calendar_id, named, sent, from, until)?;
-    for event in &gone {
-        remove_row(conn, event.id)?;
+) -> Result<(bool, Vec<DeletedSeries>)> {
+    let gone: Vec<i64> = unnamed(conn, calendar_id, named, sent, from, until)?
+        .into_iter()
+        .map(|event| event.id)
+        .collect();
+    let kept = keep_deleted(conn, &gone)?;
+    for &id in &gone {
+        remove_row(conn, id)?;
     }
-    Ok(!gone.is_empty())
+    Ok((!gone.is_empty(), kept))
 }
 
 /// Take a server's copy of an event off its calendar here, as
@@ -3152,6 +3199,143 @@ pub(crate) fn reread_links(conn: &Connection) -> Result<()> {
             )?;
         }
     }
+}
+
+/// Whether a stored event with `sequence` and `dtstamp` is a later version
+/// than its copy, which a server's keeps when a message changes the event
+/// (see [`apply_request`]). That takes a message of the same SEQUENCE too
+/// when the copy doesn't say when it was written.
+fn newer_than_copy(copy: &StoredTimes, sequence: i64, dtstamp: Option<i64>) -> bool {
+    sequence > copy.sequence
+        || (sequence == copy.sequence
+            && dtstamp.is_some_and(|new| copy.dtstamp_ms.is_none_or(|old| new > old)))
+}
+
+/// Takes the times of the stored events from their copy again where it has
+/// them in a time zone known by its Windows name alone, which were read on
+/// this device's clock before (see [`StoredTimes`]). What names a date of a
+/// series by such a time follows, in the copy and in the changes still to go
+/// up. The server's copy under an edit still to go up stays as it was, so
+/// that the new names are no change of the server. A reminder stays as it was
+/// answered, and shows again at the right time.
+///
+/// An event whose time was changed here and waits to go up keeps it, or only
+/// its length when its start is still the copy's on this clock. So does
+/// one on this device alone whose time may have been changed here, one that
+/// Outlook has, where it is at the time stored, and one that a message moved
+/// after its copy was written (see [`newer_than_copy`]). The last stays only
+/// when its time isn't the copy's on this device's clock. Otherwise the
+/// message changed something else, such as its end. When its time is that of
+/// the message on this device's clock, it takes the message's.
+pub(crate) fn reread_windows_times(conn: &Connection) -> Result<()> {
+    let ids = conn
+        .prepare(
+            "SELECT e.id FROM calendar_events e
+             WHERE e.ical_raw IS NOT NULL
+               AND NOT (e.caldav_href IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM calendars c
+                   JOIN calendar_connections k ON k.id = c.connection_id
+                   WHERE c.id = e.calendar_id AND k.kind = 'microsoft'))
+             ORDER BY e.id",
+        )?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stored = conn.prepare(
+        // Without an organizer it is the user's to change, wherever it is from.
+        "SELECT ical_uid, starts_at, ends_at, ical_raw,
+                calendar_id IS NULL AND (is_local = 1 OR COALESCE(organizer, '') = ''),
+                sequence, dtstamp, edited_fields, all_day, message_id
+         FROM calendar_events WHERE id = ?1",
+    )?;
+    let mut waiting = conn.prepare(
+        "SELECT id, json_extract(payload, '$.occurrence') FROM pending_actions
+         WHERE kind IN ('cal_occurrence', 'cal_answer', 'cal_acknowledge')
+           AND json_extract(payload, '$.eventId') = ?1
+           AND json_extract(payload, '$.occurrence') <> 0",
+    )?;
+    // The events of one file all have it as their copy.
+    let mut file = (String::new(), None);
+    for id in ids {
+        let (uid, starts_at, ends_at, raw, on_device, sequence, dtstamp, edited, all_day, message) =
+            stored.query_row([id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, bool>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    EditedFields::from_bits(row.get(7)?),
+                    row.get::<_, bool>(8)?,
+                    row.get::<_, Option<i64>>(9)?,
+                ))
+            })?;
+        if raw != file.0 {
+            let copy = StoredCopy::with_windows_names(&raw);
+            file = (raw, copy);
+        }
+        let (raw, Some(copy)) = (&file.0, &file.1) else {
+            continue;
+        };
+        let Some(mut read) = copy.times(&uid, starts_at) else {
+            continue;
+        };
+        let moved_here = edited.any(EditedFields::TIMES);
+        let mut changed = moved_here || newer_than_copy(&read, sequence, dtstamp);
+        let mut by_message = false;
+        if !read.read_here && changed && !moved_here && !on_device {
+            let message = match message {
+                Some(message) => message_calendar_entry(conn, message)?,
+                None => None,
+            };
+            let Some(new) = message
+                .and_then(|(_, calendar)| StoredCopy::with_windows_names(&calendar))
+                .and_then(|calendar| calendar.times(&uid, starts_at))
+                .filter(|new| new.read_here)
+            else {
+                continue;
+            };
+            (read, changed, by_message) = (new, false, true);
+        }
+        if (!read.read_here && (on_device || changed)) || all_day != read.all_day {
+            continue;
+        }
+        let ends_now = read.end_now(starts_at, ends_at, changed);
+        // How far the clock was from the dates of an older copy isn't known.
+        let copy = if by_message {
+            None
+        } else {
+            read.renamed(raw, &uid)
+        };
+        if copy.is_some() || (read.starts_at, ends_now) != (starts_at, ends_at) {
+            conn.execute(
+                "UPDATE calendar_events SET starts_at = ?2, ends_at = ?3,
+                    ical_raw = COALESCE(?4, ical_raw),
+                    server_raw = CASE WHEN ?4 IS NOT NULL AND caldav_href IS NOT NULL
+                                           AND edited_fields <> 0
+                                      THEN COALESCE(server_raw, ical_raw)
+                                      ELSE server_raw END
+                 WHERE id = ?1",
+                params![id, read.starts_at, ends_now, copy],
+            )?;
+        }
+        let names = waiting
+            .query_map([id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (action, was) in names {
+            if let Some(now) = read.name_now(was) {
+                conn.execute(
+                    "UPDATE pending_actions
+                     SET payload = json_set(payload, '$.occurrence', ?2) WHERE id = ?1",
+                    params![action, now],
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4949,6 +5133,28 @@ mod tests {
         assert!(on_google(Some(google)));
         assert!(!on_google(Some(other)));
         assert!(!on_google(None));
+    }
+
+    #[test]
+    fn a_row_knows_its_calendar_is_on_outlook() {
+        for outlook in [true, false] {
+            let c = testutil::calendar_conn();
+            let calendar = if outlook {
+                seed_outlook_calendar(&c)
+            } else {
+                seed_calendar(&c)
+            };
+            for (calendar, expected) in [(Some(calendar), outlook), (None, false)] {
+                c.execute(
+                    "INSERT INTO calendar_events (account_id, ical_uid, starts_at, calendar_id)
+                     VALUES (1, 'a@example.com', 5000, ?1)",
+                    params![calendar],
+                )
+                .unwrap();
+                let row = sync_row_for(&c, c.last_insert_rowid()).unwrap().unwrap();
+                assert_eq!(row.on_outlook, expected);
+            }
+        }
     }
 
     #[test]

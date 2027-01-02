@@ -65,6 +65,10 @@ impl Platform for Headless {
     fn clipboard_text(&self, _: Clipboard) -> Option<String> {
         Some(self.0.borrow().clone())
     }
+
+    fn set_clipboard_text(&self, text: &str, _: Clipboard) {
+        *self.0.borrow_mut() = text.into();
+    }
 }
 
 fn shown_harness() -> (FieldsHarness, Rc<RefCell<String>>) {
@@ -440,11 +444,338 @@ fn a_pasted_password_keeps_all_but_its_line_breaks() {
 }
 
 fn paste(ui: &FieldsHarness) {
-    let control = SharedString::from(Key::Control);
+    press_with(ui, &[Key::Control], "v");
+}
+
+fn press_with(ui: &FieldsHarness, modifiers: &[Key], key: impl Into<SharedString>) {
     let window = ui.window();
-    window.dispatch_event(WindowEvent::KeyPressed {
-        text: control.clone(),
+    for modifier in modifiers {
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: (*modifier).into(),
+        });
+    }
+    press(ui, key);
+    for modifier in modifiers {
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: (*modifier).into(),
+        });
+    }
+}
+
+fn undo(ui: &FieldsHarness) {
+    press_with(ui, &[Key::Control], "z");
+}
+
+fn redo(ui: &FieldsHarness) {
+    if cfg!(windows) {
+        press_with(ui, &[Key::Control], "y");
+    } else {
+        press_with(ui, &[Key::Control, Key::Shift], "z");
+    }
+}
+
+/// Selects the letters from `start` to `end`, with the cursor at `end`.
+fn select(ui: &FieldsHarness, start: usize, end: usize) {
+    press(ui, Key::Home);
+    for _ in 0..start {
+        press(ui, Key::RightArrow);
+    }
+    for _ in start..end {
+        press_with(ui, &[Key::Shift], Key::RightArrow);
+    }
+}
+
+/// The password has this text, its cursor is at `cursor` and the selection's
+/// other end at `anchor`.
+#[track_caller]
+fn password_is(ui: &FieldsHarness, field: &ItemRc, text: &str, anchor: usize, cursor: usize) {
+    let input = field.downcast::<TextInput>().unwrap();
+    let input = input.as_pin_ref();
+    assert_eq!(ui.get_password(), text);
+    assert_eq!(
+        (
+            input.anchor_position_byte_offset(),
+            input.cursor_position_byte_offset()
+        ),
+        (anchor as i32, cursor as i32),
+        "in {text:?}"
+    );
+}
+
+/// An undone step leaves the cursor where the text changed, which a field
+/// that counts its dots up to there depends on (#2213).
+#[test]
+fn a_replaced_password_comes_back() {
+    let (ui, clipboard) = shown_harness();
+    let field = focused(&ui, "Password");
+    for (password, start, end) in [
+        ("secret", 0, 6),
+        ("secret", 2, 4),
+        ("secret", 3, 6),
+        ("ä€😀", 0, 3),
+        ("aä€😀z", 1, 4),
+        ("ä€😀ä", 2, 3),
+    ] {
+        for new in ["x", "€", "a longer one, ä"] {
+            for pasted in [false, true] {
+                let at = |letter| {
+                    let mut letters = password.char_indices().map(|(at, _)| at);
+                    letters.nth(letter).unwrap_or(password.len())
+                };
+                let (from, to) = (at(start), at(end));
+                let without = format!("{}{}", &password[..from], &password[to..]);
+                let replaced = format!("{}{new}{}", &password[..from], &password[to..]);
+                let behind = from + new.len();
+
+                ui.set_password("".into());
+                slint::platform::update_timers_and_animations();
+                type_keys(&ui, password);
+                select(&ui, start, end);
+                password_is(&ui, &field, password, from, to);
+                if pasted {
+                    *clipboard.borrow_mut() = new.into();
+                    paste(&ui);
+                } else {
+                    type_keys(&ui, new);
+                }
+                password_is(&ui, &field, &replaced, behind, behind);
+                for _ in 0..2 {
+                    undo(&ui);
+                    password_is(&ui, &field, &without, from, from);
+                    undo(&ui);
+                    password_is(&ui, &field, password, from, to);
+                    undo(&ui);
+                    password_is(&ui, &field, "", 0, 0);
+                    redo(&ui);
+                    password_is(&ui, &field, password, password.len(), password.len());
+                    redo(&ui);
+                    password_is(&ui, &field, &without, from, from);
+                    redo(&ui);
+                    password_is(&ui, &field, &replaced, behind, behind);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_password_shown_or_hidden_in_between_comes_back() {
+    let (ui, clipboard) = shown_harness();
+    let field = focused(&ui, "Password");
+    let switch = |button| {
+        labelled(&ui, button, false).accessible_action(&AccessibilityAction::Default);
+        focused(&ui, "Password");
+        slint::platform::update_timers_and_animations();
+    };
+    type_keys(&ui, "sä€ret");
+    press_with(&ui, &[Key::Control], "a");
+    type_keys(&ui, "x");
+    switch("Show password");
+    undo(&ui);
+    password_is(&ui, &field, "", 0, 0);
+    // An empty field hides the next password.
+    undo(&ui);
+    password_is(&ui, &field, "sä€ret", 0, 9);
+    switch("Show password");
+
+    // Only a password that shows can be cut.
+    select(&ui, 1, 3);
+    press_with(&ui, &[Key::Control], "x");
+    password_is(&ui, &field, "sret", 1, 1);
+    assert_eq!(*clipboard.borrow(), "ä€");
+    switch("Hide password");
+    undo(&ui);
+    password_is(&ui, &field, "sä€ret", 1, 6);
+    redo(&ui);
+    password_is(&ui, &field, "sret", 1, 1);
+}
+
+/// What was undone can't be redone in a text that was edited since. Its place
+/// may be gone.
+#[test]
+fn a_new_edit_ends_what_can_be_redone() {
+    let (ui, _) = shown_harness();
+    for (label, text) in [
+        ("Name", FieldsHarness::get_name as fn(&_) -> _),
+        ("Password", FieldsHarness::get_password),
+    ] {
+        focused(&ui, label);
+        type_keys(&ui, "ab");
+        press(&ui, Key::LeftArrow);
+        type_keys(&ui, "X");
+        undo(&ui);
+        assert_eq!(text(&ui), "ab");
+        press_with(&ui, &[Key::Control], "a");
+        press(&ui, Key::Backspace);
+        redo(&ui);
+        assert_eq!(text(&ui), "");
+        undo(&ui);
+        assert_eq!(text(&ui), "ab");
+        redo(&ui);
+        assert_eq!(text(&ui), "");
+        type_keys(&ui, "c");
+        redo(&ui);
+        assert_eq!(text(&ui), "c");
+    }
+}
+
+/// The app empties a field and takes the keyboard out of it in one go, which
+/// puts the unfinished word into the empty text.
+#[test]
+fn undo_forgets_a_text_the_app_replaced_as_the_field_was_left() {
+    let (ui, _) = shown_harness();
+    focused(&ui, "Name");
+    type_keys(&ui, "ab");
+    press(&ui, Key::LeftArrow);
+    type_keys(&ui, "X");
+    compose(&ui, "ㅎ");
+    ui.set_name("".into());
+    focused(&ui, "Subject");
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_name(), "ㅎ");
+
+    focused(&ui, "Name");
+    for _ in 0..4 {
+        undo(&ui);
+        assert_eq!(ui.get_name(), "");
+    }
+    redo(&ui);
+    assert_eq!(ui.get_name(), "ㅎ");
+}
+
+slint::slint! {
+    #[edition = "1.19"]
+    export component Emptying inherits Window {
+        out property <string> content: field.text;
+        forward-focus: field;
+
+        field := TextInput {
+            key-pressed(event) => {
+                if event.text == "q" { self.text = ""; }
+                reject
+            }
+        }
+    }
+}
+
+/// A field empties itself as it is told of a key, and still takes the key.
+#[test]
+fn undo_forgets_a_text_replaced_as_a_key_comes() {
+    slint::platform::set_platform(Box::new(Headless::default())).unwrap();
+    let ui = Emptying::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(300, 200));
+    ui.show().unwrap();
+    let key = |text: SharedString| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        slint::platform::update_timers_and_animations();
+    };
+    key("a".into());
+    key("b".into());
+    key(Key::LeftArrow.into());
+    key("X".into());
+    key("q".into());
+    assert_eq!(ui.get_content(), "q");
+    for _ in 0..3 {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        key("z".into());
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+        assert_eq!(ui.get_content(), "");
+    }
+}
+
+/// The mouse button is held in front of "abcd" as a letter is composed there,
+/// and the mouse goes on to behind the b.
+#[track_caller]
+fn drag_past_a_composed_letter(label: &str) {
+    let (ui, _) = shown_harness();
+    let field = focused(&ui, label);
+    type_keys(&ui, "abcd");
+    let place = |letters: &str| {
+        let input = field.downcast::<TextInput>().unwrap();
+        let adapter = WindowInner::from_pub(ui.window()).window_adapter();
+        let rect = adapter.renderer().text_input_cursor_rect_for_byte_offset(
+            input.as_pin_ref(),
+            &field,
+            letters.len(),
+            TextCursorAffinity::NextCharacter,
+        );
+        let origin = field.map_to_window(field.geometry().origin);
+        LogicalPosition::new(origin.x + rect.origin.x, origin.y + rect.center().y)
+    };
+    let button = PointerEventButton::Left;
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: place(""),
+        button,
     });
-    press(ui, "v");
-    window.dispatch_event(WindowEvent::KeyReleased { text: control });
+    compose(&ui, "ㅎ");
+    let position = place("ㅎab");
+    for _ in 0..2 {
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        slint::platform::update_timers_and_animations();
+        let input = field.downcast::<TextInput>().unwrap();
+        let input = input.as_pin_ref();
+        assert_eq!(input.preedit_text(), "ㅎ");
+        assert_eq!(input.anchor_position_byte_offset(), 0);
+        // From then on the letter shows behind the cursor.
+        assert_eq!(input.cursor_position_byte_offset(), 2);
+    }
+    ui.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+#[test]
+fn a_drag_past_a_composed_letter_in_a_password() {
+    drag_past_a_composed_letter("Password");
+}
+
+#[test]
+fn a_drag_past_a_composed_letter_in_a_text_that_shows() {
+    drag_past_a_composed_letter("Name");
+}
+
+#[test]
+fn a_place_within_a_letter_of_a_password_is_behind_it() {
+    let (ui, _) = shown_harness();
+    let field = focused(&ui, "Password");
+    type_keys(&ui, "aä€");
+    let input = field.downcast::<TextInput>().unwrap();
+    let adapter = WindowInner::from_pub(ui.window()).window_adapter();
+    let at = |place| {
+        let rect = adapter.renderer().text_input_cursor_rect_for_byte_offset(
+            input.as_pin_ref(),
+            &field,
+            place,
+            TextCursorAffinity::NextCharacter,
+        );
+        rect.origin.x
+    };
+    assert!(at(1) < at(3) && at(3) < at(6));
+    assert_eq!(at(2), at(3));
+    assert_eq!((at(4), at(5)), (at(6), at(6)));
+    assert_eq!(at(20), at(6));
+
+    // Nor does a selection that an input method gives within its own word.
+    for selected in [1..2, 1..20] {
+        let event = InternalKeyEvent {
+            event_type: KeyEventType::UpdateComposition,
+            preedit_text: "ㅎ".into(),
+            preedit_selection: Some(selected),
+            ..InternalKeyEvent::default()
+        };
+        ui.window().dispatch_event(WindowEvent::internal(event));
+        slint::platform::update_timers_and_animations();
+        let shown = input.as_pin_ref().visual_representation();
+        let end = shown.text.len();
+        assert_eq!(shown.text.chars().count(), 4);
+        assert_eq!(shown.selection_range, end..end);
+        assert_eq!(shown.cursor_position, Some(end));
+    }
 }

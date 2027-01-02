@@ -1,4 +1,4 @@
-import { MotionSettings } from "../../design-system.slint";
+import { MotionSettings, ToolbarMetrics } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
 import { FocusRing } from "focus-ring.slint";
 import { M3 } from "m3.slint";
@@ -21,6 +21,8 @@ export component IconButtonFace inherits Rectangle {
     // The button's name, shown under a destination's icon and beside a
     // floating button's.
     in property <string> label;
+    // The name a toolbar shows beside the icon.
+    in property <string> beside;
     // The fill the button asks for in the state it's in. Each use can give
     // its own fills.
     in property <color> fill;
@@ -48,7 +50,12 @@ export component IconButtonFace inherits Rectangle {
     in property <length> group-spacing;
     // How wide the button is with its name beside the icon: 16 px, the icon,
     // 8 px, the name and 20 px (ExtendedFabPrimaryTokens).
-    out property <length> natural-width: root.extended ? 24px + 24px + name.preferred-width + 20px : root.height;
+    out property <length> natural-width: root.beside != "" ? 2 * ToolbarMetrics.name-inset + root.icon-size + ToolbarMetrics.name-gap + beside-text.preferred-width : root.extended ? 24px + 24px + name.preferred-width + 20px : root.height;
+    // What the name of a destination needs: the width of its widest word, with
+    // a little room beside it, and the height a second line adds. It breaks
+    // between words and never ends in "…" (NavigationRail's guidelines).
+    out property <length> least-width: root.destination ? name.min-width + 6px : 0px;
+    out property <length> second-line: root.destination ? max(0px, name.preferred-height - 16px) : 0px;
 
     private property <bool> floating: root.shadow-blur > 0px;
     private property <bool> extended: root.floating && root.label != "";
@@ -61,7 +68,7 @@ export component IconButtonFace inherits Rectangle {
     // the two are centered in the item.
     private property <length> shape-width: root.destination ? 56px : root.width;
     private property <length> shape-height: root.destination ? 32px : root.height;
-    private property <length> shape-y: root.destination ? (root.height - 52px) / 2 : 0px;
+    private property <length> shape-y: root.destination ? (root.height - 52px - root.second-line) / 2 : 0px;
 
     // The button hands its own corners to this box, which draws nothing: the
     // shape is in it. Filling the control by percentage is what makes Slint
@@ -109,7 +116,7 @@ export component IconButtonFace inherits Rectangle {
 
     Image {
         // An extended button's icon starts 16 px in.
-        x: root.extended ? 16px : (parent.width - self.width) / 2;
+        x: root.beside != "" ? ToolbarMetrics.name-inset : root.extended ? 16px : (parent.width - self.width) / 2;
         y: shape.y + (shape.height - self.height) / 2;
         // IconSize: 24 px in a 40 px container, and 20 px in a 32 px one.
         width: root.destination || root.extended ? 24px : min(root.icon-size, max(parent.width, parent.height) - 12px);
@@ -121,14 +128,14 @@ export component IconButtonFace inherits Rectangle {
     }
 
     name := Text {
-        x: root.extended ? 48px : 4px;
+        x: root.extended ? 48px : 1px;
         y: root.extended ? 0px : shape.y + shape.height + 4px;
-        width: root.extended ? self.preferred-width : parent.width - 8px;
-        height: root.extended ? parent.height : 16px;
+        width: root.extended ? self.preferred-width : parent.width - 2px;
+        height: root.extended ? parent.height : 16px + root.second-line;
         text: root.label;
         // LabelLarge beside the icon, LabelMedium under it.
         font-size: root.extended ? TypeScale.body : TypeScale.caption;
-        font-weight: root.destination && root.active ? 700 : 500;
+        font-weight: 500;
         letter-spacing: root.extended ? 0.1px : 0.5px;
         // ItemActiveLabelText and ItemInactiveLabelText.
         color: !root.enabled ? M3.disabled-content
@@ -136,7 +143,20 @@ export component IconButtonFace inherits Rectangle {
             : root.active ? M3.secondary : M3.on-surface-variant;
         horizontal-alignment: root.extended ? left : center;
         vertical-alignment: center;
-        overflow: elide;
+        wrap: root.extended ? no-wrap : word-wrap;
+        accessible-role: none;
+    }
+
+    beside-text := Text {
+        x: ToolbarMetrics.name-inset + root.icon-size + ToolbarMetrics.name-gap;
+        y: 0px;
+        height: parent.height;
+        visible: root.beside != "";
+        text: root.beside;
+        color: !root.enabled ? M3.disabled-content : root.content;
+        font-size: ToolbarMetrics.name-size;
+        font-weight: ToolbarMetrics.name-weight;
+        vertical-alignment: center;
         accessible-role: none;
     }
 }

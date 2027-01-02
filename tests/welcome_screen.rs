@@ -3,9 +3,12 @@
 //! go only from the welcome page itself.
 
 use flectar_mail::{AccountDiscovery, AppIcon, AppWindow, MotionSettings, SyncUi, WindowChrome};
-use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+use i_slint_core::accessibility::{
+    AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
+};
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{ClippedImage, ImageItem};
+use i_slint_core::layout::Orientation;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -64,9 +67,27 @@ fn shown(app: &AppWindow, label: &str) -> Option<ItemRc> {
     })
 }
 
+/// Activates the shown control labelled `label`, passing over texts with the
+/// same words.
 fn press(app: &AppWindow, label: &str) {
-    shown(app, label)
-        .unwrap_or_else(|| panic!("no shown element labelled {label:?}"))
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            if item.is_visible()
+                && item
+                    .supported_accessibility_actions()
+                    .contains(SupportedAccessibilityAction::Default)
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("no shown control labelled {label:?}"))
         .accessible_action(&AccessibilityAction::Default);
 }
 
@@ -337,6 +358,42 @@ fn phone_back_closes_the_account_form_then_lets_the_app_go() {
         !app.invoke_navigate_back(),
         "the welcome page lets the app go"
     );
+    app.hide().unwrap();
+}
+
+/// Two selectors share a row of the account form, so a long label wraps over
+/// its own, and both selectors stay level.
+#[test]
+fn large_labels_show_whole_over_the_account_forms_selectors() {
+    // High enough for the whole form, as what is scrolled away counts as hidden.
+    let (app, draw) = welcome(360, 4000);
+    app.set_interface_text_size(24.0);
+    press(&app, OTHER_PROVIDER);
+    draw();
+    press(&app, "Advanced settings");
+    draw();
+    let adapter = WindowInner::from_pub(app.window()).window_adapter();
+    for label in [
+        "IMAP encryption",
+        "SMTP encryption",
+        "IMAP sign-in",
+        "SMTP sign-in",
+    ] {
+        let text = shown(&app, label).expect(label);
+        let size = text.geometry().size;
+        let needs = |orientation, across| {
+            let item = text.borrow();
+            item.as_ref()
+                .layout_info(orientation, across, &adapter, &text)
+                .min
+        };
+        let (width, height) = (
+            needs(Orientation::Horizontal, -1.0),
+            needs(Orientation::Vertical, size.width),
+        );
+        assert!(size.width + 0.5 >= width, "{label} is {width} px wide");
+        assert!(size.height + 0.5 >= height, "{label} is {height} px high");
+    }
     app.hide().unwrap();
 }
 

@@ -290,6 +290,8 @@ pub(crate) fn with_messages(
     if messages.is_empty() {
         return (text, html);
     }
+    // The messages would show below nothing.
+    let html = super::without_blank_html(html, text.as_deref());
     let mut plain = text
         .clone()
         .or_else(|| html.as_deref().map(super::html_to_text))
@@ -377,9 +379,7 @@ fn append_html(blocks: &mut String, head: &mut String, message: &EmbeddedMessage
         blocks.push_str("</span></div>");
     }
     blocks.push_str("</div>");
-    let body = message
-        .html
-        .clone()
+    let body = super::without_blank_html(message.html.clone(), message.text.as_deref())
         .or_else(|| message.text.as_deref().map(text_html));
     if let Some(body) = body {
         match sanitized_section(&body, "body") {
@@ -748,6 +748,47 @@ mod tests {
             parsed.attachments.last().unwrap().part_id,
             ["0"; MAX_DEPTH + 1].join(".")
         );
+    }
+
+    /// HTML that shows nothing gives way to the text beside it, above the
+    /// messages and in them (#2153).
+    #[test]
+    fn a_blank_html_part_loses_no_words_beside_a_message() {
+        let both = |words: &str, boundary: &str| {
+            format!(
+                "MIME-Version: 1.0\r\n\
+                 Content-Type: multipart/alternative; boundary={boundary}\r\n\
+                 \r\n\
+                 --{boundary}\r\n\
+                 Content-Type: text/plain\r\n\
+                 \r\n\
+                 {words}\r\n\
+                 --{boundary}\r\n\
+                 Content-Type: text/html\r\n\
+                 \r\n\
+                 <html><body></body></html>\r\n\
+                 --{boundary}--\r\n"
+            )
+        };
+        let raw = format!(
+            "Subject: Fwd\r\n\
+             MIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=a\r\n\
+             \r\n\
+             --a\r\n\
+             {}\r\n\
+             --a\r\n\
+             Content-Type: message/rfc822\r\n\
+             \r\n\
+             Subject: Original\r\n\
+             {}\r\n\
+             --a--\r\n",
+            both("Words above.", "b").trim_start_matches("MIME-Version: 1.0\r\n"),
+            both("Words inside.", "c"),
+        );
+        let html = parse_message(raw.as_bytes()).unwrap().html.unwrap();
+        assert!(html.contains("Words above."), "{html}");
+        assert!(html.contains("Words inside."), "{html}");
     }
 
     #[test]

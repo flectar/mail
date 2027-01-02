@@ -8,7 +8,8 @@ Type=Application
 Categories=Office;Email;
 Keywords=Mail;Email;IMAP;Gmail;Outlook;Calendar;
 # Offered as the default email app: mailto: links open a new message.
-MimeType=x-scheme-handler/mailto;
+# mid: links open the message they name.
+MimeType=x-scheme-handler/mailto;x-scheme-handler/mid;
 Terminal=false
 StartupNotify=true
 # The window's app id, so docks group it under entries that AppImage

@@ -956,6 +956,7 @@ impl Core {
                 .as_deref()
                 .is_some_and(|n| n.eq_ignore_ascii_case("encrypted.asc"))
         }) {
+            let _held = self.hold_attachment(attachment.id);
             let path = self.get_attachment(attachment.id).await?;
             crate::file_io::read(path, MAX_CRYPTO_BYTES, "OpenPGP payload").await?
         } else {

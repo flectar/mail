@@ -4,6 +4,7 @@ import { ComposeAttachment, ComposeLink, ComposeMissing } from "../models.slint"
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
 import { TypeScale } from "../typography.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 import { InstalledFonts } from "font-picker.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MenuMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
@@ -16,6 +17,8 @@ import { KeyboardKeys } from "kbd.slint";
 import { NumberKeys } from "number-keys.slint";
 import { FormCard } from "form-card.slint";
 import { FormFocus } from "../form-focus.slint";
+import { ComposeZoom } from "../compose-zoom.slint";
+import { Shortcuts } from "../shortcuts.slint";
 import { FormTitle, Icons, PopoverSurface } from "../look.slint";
 import { FormAnswers, ThreeAnswers } from "../look-parts.slint";
 
@@ -400,12 +403,12 @@ component BarButton inherits Rectangle {
     area := TouchArea {
         mouse-cursor: ControlMetrics.press-cursor;
         pointer-event(event) => {
-            if ControlMetrics.menus-on-press && root.has-menu && event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            if ControlMetrics.menus-on-press && root.has-menu && TouchFeedback.opens-at-press(event) {
                 area.activate();
             }
         }
         clicked => {
-            if !(ControlMetrics.menus-on-press && root.has-menu) {
+            if !(ControlMetrics.menus-on-press && root.has-menu && TouchFeedback.opened-at-press) {
                 area.activate();
             }
         }
@@ -1644,6 +1647,9 @@ export component ComposerFooter inherits Rectangle {
                             hidden: root.reminder-in-bar,
                         },
                         { id: "find", title: @tr("Find and replace…"), icon: Icons.search, shortcut: KeyboardKeys.text(@keys(Control + F)) },
+                        { id: "zoom-in", title: @tr("Zoom in"), icon: Icons.zoom-in, shortcut: Shortcuts.menu-text(Shortcuts.zoom-in), group: 3, disabled: ComposeZoom.factor >= ComposeZoom.most },
+                        { id: "zoom-out", title: @tr("Zoom out"), icon: Icons.zoom-out, shortcut: Shortcuts.menu-text(Shortcuts.zoom-out), group: 3, disabled: ComposeZoom.factor <= ComposeZoom.least },
+                        { id: "zoom-reset", title: @tr("Reset zoom ({}%)", round(ComposeZoom.factor * 100)), icon: Icons.history, shortcut: Shortcuts.menu-text(Shortcuts.zoom-reset), group: 3, disabled: ComposeZoom.factor == ComposeZoom.least },
                         { id: "receipt", title: @tr("Request a read receipt"), checkable: true, checked: root.request-receipt, group: 1 },
                         { id: "high", title: @tr("High importance"), checkable: true, checked: root.importance > 0, group: 1 },
                         { id: "low", title: @tr("Low importance"), checkable: true, checked: root.importance < 0, group: 1 },
@@ -1659,6 +1665,8 @@ export component ComposerFooter inherits Rectangle {
                             root.remind();
                         } else if id == "find" {
                             FindInText.show();
+                        } else if id == "zoom-in" || id == "zoom-out" || id == "zoom-reset" {
+                            ComposeZoom.change(id);
                         } else if id == "receipt" {
                             root.request-receipt = !root.request-receipt;
                         } else if id == "high" {
@@ -1849,8 +1857,7 @@ export component ImageResizeFrame inherits Rectangle {
     // The width and height the image shows at in the editor.
     in property <length> image-width;
     in property <length> image-height;
-    // Its width as shown and its own width, in CSS pixels.
-    in property <int> shown-css-width;
+    // Its own width, in CSS pixels.
     in property <int> natural-width;
     // The widest it can show in the editor.
     in property <length> room;
@@ -1863,8 +1870,9 @@ export component ImageResizeFrame inherits Rectangle {
     private property <bool> drag-bottom: true;
     private property <length> outline-width: root.image-width;
     private property <float> aspect: root.image-height / max(1px, root.image-width);
-    // CSS pixels for each pixel of the editor, at the size shown.
-    private property <float> css-scale: root.shown-css-width / max(1, root.image-width / 1px);
+    // CSS pixels for each pixel of the editor. An image wider than the text shows smaller than
+    // it is, and still gets the width it's dropped at.
+    private property <float> css-scale: 1 / ComposeZoom.factor;
     private property <length> narrowest: 16px / max(0.01, root.css-scale);
     private property <length> widest: min(root.room, root.natural-width * 1px / max(0.01, root.css-scale));
 

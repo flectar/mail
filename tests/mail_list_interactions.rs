@@ -1,8 +1,11 @@
-use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{
     AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Rectangle, SimpleText,
 };
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -20,9 +23,10 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailRow, ListAttachment, MailLabelRow, MailListEntry } from "../ui/models.slint";
-    export { MailAttachments, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
+    export { MailAttachments, MailDragApi, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
     export { MailLimits } from "../ui/mail-limits.slint";
     export { ListColumn, ListColumnsUi } from "../ui/list-columns.slint";
+    export { ReaderWindows } from "../ui/reader-ui.slint";
     export { TabsUi } from "../ui/components/workspace-navigation.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
@@ -32,6 +36,7 @@ slint::slint! {
         preferred-height: 260px;
         in-out property <[EmailRow]> emails: [];
         in-out property <[MailListEntry]> entries: [];
+        in property <bool> compact;
         in-out property <bool> dense-rows: false;
         in-out property <bool> compact-rows: false;
         in-out property <int> preview-lines: 1;
@@ -44,7 +49,9 @@ slint::slint! {
         in-out property <string> scope: "Unified Inbox";
         out property <length> offset: -pane.scroll-y;
         callback selected(int);
+        callback checked(int, bool);
         callback row-action(int, string);
+        callback toggled(int);
         public function follow-layout() { pane.follow-layout(); }
         init => { MotionSettings.enabled = false; }
 
@@ -54,6 +61,7 @@ slint::slint! {
             selected_scope: root.scope;
             emails: root.emails;
             list_entries: root.entries;
+            compact: root.compact;
             dense: root.dense-rows;
             compact-rows: root.compact-rows;
             preview-lines: root.preview-lines;
@@ -70,7 +78,9 @@ slint::slint! {
             border-subtle: #303030;
             accent: #5ca3ff;
             select_email(id) => { root.selected(id); }
+            set_email_checked(id, checked) => { root.checked(id, checked); }
             message_action_for_email(id, action) => { root.row-action(id, action); }
+            toggle_thread_expanded(id) => { root.toggled(id); }
         }
     }
 
@@ -80,12 +90,16 @@ slint::slint! {
         preferred-height: 480px;
         in-out property <[MailListEntry]> entries: [];
         out property <length> offset: -pane.scroll-y;
+        callback selected(int);
+        callback toggled(int);
         init => { MotionSettings.enabled = false; }
 
         pane := MailListPane {
             width: parent.width;
             height: parent.height;
             compact: true;
+            select_email(id) => { root.selected(id); }
+            toggle_thread_expanded(id) => { root.toggled(id); }
             list_entries: root.entries;
             surface: #18191a;
         }
@@ -218,6 +232,19 @@ fn toggling_a_date_group_keeps_infinite_pagination_active() {
         1,
         "the date group should respond to the click"
     );
+
+    // A screen reader's command to close it.
+    let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+    let group = root.visit_descendants(|item| {
+        match item.accessible_string_property(AccessibleStringProperty::Id) {
+            Some(id) if id == "mail-group-this-week" => ControlFlow::Break(item.clone()),
+            _ => ControlFlow::Continue(()),
+        }
+    });
+    group
+        .unwrap()
+        .accessible_action(&AccessibilityAction::Expand);
+    assert_eq!(toggles.get(), 2, "the open group should close");
 
     ui.set_more(true);
     for _ in 0..3 {
@@ -598,6 +625,224 @@ fn a_phones_list_replaced_twice_goes_back_to_its_first_row() {
     wait();
     assert_eq!(first_header(ui.window()), Some(top));
     assert_eq!(ui.get_offset(), 0.0);
+}
+
+/// A list that a finger touches. It checks messages as the app does, and keeps
+/// what came of each touch.
+struct TouchedList {
+    ui: DesktopListHarness,
+    window: Rc<MinimalSoftwareWindow>,
+    done: Rc<RefCell<Vec<String>>>,
+}
+
+impl TouchedList {
+    fn new() -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+        slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+        let ui = DesktopListHarness::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(397, 480));
+        ui.set_entries(dated_entries());
+        let done = Rc::new(RefCell::new(Vec::new()));
+        let log = done.clone();
+        ui.on_selected(move |id| log.borrow_mut().push(format!("open {id}")));
+        let (log, weak) = (done.clone(), ui.as_weak());
+        ui.on_checked(move |id, checked| {
+            let ui = weak.unwrap();
+            let entries = ui.get_entries();
+            for index in 0..entries.row_count() {
+                let mut entry = entries.row_data(index).unwrap();
+                if entry.email.id == id {
+                    entry.email.checked = checked;
+                    entries.set_row_data(index, entry);
+                }
+            }
+            let change = if checked { 1 } else { -1 };
+            ui.set_selection_count(ui.get_selection_count() + change);
+            let what = if checked { "check" } else { "uncheck" };
+            log.borrow_mut().push(format!("{what} {id}"));
+        });
+        let log = done.clone();
+        let windows = ui.global::<ReaderWindows>();
+        windows.set_available(true);
+        windows.on_open(move |id| log.borrow_mut().push(format!("window {id}")));
+        let log = done.clone();
+        let drags = ui.global::<MailDragApi>();
+        drags.on_make_transfer(|_, _| {
+            let mut transfer = slint::DataTransfer::default();
+            transfer.set_user_data(Rc::new(()));
+            transfer
+        });
+        drags.on_drag_started(move || log.borrow_mut().push("drag".into()));
+        ui.show().unwrap();
+        let list = Self { ui, window, done };
+        list.wait(500);
+        list
+    }
+
+    fn wait(&self, ms: u64) {
+        for _ in 0..ms / 10 {
+            settle(&self.window, Duration::from_millis(10));
+        }
+    }
+
+    fn touch(&self, (x, y): (f32, f32), phase: TouchPhase) {
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(x, y),
+                phase,
+                event_time: None,
+                history: Default::default(),
+            }));
+        self.wait(10);
+    }
+
+    /// A tap of 50 ms, and as long again after it.
+    fn tap(&self, at: (f32, f32)) {
+        self.touch(at, TouchPhase::Started);
+        self.wait(40);
+        self.touch(at, TouchPhase::Ended);
+        self.wait(40);
+    }
+
+    /// Where the message is on the screen now.
+    fn place(&self, id: i32) -> (f32, f32) {
+        let sender = shown_text(self.ui.window(), &format!("Sender {id}")).unwrap();
+        let (_, y, _, height) = bounds(&sender);
+        (200.0, y + height / 2.0)
+    }
+
+    fn done(&self) -> Vec<String> {
+        self.done.take()
+    }
+}
+
+/// A finger that scrolls opens nothing, however long it rests first, next to an
+/// open message as on a phone.
+#[test]
+fn a_finger_opens_a_message_as_it_lifts() {
+    let list = TouchedList::new();
+    for compact in [false, true] {
+        list.ui.set_compact(compact);
+        list.wait(500);
+        for rest in [0, 150, 300] {
+            let case = format!("compact {compact}, after {rest} ms");
+            let start = list.ui.get_offset();
+            list.touch((200.0, 400.0), TouchPhase::Started);
+            list.wait(rest);
+            for step in 1..=20 {
+                list.touch((200.0, 400.0 - 10.0 * step as f32), TouchPhase::Moved);
+            }
+            list.touch((200.0, 200.0), TouchPhase::Ended);
+            list.wait(2000);
+            assert!(list.ui.get_offset() > start + 150.0, "it scrolls, {case}");
+            assert_eq!(list.done(), [""; 0], "{case}");
+
+            list.touch((200.0, 300.0), TouchPhase::Started);
+            list.wait(rest);
+            assert_eq!(list.done(), [""; 0], "not before it lifts, {case}");
+            list.touch((200.0, 300.0), TouchPhase::Ended);
+            list.wait(600);
+            let done = list.done();
+            assert!(
+                done.len() == 1 && done[0].starts_with("open "),
+                "{case}: {done:?}"
+            );
+        }
+    }
+}
+
+/// In a wide window the toolbar that comes with the first checked message moves
+/// the rows, and one that slides away under a finger would be dragged. So that
+/// message is checked as the finger lifts there, and dragged if it moves.
+#[test]
+fn a_held_message_stays_under_the_finger() {
+    let list = TouchedList::new();
+    let (x, y) = list.place(2);
+    let top = first_header(list.ui.window()).unwrap();
+    let hold = || {
+        list.touch((x, y), TouchPhase::Started);
+        list.wait(700);
+        // A finger never holds quite still.
+        for by in [1.0, 3.0, 2.0] {
+            list.touch((x + by, y - by), TouchPhase::Moved);
+        }
+        list.wait(300);
+    };
+    hold();
+    assert_eq!(list.done(), [""; 0]);
+    assert_eq!(first_header(list.ui.window()), Some(top));
+    list.touch((x, y), TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), ["check 2"]);
+    assert!(first_header(list.ui.window()).unwrap() > top);
+    list.tap(list.place(2));
+    list.wait(600);
+    assert_eq!(list.done(), ["uncheck 2"]);
+
+    hold();
+    for by in [10.0, 20.0, 40.0] {
+        list.touch((x + by, y), TouchPhase::Moved);
+    }
+    list.touch((x + 40.0, y), TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), ["drag"]);
+
+    // On a phone, where nothing drags a message, it is checked right away.
+    list.ui.set_compact(true);
+    list.wait(500);
+    let (x, y) = list.place(2);
+    list.touch((x, y), TouchPhase::Started);
+    list.wait(700);
+    assert_eq!(list.done(), ["check 2"]);
+    list.touch((x, y), TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), [""; 0]);
+}
+
+/// While messages are checked, a finger's taps check and uncheck more of them, in
+/// a wide window too. A hold checks one right away, as the toolbar is there
+/// already, and a drag can go on from it.
+#[test]
+fn a_finger_checks_more_messages() {
+    let list = TouchedList::new();
+    let top = first_header(list.ui.window()).unwrap();
+    let at = list.place(1);
+    list.touch(at, TouchPhase::Started);
+    list.wait(700);
+    list.touch(at, TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), ["check 1"]);
+    let below = first_header(list.ui.window()).unwrap();
+    assert!(below > top);
+
+    let at = list.place(3);
+    list.tap(at);
+    assert_eq!(list.done(), ["check 3"]);
+    list.tap(at);
+    list.wait(600);
+    assert_eq!(list.done(), ["uncheck 3"]);
+
+    let (x, y) = at;
+    list.touch((x, y), TouchPhase::Started);
+    list.wait(700);
+    assert_eq!(list.done(), ["check 3"]);
+    assert_eq!(first_header(list.ui.window()), Some(below));
+    for by in [1.0, 10.0, 20.0, 40.0] {
+        list.touch((x + by, y), TouchPhase::Moved);
+    }
+    list.touch((x + 40.0, y), TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), ["drag"]);
+
+    for id in [3, 1] {
+        list.tap(list.place(id));
+        assert_eq!(list.done(), [format!("uncheck {id}")]);
+    }
+    assert_eq!(first_header(list.ui.window()), Some(top));
+    list.wait(1000);
+    assert_eq!(list.done(), [""; 0]);
 }
 
 fn label(id: i32, name: &str) -> MailLabelRow {
@@ -1993,7 +2238,15 @@ fn a_rows_actions_work_in_a_table() {
         "the button acts on its row"
     );
     assert_eq!(list.opened.get(), -1);
-    click(window, x + width / 2.0, y + height / 2.0);
+    // The number beside the subject opens the conversation in the list.
+    let toggled = Rc::new(Cell::new(-1));
+    let target = toggled.clone();
+    list.ui.on_toggled(move |id| target.set(id));
+    let (number_x, number_y) = button_center(window, "Expand conversation");
+    click(window, number_x, number_y);
+    assert_eq!((toggled.get(), list.opened.get()), (7, -1));
+    let sender = bounds(&shown_text(window, "Ada Moss").expect("the sender"));
+    click(window, sender.0 + 4.0, sender.1 + sender.3 / 2.0);
     assert_eq!(list.opened.get(), 7, "a click on a cell opens the message");
 }
 
@@ -2350,4 +2603,91 @@ fn sent_mail_is_not_from_its_recipients() {
     choose(&list, "Columns");
     assert!(menu_entry(window, "Size").is_some());
     assert!(menu_entry(window, "Sender").is_none());
+}
+
+/// A row of a conversation of `count` messages, which came at ten.
+fn conversation(count: i32) -> EmailRow {
+    EmailRow {
+        id: 7,
+        sender: "Ana".into(),
+        subject: "Minutes".into(),
+        time: "10:00".into(),
+        message_count: count,
+        ..Default::default()
+    }
+}
+
+/// The number of messages stands before the time, which keeps its place. A
+/// click on it opens the conversation in the list and not in the reader.
+#[test]
+fn the_number_of_messages_opens_the_conversation_in_the_list() {
+    let list = desktop_list(conversation(1));
+    let window = list.ui.window();
+    let toggled = Rc::new(RefCell::new(Vec::new()));
+    let log = toggled.clone();
+    list.ui.on_toggled(move |id| log.borrow_mut().push(id));
+    let button = |label: &str| labelled(window, label, Some(AccessibleRole::Button));
+    assert!(button("Expand conversation").is_none());
+    let time = |case: &str| {
+        let time = shown_text(window, "10:00").unwrap_or_else(|| panic!("no time, {case}"));
+        let (x, _, width, _) = bounds(&time);
+        x + width
+    };
+    let alone = time("one message");
+
+    for count in [2, 48, 120] {
+        show_row(&list.ui, conversation(count));
+        settle(&list.window, Duration::ZERO);
+        assert_eq!(time("more messages"), alone, "{count} messages");
+        let (x, y, width, height) = bounds(&button("Expand conversation").unwrap());
+        assert!(x + width <= alone, "{count} messages");
+        list.opened.set(-1);
+        click(window, x + width / 2.0, y + height / 2.0);
+        assert_eq!(toggled.take(), [7], "{count} messages");
+        assert_eq!(list.opened.get(), -1, "{count} messages");
+        hover(window, 0.0, 0.0);
+    }
+
+    // The unsent messages that Drafts counts have no list to open.
+    let mut drafts = conversation(3);
+    drafts.counts_unsent = true;
+    show_row(&list.ui, drafts);
+    settle(&list.window, Duration::ZERO);
+    assert!(shown_text(window, "3").is_some());
+    assert!(button("Expand conversation").is_none());
+}
+
+/// A finger finds the small number, and opens the message beside it.
+#[test]
+fn a_finger_finds_the_number_of_messages() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+    let ui = PhoneListHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(397, 480));
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    ui.on_toggled(move |id| log.borrow_mut().push(("toggled", id)));
+    let log = calls.clone();
+    ui.on_selected(move |id| log.borrow_mut().push(("opened", id)));
+    ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
+        email: conversation(3),
+        ..Default::default()
+    }])));
+    ui.show().unwrap();
+    settle(&window, Duration::ZERO);
+    let number = labelled(
+        ui.window(),
+        "Expand conversation",
+        Some(AccessibleRole::Button),
+    );
+    let (x, y, width, height) = bounds(&number.unwrap());
+    assert!(width < 44.0 && height < 44.0);
+    let (row_x, row_y, _, row_height) = bounds(&with_id(ui.window(), "mail-row-7").unwrap());
+    let middle = (x + width / 2.0, y + height / 2.0);
+    for (by_x, by_y) in [(0.0, 0.0), (-20.0, 0.0), (20.0, 0.0), (0.0, 20.0)] {
+        click(ui.window(), middle.0 + by_x, middle.1 + by_y);
+        assert_eq!(calls.take(), [("toggled", 7)], "{by_x}, {by_y}");
+    }
+    click(ui.window(), row_x + 120.0, row_y + row_height - 8.0);
+    assert_eq!(calls.take(), [("opened", 7)]);
 }

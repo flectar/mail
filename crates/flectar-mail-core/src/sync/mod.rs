@@ -407,21 +407,30 @@ pub(crate) async fn no_mail_is_leaving(
 
 /// Delete a folder and its subfolders from this device together with the
 /// messages they hold, including each message's search entry and files. For
-/// server folders this follows their deletion on the server.
+/// server folders this follows their deletion on the server. Mail that was
+/// still on its way there isn't gone from the server with them, and is put back
+/// first (see [`crate::queue::take_back_moves_into`]).
 pub(crate) async fn delete_folder_tree(ctx: &SyncCtx, mut tree: FolderTree) -> Result<()> {
     let (thread_ids, paths, staged_paths) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            let rows = match &mut tree {
+            let folders = match &mut tree {
                 FolderTree::Path {
                     account_id,
                     path,
                     delimiter,
-                } => repo::folders::messages_in_tree(&tx, *account_id, path, delimiter)?,
+                } => repo::folders::ids_in_tree(&tx, *account_id, path, delimiter)?,
                 FolderTree::Server(tree) => tree.prepare_removal(&tx)?,
             };
             let mut thread_ids = std::collections::HashSet::new();
+            for &folder_id in &folders {
+                thread_ids.extend(crate::queue::take_back_moves_into(&tx, folder_id)?);
+            }
+            let mut rows = Vec::new();
+            for folder_id in folders {
+                rows.extend(repo::folders::messages_in(&tx, folder_id)?);
+            }
             let mut paths = Vec::new();
             let mut staged_paths = Vec::new();
             for message in rows {

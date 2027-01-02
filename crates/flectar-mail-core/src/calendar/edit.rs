@@ -538,6 +538,92 @@ fn occurrence_at(
     Some(master + 1)
 }
 
+/// Whether the occurrence `original` names of the repeating event `uid` in
+/// `raw` was cancelled by a VEVENT of its own, as an organizer cancels one
+/// (RFC 5546 §3.2.5) in a copy that doesn't leave it out, or without one
+/// along with the whole series.
+pub(crate) fn occurrence_cancelled(raw: &str, uid: &str, original: i64) -> bool {
+    let parts = CalendarParts::parse(raw);
+    occurrence_index(&parts, &parts.zones(), uid, original)
+        .or_else(|| series_index(&parts, uid))
+        .is_some_and(|index| parts.components[index].own_lines().any(cancels))
+}
+
+fn cancels(line: &str) -> bool {
+    raw_parts(line).is_some_and(|(name, _, value)| {
+        name.eq_ignore_ascii_case("STATUS") && value.trim().eq_ignore_ascii_case("CANCELLED")
+    })
+}
+
+/// Whether the repeating event `uid` in `raw` has the occurrence `original`
+/// names, and it wasn't cancelled.
+pub(crate) fn occurrence_stands(raw: &str, uid: &str, original: i64) -> bool {
+    occurrence_read(raw, uid, original).is_some() && !occurrence_cancelled(raw, uid, original)
+}
+
+/// Whether the repeating event `uid` in `raw` leaves out the occurrence
+/// `original` names (EXDATE) and has no VEVENT of its own for it, as
+/// [`without_occurrence`] leaves one that was deleted here.
+pub(crate) fn leaves_out(raw: &str, uid: &str, original: i64) -> bool {
+    let parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    occurrence_index(&parts, &zones, uid, original).is_none()
+        && series_index(&parts, uid).is_some_and(|index| {
+            parts.components[index]
+                .left_out_dates(&zones)
+                .iter()
+                .any(|date| (date - original).abs() < 60_000)
+        })
+}
+
+/// `raw`, a copy of the repeating event `uid` that no longer has the
+/// occurrence `original` names, with a VEVENT for it all the same, made from
+/// the series' at `stamp_ms`. `whole_day`: whether it was one as the series
+/// had it then. None when the series is the other now, as its length and the
+/// day it was on in the series' time zone aren't known. When that wasn't
+/// noted, only a start that no whole day has tells the two apart.
+pub(crate) fn with_lost_occurrence(
+    raw: &str,
+    uid: &str,
+    original: i64,
+    whole_day: Option<bool>,
+    stamp_ms: i64,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    // The one that cancels it.
+    if let Some(index) = occurrence_index(&parts, &zones, uid, original) {
+        parts.components.remove(index);
+    }
+    let master = series_index(&parts, uid)?;
+    let series = read_alone(&parts, master, false).filter(|now| match whole_day {
+        Some(whole_day) => now.all_day == whole_day,
+        // Whole days start at midnight UTC here.
+        None => !now.all_day || original.rem_euclid(86_400_000) == 0,
+    })?;
+    let mut own = occurrence_component(&parts.components[master], &series, original, stamp_ms);
+    own.lines.retain(|line| !cancels(line));
+    parts.components.insert(master + 1, own);
+    Some(parts.render())
+}
+
+/// The occurrence `original` names of the repeating event `uid` in `raw`,
+/// which has a VEVENT of its own there, as an event that doesn't repeat.
+pub(crate) fn occurrence_alone(raw: &str, uid: &str, original: i64) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let index = occurrence_index(&parts, &zones, uid, original)?;
+    let mut own = parts.components.swap_remove(index);
+    own.lines
+        .retain(|line| !property_is(line, &["RECURRENCE-ID"]));
+    parts
+        .components
+        .retain(|component| component.kind != "VEVENT");
+    parts.components.push(own);
+    as_stored(&mut parts);
+    Some(parts.render())
+}
+
 /// `raw`, the server's copy of the repeating event `uid`, without the
 /// occurrence `original` names (its start in the series): the series leaves
 /// it out (EXDATE, RFC 5545 §3.8.5.1), written as the series writes its
@@ -618,18 +704,78 @@ pub(crate) fn moved_with_series(
     move |ms| shift.as_ref().map_or(ms, |shift| shift.apply(ms))
 }
 
+/// `raw` with the occurrences of the series `uid` changed or left out on
+/// their own named as much earlier as `off` has it for each name. One still
+/// at the time of its name goes along. None when the copy has no such series.
+pub(crate) fn renamed_occurrences(
+    raw: &str,
+    uid: &str,
+    off: impl Fn(i64) -> i64,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let master = series_index(&parts, uid)?;
+    let zones = parts.zones();
+    for index in 0..parts.components.len() {
+        let own = read_alone(&parts, index, false).filter(|own| index != master && own.uid == uid);
+        let own = own.and_then(|own| Some((own.recurrence_id_ms?, own)));
+        if own.is_none() && index != master {
+            continue;
+        }
+        let mut depth = 0usize;
+        for line in &mut parts.components[index].lines {
+            let upper = line.to_ascii_uppercase();
+            if upper.starts_with("BEGIN:") {
+                depth += 1;
+            } else if upper.starts_with("END:") {
+                depth = depth.saturating_sub(1);
+            } else if depth != 1 {
+                continue;
+            }
+            // A date names the day, whatever the time.
+            if !split_value(line).is_some_and(|(_, value)| value.contains('T')) {
+                continue;
+            }
+            let Some((original, own)) = &own else {
+                if property_is(line, &["EXDATE"]) {
+                    *line = converted_dates(line, &|ms| ms - off(ms), false, &zones, None);
+                }
+                continue;
+            };
+            let by = off(*original);
+            let at_its_name = !own.all_day && (own.starts_at_ms - original).abs() < 60_000;
+            let time = if property_is(line, &["RECURRENCE-ID"]) {
+                Some(*original)
+            } else if at_its_name && property_is(line, &["DTSTART"]) {
+                Some(own.starts_at_ms)
+            } else if at_its_name && property_is(line, &["DTEND"]) {
+                own.ends_at_ms
+            } else {
+                None
+            };
+            if let Some(time) = time.filter(|_| by != 0) {
+                *line = time_line(line, time - by, false, &zones, None);
+            }
+        }
+    }
+    Some(parts.render())
+}
+
 /// Whether the series `series`, of the calendar `raw`, has an occurrence
 /// that starts at `original` as the series has it: one its rule makes, and
 /// that it doesn't leave out.
 fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
-    let Some(rule) = series.rrule.as_deref() else {
-        return false;
-    };
+    has_start(raw, series, original) == Some(true)
+}
+
+/// [`repeats_at`], but None when `series` has no rule, or one that this app
+/// doesn't read.
+fn has_start(raw: &str, series: &IcsEvent, original: i64) -> Option<bool> {
+    let rule = series.rrule.as_deref()?;
     let length = series
         .ends_at_ms
         .map_or(0, |end| end - series.starts_at_ms)
         .max(60_000);
-    crate::caldav::rrule::expand(
+    let occurrences = crate::caldav::rrule::expand(
         rule,
         series.starts_at_ms,
         length,
@@ -637,11 +783,17 @@ fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
         Some(raw),
         original - 60_000,
         original + length + 60_000,
-    )
-    .is_some_and(|occurrences| {
-        occurrences
-            .iter()
-            .any(|occurrence| (occurrence.original - original).abs() < 60_000)
+    )?;
+    let mut starts = occurrences.iter().map(|occurrence| occurrence.original);
+    Some(starts.any(|start| (start - original).abs() < 60_000))
+}
+
+/// [`repeats_at`], and also where that can't be told here, as the rule of
+/// `series` isn't read or it only lists its dates (RDATE).
+pub(super) fn may_repeat_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
+    has_start(raw, series, original).unwrap_or_else(|| {
+        let parts = CalendarParts::parse(raw);
+        series_index(&parts, &series.uid).is_some_and(|index| repeats(&parts.components[index]))
     })
 }
 
@@ -997,7 +1149,7 @@ fn moved_value(value: &str, tzid: Option<&str>, shift: &Shift, zones: &Zones) ->
     match tzid.and_then(|tzid| zones.get(tzid)) {
         Some(observances) => zone_time(observances, moved),
         None if tzid.is_some() => tzid
-            .and_then(|id| jiff::tz::db().get(id).ok())
+            .and_then(|id| super::windows_zones::clock(id).ok())
             .and_then(|zone| super::iana_wall(&zone, moved))
             .map(|wall| wall.format(WALL_TIME).to_string()),
         None => Local
@@ -1070,7 +1222,7 @@ fn occurrence_index(
 /// The event `parts.components[index]` describes, read with the time zones
 /// the calendar defines, in a copy from a calendar on Google (`google`) or
 /// another (see [`super::parse_ics_on`]).
-fn read_alone(parts: &CalendarParts, index: usize, google: bool) -> Option<IcsEvent> {
+pub(super) fn read_alone(parts: &CalendarParts, index: usize, google: bool) -> Option<IcsEvent> {
     let component = parts.components.get(index)?;
     if component.kind != "VEVENT" {
         return None;
@@ -2155,8 +2307,7 @@ fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones, onto: Option<&st
     let wall = match line_tzid(line) {
         Some(tzid) => match zones.get(&tzid) {
             Some(zone) => zone_time(zone, ms),
-            None => jiff::tz::db()
-                .get(&tzid)
+            None => super::windows_zones::clock(&tzid)
                 .ok()
                 .and_then(|zone| super::iana_wall(&zone, ms))
                 .map(|wall| wall.format(WALL_TIME).to_string()),

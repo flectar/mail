@@ -151,6 +151,16 @@ pub(crate) fn changed(state: &InboxState) {
         });
 }
 
+/// Whether the sidebar's section `key` is closed, for a sidebar that has no
+/// [`InboxState`] at hand.
+pub(crate) fn is_closed(key: &str) -> bool {
+    store().is_some_and(|store| {
+        let saved = store.saved.borrow();
+        let closed = saved.collapsed_sections.as_deref().unwrap_or_default();
+        closed.iter().any(|section| section == key)
+    })
+}
+
 /// An account is gone, and a later one can get its number: forget which of
 /// its sections and folders were open.
 pub(crate) fn forget_account(state: &mut InboxState, account_id: i64) {
@@ -160,6 +170,8 @@ pub(crate) fn forget_account(state: &mut InboxState, account_id: i64) {
         format!("account-labels:{account_id}"),
         format!("account-labels-more:{account_id}"),
         crate::sidebar_views::account_more_key(account_id),
+        format!("calendars-mine:{account_id}"),
+        format!("calendars-other:{account_id}"),
     ] {
         state.collapsed_sidebar_sections.remove(&key);
     }
@@ -544,6 +556,30 @@ mod tests {
                 .collapsed_sidebar_sections
                 .contains("account-labels:1")
         );
+    }
+
+    #[test]
+    fn a_closed_calendar_list_comes_back_until_its_account_goes() {
+        let (app, runtime, dir) = app();
+        let state = start(&app, &runtime, dir.path(), &[1, 2]);
+        for key in ["calendars-mine:1", "calendars-other:1", "calendars-other:12"] {
+            state
+                .borrow_mut()
+                .collapsed_sidebar_sections
+                .insert(key.into());
+        }
+        refresh_sidebar(&state);
+        flush();
+
+        let state = start(&app, &runtime, dir.path(), &[1, 2]);
+        assert!(is_closed("calendars-mine:1"));
+        assert!(is_closed("calendars-other:1"));
+        assert!(!is_closed("calendars-mine:2"));
+        forget_account(&mut state.borrow_mut(), 1);
+        refresh_sidebar(&state);
+        assert!(!is_closed("calendars-mine:1"));
+        assert!(!is_closed("calendars-other:1"));
+        assert!(is_closed("calendars-other:12"));
     }
 
     /// Accounts that couldn't be read come in as an empty list.
