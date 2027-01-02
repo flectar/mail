@@ -15,6 +15,7 @@ pub mod alarms;
 pub(crate) mod collection;
 pub(crate) mod edit;
 pub mod editor;
+pub mod event_zones;
 pub(crate) mod file;
 pub(crate) mod lone_occurrence;
 pub(crate) mod stored_times;

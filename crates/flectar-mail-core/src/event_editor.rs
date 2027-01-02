@@ -113,7 +113,12 @@ pub(crate) fn apply_in(
 ) -> Result<()> {
     let row = repo::calendar::sync_row_for(conn, event_id)?
         .ok_or_else(|| CoreError::NotFound("event".into()))?;
-    let raw = caldav::push::build_put_body(&row, None);
+    let mut raw = caldav::push::build_put_body(&row, None);
+    // An all-day event is in no zone.
+    let zones = patch.zones.as_ref().filter(|_| !row.event.all_day);
+    if let Some(zones) = zones {
+        raw = calendar::event_zones::put_in(&raw, &row.ical_uid, zones)?;
+    }
     let before = row.ical_raw.as_deref().and_then(|raw| {
         calendar::parse_ics(raw)
             .into_iter()
@@ -232,7 +237,7 @@ pub(crate) fn apply_in(
         calendar.as_ref().map(|c| c.kind),
         row.event.starts_at,
     )?;
-    if (patch.rrule.is_some() || timing_changed)
+    if (patch.rrule.is_some() || timing_changed || zones.is_some())
         && calendar
             .as_ref()
             .is_some_and(|c| c.kind == CalendarConnectionKind::Microsoft)
@@ -268,10 +273,26 @@ pub(crate) fn apply_in(
             repo::event_reminders::send_choice(conn, row.event.account_id, event_id)?;
         }
     }
-    if patch.categories.is_none() && patch.html.is_none() && patch.rrule.is_none() {
+    if patch.categories.is_none()
+        && patch.html.is_none()
+        && patch.rrule.is_none()
+        && zones.is_none()
+    {
         return Ok(());
     }
     let mut fields = EditedFields::default();
+    // The rule's last day is on the clock of the zone.
+    let mut rule = patch.rrule.clone();
+    if zones.is_some() {
+        fields = fields | EditedFields::TIMES;
+        if rule.is_none() && row.event.rrule.is_some() {
+            fields = fields | EditedFields::RECURRENCE;
+            rule = calendar::parse_ics(&copy)
+                .into_iter()
+                .find(|event| event.uid == row.ical_uid && event.recurrence_id_ms.is_none())
+                .and_then(|event| event.rrule);
+        }
+    }
     if patch.categories.is_some() {
         fields = fields | EditedFields::CATEGORIES;
     }
@@ -285,7 +306,7 @@ pub(crate) fn apply_in(
     conn.execute(
         "UPDATE calendar_events SET rrule = CASE WHEN ?2 THEN NULLIF(?3,'') ELSE rrule END,
          edited_fields = edited_fields | ?4, dirty = 1 WHERE id = ?1",
-        rusqlite::params![event_id, patch.rrule.is_some(), patch.rrule, fields.bits()],
+        rusqlite::params![event_id, rule.is_some(), rule, fields.bits()],
     )?;
     Ok(())
 }

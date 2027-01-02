@@ -93,6 +93,8 @@ pub struct GraphEvent<'a> {
     /// Omitted keeps the existing pattern; JSON null removes it.
     pub recurrence: Option<serde_json::Value>,
     pub time_zone: Option<String>,
+    /// The zone of its end, when that is another one.
+    pub end_time_zone: Option<String>,
     /// Outlook's own name for that zone, when the event is in it there and
     /// stays in it.
     pub zone_there: Option<String>,
@@ -427,18 +429,20 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
         payload.insert("location".into(), location);
     }
     if let Some(times) = &ev.times {
-        let zone = ev
-            .time_zone
-            .as_deref()
-            .filter(|_| !times.all_day)
-            .map(|id| {
-                let windows = crate::calendar::editor::graph_time_zone(id)?;
-                let zone = crate::calendar::windows_zones::clock(id)?;
-                Ok::<_, CoreError>((windows, zone))
-            })
-            .transpose()?;
-        let at = |ms| -> Result<serde_json::Value> {
-            let time = match &zone {
+        let named = |id: &Option<String>| {
+            id.as_deref()
+                .filter(|_| !times.all_day)
+                .map(|id| {
+                    let windows = crate::calendar::editor::graph_time_zone(id)?;
+                    let zone = crate::calendar::windows_zones::clock(id)?;
+                    Ok::<_, CoreError>((windows, zone))
+                })
+                .transpose()
+        };
+        let start_zone = named(&ev.time_zone)?;
+        let end_zone = named(&ev.end_time_zone)?.or_else(|| start_zone.clone());
+        let at = |ms, zone: &Option<(String, jiff::tz::TimeZone)>| -> Result<serde_json::Value> {
+            let time = match zone {
                 Some((_, zone)) => crate::calendar::iana_wall(zone, ms)
                     .ok_or_else(|| CoreError::Other("invalid event time".into()))?
                     .format("%Y-%m-%dT%H:%M:%S")
@@ -451,8 +455,8 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
             }))
         };
         payload.insert("isAllDay".into(), times.all_day.into());
-        payload.insert("start".into(), at(times.start_ms)?);
-        payload.insert("end".into(), at(times.end_ms)?);
+        payload.insert("start".into(), at(times.start_ms, &start_zone)?);
+        payload.insert("end".into(), at(times.end_ms, &end_zone)?);
     }
     if let Some(attendees) = &ev.attendees {
         let attendees = attendees
@@ -2165,6 +2169,21 @@ mod tests {
             assert_eq!(payload["end"]["timeZone"], windows);
             assert_eq!(payload["start"]["dateTime"], expected);
         }
+        // A flight ends in another zone.
+        let payload = event_payload(&GraphEvent {
+            time_zone: Some("Europe/Copenhagen".into()),
+            end_time_zone: Some("America/New_York".into()),
+            times: Some(GraphTimes {
+                start_ms: ms("2026-01-05T09:00:00Z"),
+                end_ms: ms("2026-01-05T18:00:00Z"),
+                all_day: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(payload["start"]["dateTime"], "2026-01-05T10:00:00");
+        assert_eq!(payload["end"]["dateTime"], "2026-01-05T13:00:00");
+        assert_eq!(payload["end"]["timeZone"], "Eastern Standard Time");
         let error = event_payload(&GraphEvent {
             time_zone: Some("Mars/Olympus".into()),
             times: Some(GraphTimes {

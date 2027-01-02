@@ -14686,6 +14686,7 @@ impl Core {
                 .rrule
                 .filter(|_| changes.any(repo::calendar::EditedFields::RECURRENCE)),
             reminders: details.reminders,
+            zones: details.zones,
         };
         // Guests told by mail need an account that sends it, and nothing
         // changes without them hearing of it (#252): those the meeting has
@@ -15080,9 +15081,24 @@ impl Core {
         } else {
             0
         };
-        let starts_at = moved(existing.starts_at + apart);
+        let starts_at = details
+            .zones
+            .as_ref()
+            .zip(raw)
+            .and_then(|(zones, raw)| {
+                // In another zone the series starts on the same day, at the
+                // time of day shown.
+                let (clock, _) = calendar::repetition(raw);
+                let first = clock.wall(existing.starts_at + apart)?;
+                let was = clock.wall(shown_start)?;
+                let now = calendar::event_zones::wall(&zones.start, args.starts_at)?;
+                let day = first.date() + (now.date() - was.date());
+                calendar::event_zones::instant(&zones.start, day.and_time(now.time()))
+            })
+            .unwrap_or_else(|| moved(existing.starts_at + apart));
         if !mode_changed
             && details.rrule.is_none()
+            && details.zones.is_none()
             && let Some(raw) = raw
         {
             let (clock, _) = calendar::repetition(raw);
@@ -15315,6 +15331,11 @@ impl Core {
                         return Err(CoreError::Other(
                             "change the repeating pattern for all events, not one occurrence"
                                 .into(),
+                        ));
+                    }
+                    if details.zones.is_some() {
+                        return Err(CoreError::Other(
+                            "change the time zone for all events, not one occurrence".into(),
                         ));
                     }
                     if row.ical_raw.is_none() {
@@ -20720,6 +20741,13 @@ fn editor_changes(
         .is_some_and(|rule| !same_text(Some(rule), row.event.rrule.as_deref()))
     {
         changes = changes | repo::calendar::EditedFields::RECURRENCE;
+    }
+    if details
+        .zones
+        .as_ref()
+        .is_some_and(|zones| metadata.zones.as_ref() != Some(zones))
+    {
+        changes = changes | repo::calendar::EditedFields::TIMES;
     }
     Ok((changes, occurrence))
 }

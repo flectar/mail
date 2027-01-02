@@ -2896,6 +2896,60 @@ fn zones(body: &serde_json::Value) -> [&str; 3] {
     ]
 }
 
+#[tokio::test]
+async fn a_single_event_goes_up_in_the_zones_it_was_given() {
+    for (zone, expected) in [
+        (
+            "Europe/Madrid",
+            ["Romance Standard Time", "Eastern Standard Time"],
+        ),
+        // One that Outlook has no name for goes up in UTC.
+        ("Antarctica/Troll", ["UTC", "UTC"]),
+    ] {
+        let (_temp, core) = core().await;
+        let start = ms("2027-03-01T10:00:00Z");
+        core.calendar_db
+            .write(move |conn| {
+                let id = repo::calendar::insert_local(
+                    conn,
+                    1,
+                    Some(1),
+                    "flight@test",
+                    "Flight",
+                    None,
+                    None,
+                    None,
+                    None,
+                    "me@test.dev",
+                    &[],
+                    start,
+                    start + 8 * 3_600_000,
+                    false,
+                )?;
+                let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                let zones = crate::calendar::event_zones::EventZones {
+                    start: zone.into(),
+                    end: "America/New_York".into(),
+                };
+                let raw = crate::calendar::event_zones::put_in(
+                    &crate::caldav::push::build_put_body(&row, None),
+                    &row.ical_uid,
+                    &zones,
+                )?;
+                repo::calendar::set_series_copy(conn, id, &raw, None)?;
+                conn.execute("UPDATE calendar_events SET dirty = 1 WHERE id = ?1", [id])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut mock = MockGraph::start(vec![Response::json(json!({"id": "flight"}))]).await;
+        push_as(&core.calendar_db, 1, &mock.token).await.unwrap();
+        let body = mock.finish().await.remove(0).body;
+        let named = ["start", "end"].map(|time| body[time]["timeZone"].as_str().unwrap());
+        assert_eq!(named, expected, "{zone}");
+    }
+}
+
 fn zone_refused() -> Response {
     Response {
         status: 400,

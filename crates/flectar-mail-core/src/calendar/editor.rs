@@ -1,6 +1,7 @@
 //! Additional event-editor fields, stored in the event's lossless iCalendar
 //! copy rather than a second metadata store. An absent patch field means keep
 //! the server's value; an empty value explicitly removes it.
+use super::event_zones::EventZones;
 use super::{
     CalendarParts, Component, escape, occurrence_component, parse_ics, property_is, split_prop,
     unescape,
@@ -26,6 +27,9 @@ pub struct EventEditorPatch {
     pub rrule: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminders: Option<Vec<i64>>,
+    /// The times stay the same moments in these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<EventZones>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,6 +39,11 @@ pub struct EventEditorDetails {
     pub rrule: Option<String>,
     pub has_overrides: bool,
     pub floating: bool,
+    /// The zones its times are in, or none for an event that was given none.
+    pub zones: Option<EventZones>,
+    /// Some dates of the series were changed or left out on their own, so it
+    /// keeps its zone.
+    pub zones_kept: bool,
 }
 
 impl EventEditorPatch {
@@ -43,6 +52,7 @@ impl EventEditorPatch {
             && self.html.is_none()
             && self.rrule.is_none()
             && self.reminders.is_none()
+            && self.zones.is_none()
     }
 
     pub(crate) fn then(self, later: Self) -> Self {
@@ -51,6 +61,7 @@ impl EventEditorPatch {
             html: later.html.or(self.html),
             rrule: later.rrule.or(self.rrule),
             reminders: later.reminders.or(self.reminders),
+            zones: later.zones.or(self.zones),
         }
     }
 
@@ -854,6 +865,7 @@ pub fn read_on(raw: &str, uid: &str, occurrence: Option<i64>, google: bool) -> E
         .map(|i| {
             let component = &parts.components[i];
             let mut details = values(component, google);
+            details.zones = super::event_zones::of(component);
             details.html = details
                 .html
                 .filter(|html| consistent_html(component, html, google))
@@ -866,6 +878,7 @@ pub fn read_on(raw: &str, uid: &str, occurrence: Option<i64>, google: bool) -> E
         CalendarParts::event_key(c, &zones)
             .is_some_and(|key| key.uid == uid && key.recurrence_id_ms.is_some())
     });
+    result.zones_kept = super::event_zones::kept(&parts, uid, &zones);
     result
 }
 
@@ -1309,7 +1322,15 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(read(&cleared, "test", None), EventEditorDetails::default());
+        // It stays in the zone it repeated in.
+        assert!(details.zones.is_some());
+        assert_eq!(
+            read(&cleared, "test", None),
+            EventEditorDetails {
+                zones: details.zones,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]

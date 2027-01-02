@@ -441,6 +441,17 @@ fn editor_fields_at(
                 all_day: row.event.all_day,
             });
         }
+    } else if let Some(zones) = details.zones
+        && details.rrule.is_none()
+        && occurrence.is_none()
+        && [&zones.start, &zones.end]
+            .iter()
+            .all(|zone| graph_time_zone(zone).is_ok())
+    {
+        // A zone that Outlook doesn't know leaves the event in UTC, at the
+        // same moment.
+        ev.time_zone = Some(zones.start);
+        ev.end_time_zone = Some(zones.end);
     }
     Ok(())
 }

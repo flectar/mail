@@ -893,6 +893,148 @@ async fn editing_a_new_series_keeps_its_named_clock_across_daylight_saving() {
         .unwrap();
 }
 
+/// The moment a clock in `zone` reads that time of 2027.
+fn at(zone: &str, month: u32, day: u32, hour: u32) -> i64 {
+    let wall = chrono::NaiveDate::from_ymd_opt(2027, month, day)
+        .and_then(|day| day.and_hms_opt(hour, 0, 0))
+        .unwrap();
+    calendar::event_zones::instant(zone, wall).unwrap()
+}
+
+fn zones(start: &str, end: &str) -> calendar::editor::EventEditorPatch {
+    calendar::editor::EventEditorPatch {
+        zones: Some(calendar::event_zones::EventZones {
+            start: start.into(),
+            end: end.into(),
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_flight_keeps_both_its_zones_as_its_times_change() {
+    let (madrid, york) = ("Europe/Madrid", "America/New_York");
+    let (_temp, core, _) = core(&meeting()).await;
+    let made = core
+        .create_event_with_details(
+            CreateEventArgs {
+                account_id: 1,
+                calendar_id: Some(1),
+                summary: "Flight".into(),
+                description: None,
+                location: None,
+                join_url: None,
+                starts_at: at(madrid, 3, 1, 11),
+                ends_at: at(york, 3, 1, 13),
+                all_day: false,
+                attendees: vec![],
+                url: None,
+            },
+            zones(madrid, york),
+        )
+        .await
+        .unwrap();
+    let mut later = unchanged_edit(&made);
+    later.starts_at = at(madrid, 3, 1, 12);
+    later.ends_at = Some(at(york, 3, 1, 14));
+    core.update_event(later).await.unwrap();
+    let id = made.id;
+    let row = core
+        .calendar_db
+        .read(move |conn| repo::calendar::sync_row_for(conn, id))
+        .await
+        .unwrap()
+        .unwrap();
+    let raw = crate::caldav::push::build_put_body(&row, None);
+    for line in [
+        "DTSTART;TZID=Europe/Madrid:20270301T120000\r\n",
+        "DTEND;TZID=America/New_York:20270301T140000\r\n",
+        "TZID:Europe/Madrid\r\n",
+        "TZID:America/New_York\r\n",
+    ] {
+        assert!(raw.contains(line), "{line} in {raw}");
+    }
+    let details = core.event_editor_details(id, None).await.unwrap();
+    assert_eq!(details.zones, zones(madrid, york).zones);
+    // Another zone alone is a change of the times too.
+    let shown = core
+        .calendar_db
+        .read(move |conn| repo::calendar::get(conn, id));
+    let shown = shown.await.unwrap().unwrap();
+    core.update_event_with_details(unchanged_edit(&shown), zones("Asia/Tokyo", york))
+        .await
+        .unwrap();
+    let details = core.event_editor_details(id, None).await.unwrap();
+    assert_eq!(details.zones, zones("Asia/Tokyo", york).zones);
+    let after = core
+        .calendar_db
+        .read(move |conn| repo::calendar::get(conn, id));
+    let after = after.await.unwrap().unwrap();
+    assert_eq!(
+        (after.starts_at, after.ends_at),
+        (shown.starts_at, shown.ends_at)
+    );
+}
+
+#[tokio::test]
+async fn a_series_moves_to_another_zone_from_one_of_its_dates() {
+    let (madrid, york) = ("Europe/Madrid", "America/New_York");
+    let (_temp, core, _) = core(&meeting()).await;
+    let start = at(madrid, 3, 1, 10);
+    let mut details = zones(madrid, madrid);
+    details.rrule = Some("FREQ=WEEKLY;COUNT=4".into());
+    let made = core
+        .create_event_with_details(
+            CreateEventArgs {
+                account_id: 1,
+                calendar_id: Some(1),
+                summary: "Weekly".into(),
+                description: None,
+                location: None,
+                join_url: None,
+                starts_at: start,
+                ends_at: start + 3_600_000,
+                all_day: false,
+                attendees: vec![],
+                url: None,
+            },
+            details,
+        )
+        .await
+        .unwrap();
+    // The same time of day, from the second date on.
+    let mut edit = unchanged_edit(&made);
+    edit.occurrence = Some(at(madrid, 3, 8, 10));
+    edit.series = true;
+    edit.starts_at = at(york, 3, 8, 10);
+    edit.ends_at = Some(at(york, 3, 8, 11));
+    core.update_event_with_details(edit, zones(york, york))
+        .await
+        .unwrap();
+    let mut starts: Vec<_> = core
+        .list_events(start - 86_400_000, start + 40 * 86_400_000)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.id == made.id)
+        .map(|event| event.starts_at)
+        .collect();
+    starts.sort_unstable();
+    // New York's clocks change on 14 March.
+    assert_eq!(starts, [1, 8, 15, 22].map(|day| at(york, 3, day, 10)));
+    // One date alone has no zone of its own.
+    let shown = made.clone();
+    let mut alone = unchanged_edit(&shown);
+    alone.occurrence = Some(at(york, 3, 15, 10));
+    alone.starts_at = at(york, 3, 15, 12);
+    alone.ends_at = Some(at(york, 3, 15, 13));
+    assert!(
+        core.update_event_with_details(alone, zones(madrid, madrid))
+            .await
+            .is_err()
+    );
+}
+
 #[test]
 fn unavailable_device_zone_rejects_repeating_creation_without_leaving_a_partial_event() {
     const CHILD: &str = "FLECTAR_TEST_UNAVAILABLE_CALENDAR_ZONE";
@@ -2019,7 +2161,11 @@ async fn full_editor_metadata_round_trips_and_can_be_cleared() {
     .unwrap();
     assert_eq!(
         core.event_editor_details(id, None).await.unwrap(),
-        Default::default()
+        calendar::editor::EventEditorDetails {
+            // The zone it repeated in stays.
+            zones: details.zones,
+            ..Default::default()
+        }
     );
     assert!(
         core.event_reminder_choice(id, None)
