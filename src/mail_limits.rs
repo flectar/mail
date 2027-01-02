@@ -69,7 +69,7 @@ pub(super) fn show_selected(reader: &ReaderRef, selected: Option<&MailMessage>) 
     let limits = selected.map_or_else(MailLimits::default, of);
     let ui = reader.global::<MailLimitsUi>();
     ui.set_selected(limits);
-    ui.set_selected_one_message(selected.is_some_and(|row| row.message_id.is_some()));
+    ui.set_selected_one_message(selected.is_some_and(|row| row.id < -1));
     crate::quick_reply::archive_changed(reader);
 }
 

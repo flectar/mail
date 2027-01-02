@@ -703,7 +703,11 @@ impl OpenedRow {
             folder: row.folder.clone(),
             from_trash: row.from_trash,
             listed: row.listed,
-            archive_list: row.archive_list,
+            // Of a conversation in the Inbox only some can be there.
+            archive_list: match row.archive_list {
+                ArchiveList::Inbox => ArchiveList::InboxPart,
+                list => list,
+            },
         })
     }
 }
