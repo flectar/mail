@@ -12,10 +12,11 @@ use flectar_mail::{
     CalendarEditorForm, CalendarEditorTarget, CalendarEditorTimes, CalendarEventRow,
     CalendarSourceRow, CalendarsUi, CompanyDirectory, ComposerUi, ContactEditor, ContactImport,
     EmailRow, EmailTemplateRow, FilesUi, FormFocus, InstalledFonts, MailAttachments, MailListEntry,
-    MailListNavigation, MailNavigationTarget, MailRules, MailboxRow, MenuCommands, MotionSettings,
-    MovePickerUi, MoveTargetRow, Network, Notice, ProfileEditor, ReaderUi, ReaderWindow,
-    RuleConditionRow, SavedSearchUi, SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget,
-    StoreDamage, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm, Unsubscribe, WhatsNew, WhenUi,
+    MailListNavigation, MailNavigationTarget, MailProfileRow, MailRules, MailboxRow, MenuCommands,
+    MotionSettings, MovePickerUi, MoveTargetRow, Network, Notice, ProfileEditor, ProfileMenu,
+    ReaderUi, ReaderWindow, RuleConditionRow, SavedSearchUi, SidebarNavigation, SidebarRow,
+    SidebarRowKind, SidebarTarget, StoreDamage, SyncUi, TemplateForm, UnsavedChanges, UnsavedForm,
+    Unsubscribe, WhatsNew, WhenUi,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -3234,5 +3235,72 @@ fn a_button_above_a_message_being_written_takes_the_keyboard() {
     app.click(&maximize);
     assert!(app.app.global::<ComposerUi>().get_maximized());
     assert_eq!(app.focused_label(), "Restore size");
+    app.app.hide().unwrap();
+}
+
+/// The list has the keys, and the arrows go on in it.
+fn list_goes_on(app: &App, list: &ItemRc, what: &str) {
+    assert!(app.focused().as_ref() == Some(list), "{what}");
+    let opened = Rc::new(Cell::new(0));
+    let count = opened.clone();
+    app.app.on_select_email(move |_| count.set(count.get() + 1));
+    app.key(Key::DownArrow);
+    assert_eq!(opened.get(), 1, "{what}");
+}
+
+/// Mail in the rail opens nothing while mail shows, and the list keeps the keys.
+/// The other pages' buttons take them, so that Tab goes on from there.
+#[test]
+fn a_click_on_mail_in_the_rail_leaves_the_keys() {
+    let app = App::new();
+    with_mail(&app);
+    app.key(Key::DownArrow);
+    let list = app.focused().unwrap();
+    app.click(&app.button("Mail").unwrap());
+    list_goes_on(&app, &list, "Mail");
+    app.click(&app.button("Contacts").unwrap());
+    assert_eq!(app.app.get_active_view(), "contacts");
+    assert_eq!(app.focused_label(), "Contacts");
+    app.app.hide().unwrap();
+}
+
+/// The list has the keys again once the profiles' menu closes, whether one was
+/// chosen or not.
+#[test]
+fn a_click_on_the_profiles_leaves_the_keys() {
+    let app = App::new();
+    with_mail(&app);
+    let menu = app.app.global::<ProfileMenu>();
+    let work = MailProfileRow {
+        id: "work".into(),
+        name: "Work".into(),
+        account_count: 1,
+        ..Default::default()
+    };
+    let entry = menu.invoke_entry(work.clone(), "".into());
+    menu.set_entries(model(vec![entry]));
+    app.app.set_mail_profiles(model(vec![work]));
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let note = chosen.clone();
+    app.app
+        .on_select_mail_profile(move |id| note.borrow_mut().push(id.to_string()));
+    app.settle();
+    app.key(Key::DownArrow);
+    let list = app.focused().unwrap();
+    let menus = || {
+        WindowInner::from_pub(app.app.window())
+            .active_popups()
+            .len()
+    };
+    app.click(&app.button("Profile").unwrap());
+    assert_eq!(menus(), 1);
+    app.key(Key::Escape);
+    assert_eq!(menus(), 0);
+    list_goes_on(&app, &list, "closed with Escape");
+    app.click(&app.button("Profile").unwrap());
+    app.press_where("Work", |label| label.starts_with("Work"))
+        .unwrap();
+    assert_eq!((menus(), chosen.take()), (0, vec!["work".to_string()]));
+    list_goes_on(&app, &list, "chosen");
     app.app.hide().unwrap();
 }

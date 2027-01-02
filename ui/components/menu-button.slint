@@ -2,6 +2,7 @@ import { ControlMetrics, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { FocusRing, MenuButtonFace } from "../look.slint";
 import { PopupMenu, PopupMenuEntry } from "popup-menu.slint";
+import { FormFocus } from "../form-focus.slint";
 
 // A button that shows what its menu chose and opens that menu: the choice's
 // name, its dot where it has one, and a chevron. The menu is the app's own
@@ -27,6 +28,9 @@ export component MenuButton inherits Rectangle {
     // which a look may mark.
     in property <bool> selected: false;
     in property <bool> enabled: true;
+    // A click leaves the keys with the page, as IconButton's `leaves-keys`, and
+    // they are back there once the menu closes.
+    in property <bool> leaves-keys: false;
     // The menu's entries, as PopupMenu takes them.
     in property <[PopupMenuEntry]> entries;
     in property <[PopupMenuEntry]> model;
@@ -129,7 +133,7 @@ export component MenuButton inherits Rectangle {
         function open-menu() {
             // The system's own leaves the cursor where it is.
             if !menu.system-menus {
-                keyboard.focus();
+                if !(root.leaves-keys && FormFocus.leave-keys()) { keyboard.focus(); }
                 keyboard.pointer-activated();
             }
             root.toggle(false);
