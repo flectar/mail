@@ -293,8 +293,10 @@ jobs:
         # Nextest runs each test in a process of its own, and the tests of
         # different binaries at the same time. Cargo runs one binary at a time.
         run: cargo nextest run --workspace --all-targets --locked --no-fail-fast --build-jobs 2
-      - name: Test the vendored Blitz patches
-        run: cargo test -p blitz-dom --lib --locked
+      - name: Test the vendored Blitz and cosmic-text patches
+        run: |
+          cargo test -p blitz-dom --lib --locked
+          cargo test -p cosmic-text --lib --locked
       - name: Exercise the mobile PDF renderer with bundled PDFium on the host
         # --workspace reuses the test suite's build. With -p flectar-mail,
         # Cargo resolves features for that package alone and rebuilds Slint,
