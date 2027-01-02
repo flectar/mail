@@ -41,6 +41,8 @@ slint::slint! {
         in property <int> lanes;
         in property <[CalendarTimedBlock]> blocks;
         in property <[CalendarDay]> month;
+        in property <[CalendarBar]> month-bars;
+        in property <[int]> month-lanes;
         in property <[CalendarEventRow]> day-events;
         in property <string> selected;
         in property <string> view-mode: "week";
@@ -66,7 +68,8 @@ slint::slint! {
             week-lanes: root.lanes;
             timed-blocks: root.blocks;
             month-days: root.month;
-            month-row-lanes: [0, 0, 0, 0, 0, 0];
+            month-bars: root.month-bars;
+            month-row-lanes: root.month-lanes;
             selected-day-events: root.day-events;
             selected-date-has-events: root.day-events.length > 0;
             background-color: AppTheme.surface;
@@ -230,6 +233,48 @@ fn load(ui: &GridHarness, events: &[Event], selected: NaiveDate) {
         .collect();
     let month = selected.with_day(1).unwrap();
     let start = month - Days::new(month.weekday().num_days_from_monday().into());
+    // Each event in the first lane that is free in its week.
+    let mut month_bars: Vec<CalendarBar> = Vec::new();
+    for event in events {
+        let from = (event.from - start).num_days();
+        for row in from / 7..=(from + event.days as i64 - 1) / 7 {
+            let first = (from - row * 7).max(0) as i32;
+            let until = (from + event.days as i64 - row * 7).min(7) as i32;
+            let free = |lane: &i32| {
+                !month_bars.iter().any(|bar| {
+                    (bar.row, bar.lane) == (row as i32, *lane)
+                        && bar.column < until
+                        && bar.column + bar.span > first
+                })
+            };
+            let lane = (0..).find(free).unwrap();
+            month_bars.push(CalendarBar {
+                event: event.row.clone(),
+                row: row as i32,
+                column: first,
+                span: until - first,
+                lane,
+                continues_before: from < row * 7,
+                continues_after: from + event.days as i64 > row * 7 + 7,
+                time_label: event
+                    .start
+                    .map_or_else(Default::default, |at| format!("{}:00", at / 60).into()),
+            });
+        }
+    }
+    month_bars.retain(|bar| (0..6).contains(&bar.row));
+    let lanes: Vec<_> = (0..6)
+        .map(|row| {
+            let bars = month_bars.iter().filter(|bar| bar.row == row);
+            bars.map(|bar| bar.lane + 1).max().unwrap_or(0)
+        })
+        .collect();
+    let more_from = |index: i32, lane: i32| {
+        let here = month_bars.iter().filter(|bar| {
+            bar.row == index / 7 && (bar.column..bar.column + bar.span).contains(&(index % 7))
+        });
+        here.filter(|bar| bar.lane >= lane).count() as i32
+    };
     let month: Vec<_> = (0..42)
         .map(|index| {
             let date = start + Days::new(index);
@@ -238,6 +283,8 @@ fn load(ui: &GridHarness, events: &[Event], selected: NaiveDate) {
                 iso_date: date.to_string().into(),
                 date_label: date.format("%B %-d").to_string().into(),
                 is_selected: date == selected,
+                outside_month: date.month() != selected.month(),
+                more_from: ModelRc::from([0, 1, 2, 3, 4].map(|lane| more_from(index as i32, lane))),
                 has_events: !on(date).is_empty(),
                 events: ModelRc::from(&*on(date)),
                 ..Default::default()
@@ -249,6 +296,8 @@ fn load(ui: &GridHarness, events: &[Event], selected: NaiveDate) {
     ui.set_blocks(ModelRc::from(&*blocks));
     ui.set_week(ModelRc::from(&*week));
     ui.set_month(ModelRc::from(&*month));
+    ui.set_month_bars(ModelRc::from(&*month_bars));
+    ui.set_month_lanes(ModelRc::from(&*lanes));
     ui.set_day_events(ModelRc::from(&*on(selected)));
     ui.set_selected(selected.to_string().into());
 }
@@ -761,6 +810,18 @@ fn the_month_goes_by_days_and_weeks() {
     assert_eq!(page.at(), "December 14");
     assert_eq!(page.count("December 2026"), Some(42));
     page.draw_both("month-day");
+    for more in [
+        event(41, "Product workshop", 14, 1, Some(11 * 60)),
+        event(42, "Dentist", 14, 1, Some(17 * 60)),
+        event(43, "Planning", 1, 1, Some(10 * 60)),
+        event(44, "Holiday", 7, 2, None),
+        event(45, "Concert", 18, 1, Some(20 * 60)),
+        event(46, "Trip to the coast", 24, 5, None),
+    ] {
+        page.events.borrow_mut().push(more);
+    }
+    page.sync();
+    page.draw_both("month-events");
     for (key, there) in [
         (Key::RightArrow, "December 15"),
         (Key::DownArrow, "December 22"),
