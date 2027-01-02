@@ -587,8 +587,8 @@ fn reminder_signal_of(event: &serde_json::Value) -> ReminderSignal {
         .map_or(ReminderSignal::Unknown, ReminderSignal::At)
 }
 
-/// A time as Exchange gives an extended property's: ISO 8601, with or
-/// without a fraction of a second, in UTC when it names no offset.
+/// A time as Exchange and Graph give it: ISO 8601, with or without a fraction
+/// of a second, in UTC when it names no offset.
 fn signal_time(value: &str) -> Option<i64> {
     let value = value.trim();
     if let Ok(time) = chrono::DateTime::parse_from_rfc3339(value) {
@@ -1386,17 +1386,10 @@ pub(crate) fn html_meeting_link(html: &str) -> Option<String> {
 }
 
 /// Parse a Graph `{ dateTime, timeZone }` pair into epoch ms. Graph returns
-/// UTC unless a Prefer header asks otherwise (we don't), so the local-style
-/// string is interpreted as UTC.
+/// UTC unless a Prefer header asks otherwise (we don't). Some mailboxes get
+/// the time with a trailing `Z`, others without one (#2235).
 fn parse_graph_time(v: Option<&serde_json::Value>) -> Option<i64> {
-    let dt = v?.get("dateTime")?.as_str()?;
-    let fmt = if dt.contains('.') {
-        "%Y-%m-%dT%H:%M:%S%.f"
-    } else {
-        "%Y-%m-%dT%H:%M:%S"
-    };
-    let naive = chrono::NaiveDateTime::parse_from_str(dt, fmt).ok()?;
-    Some(naive.and_utc().timestamp_millis())
+    signal_time(v?.get("dateTime")?.as_str()?)
 }
 
 fn rfc3339(ms: i64) -> Result<String> {
@@ -1955,5 +1948,19 @@ mod tests {
     fn parses_time_without_fraction() {
         let v = serde_json::json!({ "dateTime": "2026-08-01T09:00:00", "timeZone": "UTC" });
         assert_eq!(parse_graph_time(Some(&v)), Some(1_785_574_800_000));
+    }
+
+    #[test]
+    fn parses_times_that_end_in_z() {
+        let v = serde_json::json!({
+            "id": "AAMkAD1",
+            "start": { "dateTime": "2026-08-01T09:00:00.0000000Z",
+                       "timeZone": "tzone://Microsoft/Utc" },
+            "end": { "dateTime": "2026-08-01T10:00:00Z",
+                     "timeZone": "tzone://Microsoft/Utc" }
+        });
+        let ev = parse_delta_event(&v).unwrap();
+        assert_eq!(ev.start_ms, 1_785_574_800_000);
+        assert_eq!(ev.end_ms, Some(1_785_578_400_000));
     }
 }
