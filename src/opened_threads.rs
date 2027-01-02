@@ -176,10 +176,11 @@ pub(super) fn register(
             return;
         };
         while let Ok((row, read)) = results.try_recv() {
-            inbox
-                .borrow_mut()
-                .opened_threads
-                .take(row, read.unwrap_or_default());
+            let messages = read.unwrap_or_else(|error| {
+                tracing::warn!(%error, "a conversation could not be opened in the list");
+                Vec::new()
+            });
+            inbox.borrow_mut().opened_threads.take(row, messages);
             refresh_rows_only(&app, &inbox, &handle);
         }
     });

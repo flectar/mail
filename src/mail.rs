@@ -2396,8 +2396,11 @@ impl CoreMailSource {
     /// One that can't be read keeps the messages it shows.
     pub async fn read_opened_along(&self, page: &mut MailPage, opened: Vec<OpenedRow>) {
         for row in opened {
-            if let Ok(messages) = self.read_opened(&row).await {
-                page.opened.push((row.id, messages));
+            match self.read_opened(&row).await {
+                Ok(messages) => page.opened.push((row.id, messages)),
+                Err(error) => {
+                    tracing::warn!(%error, "an opened conversation could not be read again");
+                }
             }
         }
     }
