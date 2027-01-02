@@ -90,6 +90,7 @@ pub(crate) fn project(reader: &ReaderRef, email: &MailMessage, same: bool) {
 pub(crate) fn apply_place(app: &AppWindow, place: AttachmentsPlace) {
     let above = place == AttachmentsPlace::Above;
     app.global::<MailAttachments>().set_above(above);
+    #[cfg(desktop)]
     crate::reader_window::attachments_placed(above);
 }
 
