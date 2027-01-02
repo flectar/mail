@@ -1171,6 +1171,14 @@ impl MockJmap {
                 };
                 json!({"accountId": "mail-account", "state": state, "list": list, "notFound": []})
             }
+            "Mailbox/set" if args["update"].is_object() => {
+                if self.refuse_mailboxes {
+                    return Err(json!({"type": "forbidden"}));
+                }
+                let id = args["update"].as_object().unwrap().keys().next().unwrap();
+                json!({"accountId": "mail-account", "oldState": self.mailbox_state,
+                       "newState": "renamed", "updated": {(id): null}})
+            }
             "Mailbox/set" if args["destroy"].is_array() => {
                 let n = self.mailbox_revision.load(Ordering::SeqCst);
                 let old = format!("mailboxes-{n}");
@@ -4248,6 +4256,71 @@ fn mailbox(id: &str, name: &str, role: Option<&str>) -> Value {
             "mayRename": true, "mayDelete": true, "maySubmit": true
         }
     })
+}
+
+#[tokio::test]
+async fn renaming_a_mailbox_uses_its_id_even_when_the_counts_have_changed() {
+    for refused in [false, true] {
+        let mut child = mailbox("child", "Receipts", None);
+        child["parentId"] = json!("work");
+        let mock = MockJmap {
+            made_mailboxes: Arc::new(std::sync::Mutex::new(vec![
+                mailbox("work", "Work", None),
+                child,
+                mailbox("neighbor", "Work / Notes", None),
+            ])),
+            refuse_mailboxes: refused,
+            ..MockJmap::default()
+        };
+        let (_dir, core, ctx, config, mock, _) = sends_tests::core_with_mail(mock).await;
+        credentials::store_async(
+            ctx.credentials.clone(),
+            config.id,
+            Slot::Password,
+            "example-password".into(),
+        )
+        .await
+        .unwrap();
+        let root = ctx
+            .db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE jmap_sync_state SET mailbox_state='older' WHERE account_id=1",
+                    [],
+                )?;
+                Ok(repo::folders::by_jmap_id(conn, 1, "work")?.unwrap().id)
+            })
+            .await
+            .unwrap();
+        let result = core.rename_folder(root, "Team".into()).await;
+        let calls = mock.calls("Mailbox/set");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].get("ifInState").is_none());
+        assert_eq!(calls[0]["update"], json!({"work": {"name": "Team"}}));
+        if refused {
+            assert!(result.is_err());
+        } else {
+            result.unwrap();
+        }
+        ctx.db
+            .read(move |conn| {
+                let state: String = conn.query_row(
+                    "SELECT mailbox_state FROM jmap_sync_state WHERE account_id=1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(state, "older");
+                let folder = |id| repo::folders::by_jmap_id(conn, 1, id).unwrap().unwrap();
+                let name = if refused { "Work" } else { "Team" };
+                assert_eq!(folder("work").path, name);
+                assert_eq!(folder("child").path, format!("{name} / Receipts"));
+                assert_eq!(folder("neighbor").path, "Work / Notes");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        mock.task.abort();
+    }
 }
 
 #[tokio::test]

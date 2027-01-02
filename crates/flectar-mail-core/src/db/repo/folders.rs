@@ -1,5 +1,5 @@
 mod server_tree;
-pub(crate) use server_tree::ServerTree;
+pub(crate) use server_tree::{ServerRename, ServerTree};
 
 use crate::error::Result;
 use crate::models::{FolderInfo, MailProtocol, MailRights, now_ms, roles};
@@ -232,11 +232,21 @@ pub fn rename_tree(
             )?;
         }
     }
+    rename_choices(conn, account_id, |path| {
+        renamed_path(path, old_prefix, new_prefix, delimiter)
+    })
+}
+
+fn rename_choices(
+    conn: &Connection,
+    account_id: i64,
+    rename: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
     // A role chosen for a folder of the tree follows it (#252), and so does
     // hiding one (#253).
     update_chosen_roles(conn, account_id, |chosen| {
         for path in chosen.values_mut() {
-            if let Some(renamed) = renamed_path(path, old_prefix, new_prefix, delimiter) {
+            if let Some(renamed) = rename(path) {
                 *path = renamed;
             }
         }
@@ -244,15 +254,12 @@ pub fn rename_tree(
     update_folder_choices(conn, account_id, |paths| {
         *paths = std::mem::take(paths)
             .into_iter()
-            .map(|path| renamed_path(&path, old_prefix, new_prefix, delimiter).unwrap_or(path))
+            .map(|path| rename(&path).unwrap_or(path))
             .collect();
     })?;
     // So does a favorite.
     super::favorite_folders::rename(conn, account_id, |path| {
-        Some(
-            renamed_path(path, old_prefix, new_prefix, delimiter)
-                .unwrap_or_else(|| path.to_owned()),
-        )
+        Some(rename(path).unwrap_or_else(|| path.to_owned()))
     })
 }
 
@@ -950,6 +957,23 @@ pub fn keep_as_container(conn: &Connection, folder_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Make room for a server path without discarding mail the device still
+/// holds. A real mailbox can itself have a name ending in "[removed …]".
+fn move_leftover(conn: &Connection, account: i64, id: i64, path: &str) -> Result<()> {
+    let base = format!("{path} [removed {id}]");
+    let mut free = base.clone();
+    let mut suffix = 2;
+    while path_exists(conn, account, &free)? {
+        free = format!("{base} {suffix}");
+        suffix += 1;
+    }
+    conn.execute(
+        "UPDATE folders SET path=?3 WHERE account_id=?1 AND id=?2",
+        params![account, id, free],
+    )?;
+    Ok(())
+}
+
 pub fn upsert_jmap(
     conn: &Connection,
     account_id: i64,
@@ -967,11 +991,7 @@ pub fn upsert_jmap(
             )
             .optional()?
         {
-            conn.execute(
-                "UPDATE folders SET path = path || ' [removed ' || id || ']'
-                 WHERE id=?1",
-                params![conflict_id],
-            )?;
+            move_leftover(conn, account_id, conflict_id, name)?;
         }
         let name = unique_jmap_name(conn, account_id, name, jmap_id, Some(folder.id))?;
         // Renamed on the server, so a favorite takes the new name.

@@ -1197,6 +1197,24 @@ pub(crate) async fn follow_mailbox_changes(
     Ok(())
 }
 
+/// A rename needs the original names of parents and children, which can
+/// contain the separator we use for display. Only the paths are cached.
+pub(crate) async fn mailbox_names(c: &ConnectedClient) -> Result<HashMap<String, String>> {
+    let (_, mailboxes) = fetch_mailboxes(c).await?;
+    let mut names = HashMap::with_capacity(mailboxes.len());
+    for mailbox in mailboxes {
+        let (Some(id), Some(name)) = (mailbox.id(), mailbox.name()) else {
+            return Err(CoreError::Jmap(
+                "Mailbox/get omitted a mailbox id or name".into(),
+            ));
+        };
+        if names.insert(id.to_owned(), name.to_owned()).is_some() {
+            return Err(CoreError::Jmap("Mailbox/get repeated a mailbox id".into()));
+        }
+    }
+    Ok(names)
+}
+
 /// Counts can change the Mailbox state without changing the hierarchy
 /// (RFC 8621 section 2.2). Validate the remaining tree before using the
 /// fresh state. Another mailbox moved into it must never be destroyed.
