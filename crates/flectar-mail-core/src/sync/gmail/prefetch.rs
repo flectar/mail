@@ -267,7 +267,9 @@ async fn from_all_mail(
     let all = AllMail::open(ctx, config).await?;
     let other = async {
         // A second connection is worth its sign-in for more than one group.
-        if bring.missing(all_mail::GROUP + 1).await? <= all_mail::GROUP {
+        if std::env::var_os("FLECTAR_TRIAL_ONE").is_some()
+            || bring.missing(all_mail::GROUP + 1).await? <= all_mail::GROUP
+        {
             return Ok(0);
         }
         match AllMail::open(ctx, config).await {

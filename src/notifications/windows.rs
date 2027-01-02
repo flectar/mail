@@ -65,13 +65,13 @@ use windows::{
 /// its toasts (platform/windows/installer.iss).
 const INSTALLED_AUMID: &str = "Flectar.FlectarMail";
 /// A portable copy's app id, apart from the installed copy's.
-const PORTABLE_AUMID: &str = "Flectar.FlectarMail.Test";
+const PORTABLE_AUMID: &str = "Flectar.FlectarMail.Portable";
 /// The `Application Id` in platform/windows/msix/AppxManifest.xml.in.
 const PACKAGE_APPLICATION_ID: &str = "FlectarMail";
 /// The activator class the installer registers.
 const INSTALLED_ACTIVATOR: GUID = GUID::from_u128(0xED445996_CA23_4190_9817_4AABA2693036);
 /// The activator class a portable copy registers for itself.
-const PORTABLE_ACTIVATOR: GUID = GUID::from_u128(0x9C3D5A17_6E42_4B8F_A1D6_52E07B94C3F1);
+const PORTABLE_ACTIVATOR: GUID = GUID::from_u128(0x41EF731B_ECFA_4F1F_8DB4_9B7B00AD4804);
 /// The activator class the Store package declares.
 const PACKAGED_ACTIVATOR: GUID = GUID::from_u128(0x6D5AB7B0_F5FC_4A63_B767_DB4CE788E699);
 /// What COM starts the app with for a click while it isn't running, before
@@ -475,7 +475,7 @@ impl Toasts {
         let notifier = self.notifier()?;
         let document = XmlDocument::new()?;
         document.LoadXml(&HSTRING::from(
-            r#"<toast><visual><binding template="ToastGeneric"><text>Flectar Mail test</text></binding></visual><audio silent="true"/></toast>"#,
+            r#"<toast><visual><binding template="ToastGeneric"><text>Flectar Mail</text></binding></visual><audio silent="true"/></toast>"#,
         ))?;
         let toast = ToastNotification::CreateToastNotification(&document)?;
         toast.SetTag(&HSTRING::from(INTRODUCTION_TAG))?;
@@ -1009,7 +1009,7 @@ fn register_unpackaged(aumid: &str, activator: GUID) -> Result<(), String> {
     let app = windows_registry::CURRENT_USER
         .create(app_model_id_key(aumid))
         .map_err(|error| error.to_string())?;
-    app.set_expand_string("DisplayName", "Flectar Mail test")
+    app.set_expand_string("DisplayName", "Flectar Mail")
         .and_then(|()| app.set_string("CustomActivator", &activator))
         .map_err(|error| error.to_string())?;
     // A picture already there has the color chosen in Settings, which aren't
@@ -1036,8 +1036,8 @@ fn register_unpackaged(aumid: &str, activator: GUID) -> Result<(), String> {
 /// app data. Each app id has its own, so uninstalling the installed copy
 /// (platform/windows/installer.iss) leaves a portable one's.
 fn picture_file(aumid: &str) -> Option<std::path::PathBuf> {
-    let directory = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-        .join(flectar_mail_core::config::FOLDER);
+    let directory =
+        std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("flectar-mail");
     Some(directory.join(format!("notification-icon-{aumid}.png")))
 }
 
