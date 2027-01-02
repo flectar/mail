@@ -970,7 +970,9 @@ fn original_start(ev: &graph::DeltaEvent, master: &SyncRow) -> Option<i64> {
         return Some(original);
     }
     // Graph's all-day originalStart is an instant in the creation zone;
-    // our DATE recurrence IDs name UTC midnight on that calendar day.
+    // our DATE recurrence IDs name UTC midnight on that calendar day. When
+    // that day can't be told, the change goes to the nearest date of the
+    // series rather than being left out.
     let original = graph::whole_day(
         ev.event_type.as_deref(),
         ev.all_day.then_some(ev.start_ms),

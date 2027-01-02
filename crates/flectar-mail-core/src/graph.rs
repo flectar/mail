@@ -927,13 +927,18 @@ fn utc_time(ms: i64) -> String {
 }
 
 /// The occurrence in a page of `instances` whose original start is
-/// `original`. One whose own can't be told isn't taken for another.
+/// `original`. One whose own can't be told isn't taken for another. A date
+/// that became a whole day on its own still has the time of its series as its
+/// name, so the start as it is counts first.
 fn occurrence_in(page: &serde_json::Value, original: i64, all_day: bool) -> Option<String> {
     page.get("value")?
         .as_array()?
         .iter()
         .find(|event| {
-            original_start(event, all_day).is_some_and(|start| (start - original).abs() < 60_000)
+            [false, all_day].into_iter().any(|all_day| {
+                original_start(event, all_day)
+                    .is_some_and(|start| (start - original).abs() < 60_000)
+            })
         })?
         .get("id")?
         .as_str()
@@ -1570,6 +1575,31 @@ mod tests {
             None
         );
         assert_eq!(utc_time(ms("2026-11-23T09:00:00Z")), "2026-11-23T09:00:00Z");
+    }
+
+    /// A date that its organizer made a whole day is still named by the time
+    /// of its series.
+    #[test]
+    fn a_date_that_became_a_whole_day_is_found_by_its_time() {
+        for (zone, time) in [
+            ("UTC", "10:00"),
+            ("Romance Standard Time", "09:00"),
+            ("New Zealand Standard Time", "21:00"),
+            ("Hawaiian Standard Time", "20:00"),
+        ] {
+            let at = |day: &str| format!("2026-11-{day}T{time}:00Z");
+            let page = serde_json::json!({ "value": [
+                { "id": "before", "type": "occurrence", "originalStart": at("16"),
+                  "originalStartTimeZone": zone,
+                  "start": { "dateTime": format!("2026-11-16T{time}:00"), "timeZone": "UTC" } },
+                { "id": "whole-day", "type": "exception", "originalStart": at("23"),
+                  "originalStartTimeZone": zone,
+                  "start": { "dateTime": "2026-11-23T00:00:00", "timeZone": "UTC" } },
+            ]});
+            let found = |day| occurrence_in(&page, ms(&at(day)), true);
+            assert_eq!(found("23").as_deref(), Some("whole-day"), "{zone}");
+            assert_eq!(found("24"), None, "{zone}");
+        }
     }
 
     /// The days of an all-day series start at another hour in UTC in each
