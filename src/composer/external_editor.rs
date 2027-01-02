@@ -186,6 +186,7 @@ fn is_ready(app: &AppWindow) -> bool {
 fn offer(app: &AppWindow) {
     let is_ready = is_ready(app);
     app.global::<ExternalEditor>().set_ready(is_ready);
+    crate::shortcuts::offer_external_editor(is_ready);
     with_composers(|composers| {
         for session in composers.sessions.borrow().iter() {
             if let Some(host) = session.host() {

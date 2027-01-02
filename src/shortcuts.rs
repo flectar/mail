@@ -109,6 +109,16 @@ const RUST_HANDLED: &[&str] = &[
 const SEND_AND_ARCHIVE: &str = "send-and-archive";
 const EXTERNAL_EDITOR: &str = "external-editor";
 
+thread_local! {
+    /// Settings have a command for the external editor. Without one its key
+    /// does nothing and is free for others.
+    static OFFERS_EDITOR: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn offer_external_editor(offers: bool) {
+    OFFERS_EDITOR.set(offers);
+}
+
 fn composer_action(action: &str) -> bool {
     matches!(action, SEND_AND_ARCHIVE | EXTERNAL_EDITOR)
 }
@@ -777,6 +787,7 @@ fn check(action: &str, press: &Press) -> Outcome {
         }
         match state.keys.iter().enumerate().find(|(other, keys)| {
             *other != index
+                && (ACTIONS[*other] != EXTERNAL_EDITOR || OFFERS_EDITOR.get())
                 && conflicts_with(action, ACTIONS[*other])
                 && keys.iter().any(|key| Chord::of(key).overlaps(&chord))
         }) {
@@ -1768,6 +1779,24 @@ mod tests {
         let trimmed = state(defaults, saved(&[("archive", five.as_slice())]));
         assert_eq!(keys_of(&trimmed.keys, "archive").len(), MOST_KEYS);
         assert!(!keys_of(&trimmed.keys, "archive").contains(&keys(&["F3"])));
+    }
+
+    #[test]
+    fn the_external_editors_key_is_free_until_it_has_a_command() {
+        let defaults = defaults(&[
+            ("send-and-archive", &[&["Alt", "Return"]]),
+            ("external-editor", &[&["Control", "E"]]),
+        ]);
+        STATE.set(Some(state(defaults, Saved::new())));
+        assert_eq!(
+            check(SEND_AND_ARCHIVE, &control("e")),
+            Outcome::Add(keys(&["Control", "E"]))
+        );
+        offer_external_editor(true);
+        assert_eq!(
+            check(SEND_AND_ARCHIVE, &control("e")),
+            Outcome::Taken(EXTERNAL_EDITOR, keys(&["Control", "E"]))
+        );
     }
 
     #[test]

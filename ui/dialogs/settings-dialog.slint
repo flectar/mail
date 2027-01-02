@@ -5464,7 +5464,7 @@ export component SettingsDialog inherits Rectangle {
                                     : ["compose", "reply", "reply-all", "reply-list", "forward", "edit-as-new", "message-source", "undo", "send-and-archive", "external-editor",
                                         "check-mail", "check-all-mail", "search", "toggle-read", "mark-read", "mark-unread", "toggle-star",
                                         "archive", "move-to", "copy-to", "spam", "trash"] : ShortcutRow {
-                                    visible: action != "external-editor" || ExternalEditor.available;
+                                    visible: action != "external-editor" || ExternalEditor.ready;
                                     action: action;
                                     compact: root.compact;
                                     title-color: root.body-text;
