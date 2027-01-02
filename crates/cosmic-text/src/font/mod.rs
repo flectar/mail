@@ -55,6 +55,7 @@ pub struct Font {
     id: fontdb::ID,
     monospace_fallback: Option<FontMonospaceFallback>,
     pub(crate) italic_or_oblique: bool,
+    pub(crate) max_weight: u16,
 }
 
 impl fmt::Debug for Font {
@@ -138,6 +139,10 @@ impl Font {
         // `ShaperData`, and once to create the persistent `FontRef` tied to the
         // lifetime of the face data.
         let font_ref = FontRef::from_index((*data).as_ref(), info.index).ok()?;
+        let max_weight = font_ref
+            .axes()
+            .get_by_tag(Tag::new(b"wght"))
+            .map_or(info.weight.0, |axis| axis.max_value() as u16);
         let location = font_ref
             .axes()
             .location([(Tag::new(b"wght"), weight.0 as f32)]);
@@ -236,6 +241,7 @@ impl Font {
             .ok()?,
             data: FontData::new(Blob::new(data), info.index),
             italic_or_oblique: info.style == Style::Italic || info.style == Style::Oblique,
+            max_weight,
         })
     }
 }
