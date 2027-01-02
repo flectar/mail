@@ -1340,9 +1340,20 @@ it on a tablet, opens the editor there for an hour. A click on a free hour of
 the week view selects its day, where **New event** then starts.
 
 Right-click an event in any of these views, or hold a finger on it, to edit,
-duplicate or delete it. In the agenda the menu key and Shift+F10 open the same
-menu for the event the arrow keys chose. What an event doesn't allow, such as
-editing someone else's, its menu doesn't allow either.
+duplicate or delete it. The menu key and Shift+F10 open the same menu for the
+event the keyboard is on. What an event doesn't allow, such as editing someone
+else's, its menu doesn't allow either.
+
+All days and events can be reached with the keyboard. Tab goes into the view and
+the next Tab leaves it. In the day and week views, Up and Down go through the
+events of a day, and Left and Right go to the day beside it, to the event
+nearest to the same time. In the month the four arrows go by days and weeks. Home
+and End go to the ends of the week, and Page Up and Page Down go a day, week or
+month back or on, in the month view with Shift a year. Return or Space opens the
+event, or in the month the list of the day's events. Delete, or Backspace on a
+Mac, deletes the event the keyboard is on, with the same question as its menu.
+Escape closes a list. On a phone with a keyboard, Return goes from the month to
+the events below it, and Escape goes back.
 
 **Duplicate** opens a new event with the title, place, description, categories,
 reminders and times of the one you chose, in the same calendar if that takes new

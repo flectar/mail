@@ -41,6 +41,7 @@ mod calendar_editor_actions;
 mod calendar_editor_times;
 mod calendar_files;
 mod calendar_form;
+mod calendar_grid_keys;
 mod calendar_layout;
 mod calendar_subscriptions;
 mod calendars;
@@ -4168,6 +4169,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let calendar_today = Local::now().date_naive();
     app.global::<CalendarAgendaNavigation>()
         .on_index(calendar::agenda_row_index);
+    let calendar_keys = app.global::<CalendarKeys>();
+    calendar_keys.on_target(calendar_grid_keys::target);
+    calendar_keys.on_month_place(calendar_grid_keys::month_place);
+    calendar_keys.on_list_place(calendar_grid_keys::list_place);
     let calendar_state = Rc::new(RefCell::new(LocalCalendarState::new(calendar_today)));
     app.set_calendar_sources(Rc::clone(&calendar_state.borrow().source_rows).into());
     app.set_calendar_sidebar_sources(Rc::clone(&calendar_state.borrow().sidebar_rows).into());

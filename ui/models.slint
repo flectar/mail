@@ -762,6 +762,49 @@ export struct CalendarTimedBlock {
     continues_after: bool,
 }
 
+// What the keyboard can stand on in the day, week and month views.
+export enum CalendarStopKind {
+    day,
+    event,
+    // "+N more", where the all-day events don't all fit.
+    more,
+}
+
+// The place of the keyboard in those views. A date and an event name it, so it
+// outlasts a sync that lists the events anew.
+export struct CalendarStop {
+    iso_date: string,
+    kind: CalendarStopKind,
+    event: CalendarEventRow,
+    // When a timed event starts, in minutes after midnight, or -1. A way to
+    // the side keeps to it, also across a day without events.
+    minutes: int,
+    // Its place in its day, from the day itself at 0.
+    place: int,
+    // Its place among all that the view shows (src/calendar_grid_keys.rs), or
+    // -1 while its day doesn't show.
+    item: int,
+}
+
+// What the day and week views show.
+export struct CalendarGrid {
+    days: [CalendarWeekDay],
+    bars: [CalendarBar],
+    // The lanes of bars that show above "+N more".
+    lanes: int,
+    blocks: [CalendarTimedBlock],
+}
+
+export enum CalendarMove {
+    // To where the keyboard was, what took that place, or after a way to the
+    // side the event nearest to its time.
+    stay,
+    // To the first event of the day, or the day.
+    enter,
+    up,
+    down,
+}
+
 // A flat model lets ListView virtualize individual events, including busy days.
 export struct CalendarAgendaRow {
     key: string,

@@ -1,0 +1,33 @@
+// Puts off what a key asks for while it is held, so that only the place where
+// it ends is loaded and not each one it passes.
+export component HeldKey {
+    width: 0px;
+    height: 0px;
+    // Load the place where the key led.
+    callback due();
+
+    later := Timer {
+        interval: 150ms;
+        running: false;
+        triggered => { root.finish(); }
+    }
+
+    // The first press is due at once, a repeat once the key rests.
+    public function pressed(held: bool) {
+        if held {
+            later.running = true;
+            later.restart();
+        } else {
+            later.running = false;
+            root.due();
+        }
+    }
+
+    // Load what waits at once, as when the keyboard goes elsewhere.
+    public function finish() {
+        if later.running {
+            later.running = false;
+            root.due();
+        }
+    }
+}

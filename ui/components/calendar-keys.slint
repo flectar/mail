@@ -1,0 +1,276 @@
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { HeldKey } from "held-key.slint";
+import { DateStep, DateTimeFields } from "date-time-fields.slint";
+import { CalendarDay, CalendarEventRow, CalendarGrid, CalendarMove, CalendarStop, CalendarStopKind } from "../models.slint";
+import { Shortcuts } from "../shortcuts.slint";
+
+// Where a key leads in the calendar (src/calendar_grid_keys.rs).
+export global CalendarKeys {
+    pure callback target(CalendarGrid, CalendarStop, CalendarMove) -> CalendarStop;
+    pure callback month-place([CalendarDay], string) -> int;
+    pure callback list-place([CalendarEventRow], CalendarEventRow, int) -> int;
+}
+
+// The days of the month, or the days and events of the day and week views, as
+// one stop for Tab. What shows stands in here with its place as
+// accessible-item-index, which tells a screen reader where the keyboard is.
+export component CalendarGridKeys inherits FocusVisibleScope {
+    // The view has the days of a month, which Up and Down pass by weeks.
+    in property <bool> month;
+    in property <bool> one-day;
+    in property <[CalendarDay]> month-days;
+    in property <CalendarGrid> grid;
+    in property <string> selected-date;
+    // Kept by the calendar, for the views have one place of the keyboard.
+    in-out property <CalendarStop> cursor;
+    // Its place among all that shows, or -1.
+    out property <int> item: root.month ? CalendarKeys.month-place(root.month-days, root.cursor.iso-date) : root.cursor.item;
+    // The same while the keyboard is to be seen there.
+    out property <int> marked: self.focus-visible ? root.item : -1;
+    callback select-date(string);
+    // Brings the stop into view.
+    callback reveal();
+    callback open(CalendarEventRow);
+    // List the events of the day.
+    callback open-day();
+    callback open-menu(CalendarEventRow);
+    callback end(CalendarEventRow);
+
+    focus-on-click: false;
+    focus-on-tab-navigation: true;
+    accessible-role: list;
+    accessible-item-count: root.month ? root.month-days.length
+        : 2 * root.grid.days.length + root.grid.bars.length + root.grid.blocks.length;
+    accessible-delegate-focus: self.has-focus ? root.item : -1;
+
+    // A key moved it, and not the mouse.
+    private property <bool> by-key: false;
+    // The day is to be selected, which loads its events.
+    private property <bool> unsent: false;
+    private property <bool> to-reveal: false;
+
+    // The events are listed anew, or another week shows.
+    private property <bool> ready: root.cursor.iso-date != "";
+    private property <CalendarGrid> listed: root.grid;
+    changed listed => {
+        let before = root.cursor;
+        root.settle(CalendarMove.stay);
+        // Another event took the place of one that went.
+        if root.by-key && self.has-focus && root.item >= 0 && before.item >= 0
+            && (before.kind != root.cursor.kind || before.event.id != root.cursor.event.id || before.event.recurrence-id != root.cursor.event.recurrence-id) {
+            root.reveal();
+        }
+    }
+
+    function settle(to: CalendarMove) {
+        if root.ready && !root.month { root.cursor = CalendarKeys.target(root.grid, root.cursor, to); }
+        if root.to-reveal && root.item >= 0 {
+            root.to-reveal = false;
+            root.reveal();
+        }
+    }
+
+    // While a key is held only the day where it ends is loaded.
+    held-key := HeldKey {
+        due => { root.send(); }
+    }
+
+    function send() {
+        if root.unsent {
+            root.unsent = false;
+            if root.cursor.iso-date != root.selected-date { root.select-date(root.cursor.iso-date); }
+        }
+        root.settle(CalendarMove.stay);
+    }
+
+    function go(step: DateStep, held: bool) {
+        let date = DateTimeFields.step-date(root.cursor.iso-date, step, DateTimeFields.first-weekday);
+        if date == "" || date == root.cursor.iso-date { return; }
+        root.cursor = { iso-date: date, kind: CalendarStopKind.day, minutes: root.cursor.minutes, item: -1 };
+        root.unsent = true;
+        root.to-reveal = true;
+        if held { root.settle(CalendarMove.stay); }
+        held-key.pressed(held);
+    }
+
+    function step(to: CalendarMove) {
+        root.to-reveal = true;
+        root.settle(to);
+    }
+
+    // On the day that is selected, where the keyboard isn't there already.
+    function enter() {
+        if root.cursor.iso-date == root.selected-date && root.item >= 0 { return; }
+        root.cursor = { iso-date: root.selected-date, minutes: -1, item: -1 };
+        root.step(CalendarMove.enter);
+    }
+
+    changed has-focus => {
+        if self.has-focus {
+            if self.reached-by-tab { root.by-key = true; }
+            if self.reached-by-tab || root.item < 0 { root.enter(); }
+        } else {
+            root.send();
+        }
+    }
+
+    // The mouse chose this day, or an event there.
+    public function point(date: string, kind: CalendarStopKind, event: CalendarEventRow) {
+        root.cursor = { iso-date: date, kind: kind, event: event, minutes: -1, item: 0 };
+        root.unsent = false;
+        root.to-reveal = false;
+        root.by-key = false;
+        root.settle(CalendarMove.stay);
+        self.focus();
+        self.pointer-activated();
+    }
+
+    // A dialog or a menu gives the keyboard back, also with each new number.
+    in property <int> focus-asked;
+    changed focus-asked => { self.take-back(); }
+    public function take-back() {
+        self.focus();
+        if !root.by-key { self.pointer-activated(); }
+    }
+
+    // The same keys as in the mail list.
+    for shortcut in Shortcuts.trash : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.has-focus && Shortcuts.on(shortcut);
+        activated => {
+            root.send();
+            if !root.month && root.cursor.kind == CalendarStopKind.event && root.item >= 0 { root.end(root.cursor.event); }
+        }
+    }
+
+    key-pressed(event) => {
+        if !self.has-focus || event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+        if root.item < 0 && !root.unsent { root.enter(); }
+        root.by-key = true;
+        if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+            root.send();
+            if root.month || root.cursor.kind != CalendarStopKind.event || root.item < 0 { return reject; }
+            root.open-menu(root.cursor.event);
+            return accept;
+        }
+        if event.modifiers.shift {
+            if !root.month { return reject; }
+            if event.text == Key.PageUp { root.go(DateStep.previous-year, event.repeat); return accept; }
+            if event.text == Key.PageDown { root.go(DateStep.next-year, event.repeat); return accept; }
+            return reject;
+        }
+        if event.text == Key.LeftArrow { root.go(DateStep.previous-day, event.repeat); return accept; }
+        if event.text == Key.RightArrow { root.go(DateStep.next-day, event.repeat); return accept; }
+        if event.text == Key.UpArrow {
+            if root.month { root.go(DateStep.previous-week, event.repeat); } else { root.step(CalendarMove.up); }
+            return accept;
+        }
+        if event.text == Key.DownArrow {
+            if root.month { root.go(DateStep.next-week, event.repeat); } else { root.step(CalendarMove.down); }
+            return accept;
+        }
+        if event.text == Key.PageUp {
+            root.go(root.month ? DateStep.previous-month : root.one-day ? DateStep.previous-day : DateStep.previous-week, event.repeat);
+            return accept;
+        }
+        if event.text == Key.PageDown {
+            root.go(root.month ? DateStep.next-month : root.one-day ? DateStep.next-day : DateStep.next-week, event.repeat);
+            return accept;
+        }
+        if event.text == Key.Home && !root.one-day { root.go(DateStep.week-start, event.repeat); return accept; }
+        if event.text == Key.End && !root.one-day { root.go(DateStep.week-end, event.repeat); return accept; }
+        if event.text == Key.Return || event.text == Key.Space {
+            root.send();
+            if root.item < 0 { return accept; }
+            if root.month || root.cursor.kind == CalendarStopKind.more { root.open-day(); }
+            else if root.cursor.kind == CalendarStopKind.event { root.open(root.cursor.event); }
+            return accept;
+        }
+        reject
+    }
+}
+
+// The events of one day in a list, as one stop for Tab.
+export component EventListKeys inherits FocusVisibleScope {
+    in property <[CalendarEventRow]> events;
+    private property <CalendarEventRow> event;
+    private property <int> place: 0;
+    // Where the keyboard is, which its event names, or -1 in an empty list.
+    out property <int> item: CalendarKeys.list-place(root.events, root.event, root.place);
+    out property <int> marked: self.focus-visible ? root.item : -1;
+    // Brings the event into view.
+    callback reveal(int);
+    callback open(CalendarEventRow);
+    callback open-menu(CalendarEventRow);
+    callback end(CalendarEventRow);
+    // Escape.
+    callback leave();
+    private property <bool> by-key: false;
+
+    enabled: root.events.length > 0;
+    focus-on-click: false;
+    focus-on-tab-navigation: true;
+    accessible-role: list;
+    accessible-item-count: root.events.length;
+    accessible-delegate-focus: self.has-focus ? root.item : -1;
+
+    function go(place: int) {
+        root.place = clamp(place, 0, root.events.length - 1);
+        root.event = root.events[root.place];
+        root.reveal(root.place);
+    }
+
+    changed has-focus => {
+        if self.has-focus {
+            if self.reached-by-tab { root.by-key = true; }
+            root.go(root.item);
+        }
+    }
+
+    // The mouse chose this event.
+    public function point(place: int) {
+        root.by-key = false;
+        root.place = place;
+        root.event = root.events[place];
+        self.focus();
+        self.pointer-activated();
+    }
+
+    // Another part of the calendar gives the keyboard to the first event.
+    public function start() {
+        root.by-key = true;
+        root.place = 0;
+        root.event = root.events[0];
+        self.focus();
+    }
+
+    in property <int> focus-asked;
+    changed focus-asked => { self.take-back(); }
+    public function take-back() {
+        self.focus();
+        if !root.by-key { self.pointer-activated(); }
+    }
+
+    for shortcut in Shortcuts.trash : KeyBinding {
+        keys: shortcut.keys;
+        enabled: root.has-focus && root.item >= 0 && Shortcuts.on(shortcut);
+        activated => { root.end(root.events[root.item]); }
+    }
+
+    key-pressed(event) => {
+        if event.text == Key.Escape { root.leave(); return accept; }
+        if !self.has-focus || root.item < 0 || event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+        root.by-key = true;
+        if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+            root.open-menu(root.events[root.item]);
+            return accept;
+        }
+        if event.modifiers.shift { return reject; }
+        if event.text == Key.UpArrow { root.go(root.item - 1); return accept; }
+        if event.text == Key.DownArrow { root.go(root.item + 1); return accept; }
+        if event.text == Key.Home { root.go(0); return accept; }
+        if event.text == Key.End { root.go(root.events.length - 1); return accept; }
+        if event.text == Key.Return || event.text == Key.Space { root.open(root.events[root.item]); return accept; }
+        reject
+    }
+}
