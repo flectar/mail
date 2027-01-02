@@ -1776,6 +1776,16 @@ msgid "Could not save tabs preference: {}"
 msgstr ""
 
 #: ui/app.slint
+msgid "Could not save the section settings: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid ""
+"You have unsaved changes. Contacts will be hidden the next time Flectar Mail "
+"starts."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not save spelling preference: {}"
 msgstr ""
 
@@ -13245,6 +13255,10 @@ msgid "Message preview"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Show Contacts"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 msgid "Frameless window"
 msgstr ""
 
@@ -13737,6 +13751,10 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Keep several mailboxes, conversations and other places open in tabs."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Hiding Contacts closes its tabs. Address suggestions still work."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

@@ -112,7 +112,8 @@ fn account_entry(config: &crate::models::AccountConfig, body: Value) -> Entry {
 }
 
 /// Preferences that follow the user to every device: how the app looks and
-/// reads, and how mail and contacts behave. Window, notification, sound,
+/// reads, and how mail and contacts behave. Each device chooses which
+/// sections to show. Window, notification, sound,
 /// battery and storage choices stay per device, as do AI and OAuth app
 /// settings, which go with secrets kept on each device, accessibility and
 /// update choices, the address given for news about the app, spelling, whose

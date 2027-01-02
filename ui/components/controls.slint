@@ -114,6 +114,7 @@ export component TextEdit inherits Rectangle {
 }
 
 export component Switch inherits Rectangle {
+    forward-focus: switch-focus;
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
     in property <string> control-label: "";

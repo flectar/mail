@@ -1178,6 +1178,14 @@ mod tests {
     }
 
     fn shown(app: &AppWindow, label: &str) -> Option<i_slint_core::item_tree::ItemRc> {
+        labelled(app, label, |item| item.is_visible())
+    }
+
+    fn labelled(
+        app: &AppWindow,
+        label: &str,
+        matches: impl Fn(&i_slint_core::item_tree::ItemRc) -> bool,
+    ) -> Option<i_slint_core::item_tree::ItemRc> {
         use i_slint_core::{
             accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
         };
@@ -1185,7 +1193,7 @@ mod tests {
         ItemRc::new_root(WindowInner::from_pub(app.window()).component()).visit_descendants(
             |item| {
                 let text = item.accessible_string_property(AccessibleStringProperty::Label);
-                if item.is_visible() && text.as_deref() == Some(label) {
+                if text.as_deref() == Some(label) && matches(item) {
                     ControlFlow::Break(item.clone())
                 } else {
                     ControlFlow::Continue(())
@@ -1346,6 +1354,65 @@ mod tests {
             assert_eq!(app.get_contact_notes(), notes);
         }
         assert!(!has_unsaved_edits(&app, &state.borrow()));
+    }
+
+    #[test]
+    fn hiding_contacts_waits_for_the_answer_about_unsaved_changes() {
+        use i_slint_core::{
+            accessibility::AccessibilityAction, input::FocusReason, items::AccessibleRole,
+            window::WindowInner,
+        };
+
+        let (app, state, _stored, draw) = shown_contacts();
+        crate::form_focus::connect(&app);
+        let window = WindowInner::from_pub(app.window());
+        let sections = app.global::<crate::SectionsUi>();
+        let weak = app.as_weak();
+        sections.on_save_contacts(move |contacts| {
+            crate::settings_controller::apply_sections(
+                &weak.unwrap(),
+                flectar_mail_core::models::Sections { contacts },
+            );
+        });
+        app.set_contact_notes("Met in Turin".into());
+        let switch = || {
+            labelled(&app, "Show Contacts", |item| {
+                item.accessible_role() == AccessibleRole::Switch
+            })
+            .unwrap()
+        };
+        // A backup may have finished while the user was editing.
+        crate::settings_controller::apply_sections(
+            &app,
+            flectar_mail_core::models::Sections { contacts: false },
+        );
+        assert!(sections.get_contacts());
+        for answer in ["Keep editing", "Discard changes"] {
+            app.invoke_open_settings();
+            draw();
+            let opener = switch();
+            window.set_focus_item(&opener, true, FocusReason::Programmatic);
+            opener.accessible_action(&AccessibilityAction::Default);
+            draw();
+            assert!(sections.get_contacts());
+            assert_eq!(app.get_contact_notes(), "Met in Turin");
+            assert!(shown(&app, "FIRST NAME").is_some(), "the form is shown");
+            click(&app, answer);
+            draw();
+            assert_eq!(sections.get_contacts(), answer == "Keep editing");
+            if answer == "Keep editing" {
+                assert_eq!(app.get_active_view(), "contacts");
+                assert!(app.global::<crate::FormFocus>().invoke_page_has_focus());
+                assert!(has_unsaved_edits(&app, &state.borrow()));
+            } else {
+                assert_eq!(app.get_active_view(), "settings");
+                assert!(app.global::<crate::FormFocus>().invoke_page_has_focus());
+                assert!(window.focus_item.borrow().upgrade() == Some(switch()));
+            }
+        }
+        assert!(!has_unsaved_edits(&app, &state.borrow()));
+        switch().accessible_action(&AccessibilityAction::Default);
+        assert!(sections.get_contacts());
     }
 
     #[test]

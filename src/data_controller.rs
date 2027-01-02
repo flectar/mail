@@ -374,6 +374,14 @@ fn restore_preferences(
     {
         settings.show_tabs = enabled;
     }
+    // Older backups may know only some of the sections on this device.
+    if let Some(enabled) = preferences
+        .get("sections")
+        .and_then(|sections| sections.get("contacts"))
+        .and_then(|value| value.as_bool())
+    {
+        settings.sections.contacts = enabled;
+    }
     if let Some(enabled) = preferences
         .get("conversationView")
         .and_then(|value| value.as_bool())
@@ -1422,6 +1430,7 @@ pub(super) fn register_data_management_callbacks(
                     "emptyJunkAfterDays": settings.empty_junk_after_days,
                     "showAvatars": settings.show_avatars,
                     "showTabs": settings.show_tabs,
+                    "sections": settings.sections,
                     "conversationView": settings.conversation_view,
                     "keepMessagesOpen": settings.keep_messages_open,
                     "workspaceLayout": settings.workspace_layout,
@@ -1822,6 +1831,37 @@ fn exported_mark_read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_backups_keep_contacts_and_new_ones_only_change_visibility() {
+        let mut settings = Settings::default();
+        let learning = settings.collect_outgoing_contacts;
+        let suggestions = settings.suggest_learned_contacts;
+        for preferences in [
+            serde_json::json!({"showTabs":false}),
+            serde_json::json!({"sections":{}}),
+            serde_json::json!({"sections":{"future":false}}),
+            serde_json::json!({"sections":{"contacts":"false"}}),
+        ] {
+            for enabled in [false, true] {
+                settings.sections.contacts = enabled;
+                restore_preferences(&mut settings, &preferences);
+                assert_eq!(settings.sections.contacts, enabled);
+            }
+        }
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({"sections":{"contacts":false}}),
+        );
+        assert!(!settings.sections.contacts);
+        restore_preferences(
+            &mut settings,
+            &serde_json::json!({"sections":{"contacts":true,"future":false}}),
+        );
+        assert!(settings.sections.contacts);
+        assert_eq!(settings.collect_outgoing_contacts, learning);
+        assert_eq!(settings.suggest_learned_contacts, suggestions);
+    }
 
     #[test]
     fn a_backup_never_weakens_privacy() {

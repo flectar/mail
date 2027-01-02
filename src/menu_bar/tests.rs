@@ -442,6 +442,47 @@ fn commands_follow_what_a_mails_folder_allows() {
 }
 
 #[test]
+fn the_contacts_menu_and_every_reader_follow_the_saved_choice() {
+    let (inbox, menus, front) = open_app();
+    let app = &inbox.app;
+    settings_controller::register_settings_preference_callbacks(
+        app,
+        &inbox.state,
+        inbox.runtime.handle(),
+    );
+    let sections = app.global::<SectionsUi>();
+    let rows = inbox.state.borrow().messages.clone();
+    let windows = app.global::<ReaderWindows>();
+    let available = || menus.command(Some(&front), "view:contacts").is_some();
+    let saved = || {
+        inbox
+            .runtime
+            .block_on(inbox.core.load_settings())
+            .unwrap()
+            .sections
+            .contacts
+    };
+    let visible = |id| {
+        reader_window::host(id)
+            .unwrap()
+            .upgrade()
+            .unwrap()
+            .global::<SectionsUi>()
+            .get_contacts()
+    };
+    windows.invoke_open(rows[0].id);
+    assert!(available() && visible(1));
+    sections.invoke_save_contacts(false);
+    windows.invoke_open(rows[1].id);
+    assert!(!available() && !visible(1) && !visible(2));
+    assert!(menus.command(Some(&front), "view:mail").is_some());
+    assert!(!saved());
+    sections.invoke_save_contacts(true);
+    assert!(available() && visible(1) && visible(2));
+    assert!(saved());
+}
+
+#[test]
 fn a_conversations_window_acts_on_its_own_conversation() {
     let (inbox, menus, _) = open_app();
     let rows = inbox.state.borrow().messages.clone();

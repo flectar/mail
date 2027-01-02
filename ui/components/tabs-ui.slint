@@ -79,6 +79,8 @@ export global TabsUi {
     // Mail is grouped differently now: tabs forget the conversations or
     // messages they had open, whose ids belong to the old grouping.
     callback regroup();
+    // Close a hidden section in open tabs and in Reopen Closed Tab.
+    callback hide-section(string);
     // Save every tab now, before the application exits.
     callback flush();
     // Another screen replaced the mail view, or mail shows again. Tabs keep
