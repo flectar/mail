@@ -2059,7 +2059,13 @@ export component MailListPane inherits FocusScope {
                                     height: parent.height;
                                     visible: !entry.is_header;
                                     enabled: !entry.is_header && !root.compact;
-                                    data: MailDragApi.make-transfer(mail-data.id, mail-data.account_id);
+                                    // The checked messages go along, which only the app knows.
+                                    // A drag takes the pointer from the row first, so this asks
+                                    // the app anew as one begins.
+                                    data: {
+                                        row-hit.has-hover;
+                                        MailDragApi.make-transfer(mail-data.id, mail-data.account_id)
+                                    };
 
                                     Rectangle {
                                         width: parent.width;
