@@ -263,14 +263,18 @@ impl Series {
                 None => SeriesClock::device().instant(wall),
             }
         };
-        // Another clock than this device's may have changed on other days. So
-        // one that had that very time there isn't certain when another comes
-        // within an hour.
-        let most = if self.ahead.is_some() { HOUR_MS } else { 0 };
+        // Another clock than this device's may have been an hour off on other
+        // days. So one that had that very time there isn't certain when
+        // another is an hour from it.
+        let off = |then: i64| match then.abs_diff(was) {
+            0 => true,
+            HOUR_MS => self.ahead.is_some(),
+            _ => false,
+        };
         let mut near = names
             .iter()
             .copied()
-            .filter(|name| then(*name).is_some_and(|then| then.abs_diff(was) <= most));
+            .filter(|name| then(*name).is_some_and(off));
         near.next().filter(|_| near.next().is_none())
     }
 }

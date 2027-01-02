@@ -2240,7 +2240,7 @@ mod tests {
         let mut conn = before_windows_times();
         // Twice or three times a day, an hour apart, or once.
         let rule = |name: &str| match name {
-            "once in summer" => "FREQ=DAILY;COUNT=400",
+            "once in summer" | "once between" => "FREQ=DAILY;COUNT=400",
             "between two" => "FREQ=DAILY;BYHOUR=9,10,11;COUNT=400",
             _ => "FREQ=DAILY;BYHOUR=9,10;COUNT=400",
         };
@@ -2282,6 +2282,13 @@ mod tests {
             // Read on a clock an hour ahead of UTC in January, two in July.
             (
                 "between elsewhere",
+                "\r\nEXDATE:20270105T083000Z".to_owned(),
+                elsewhere,
+            ),
+            // Half an hour from the one of its day, so it is from before the
+            // series had these times.
+            (
+                "once between",
                 "\r\nEXDATE:20270105T083000Z".to_owned(),
                 elsewhere,
             ),
