@@ -891,3 +891,16 @@ fn a_held_return_on_a_phone_goes_to_the_events_and_opens_none() {
     assert_eq!(page.at(), "Fair");
     assert!(!page.details_of());
 }
+
+/// Delete does nothing for an event that can't be deleted, so its list stays.
+#[test]
+fn a_days_list_stays_for_an_event_that_cannot_go() {
+    let page = Page::by_tab("month", false);
+    page.key(Key::RightArrow);
+    page.key(Key::RightArrow);
+    page.key(Key::Return);
+    page.key(Key::End);
+    assert_eq!(page.at(), "Dinner");
+    page.key(Key::Delete);
+    assert_eq!((page.popups(), page.at()), (1, "Dinner".into()));
+}

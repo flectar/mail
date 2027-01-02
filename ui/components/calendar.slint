@@ -1950,7 +1950,12 @@ export component FunctionalCalendarView inherits Rectangle {
                     day-list-menu.open-for(event, self.absolute-position.x + 26px,
                         self.absolute-position.y + day-list-view.y + day-list-view.content-y + (self.item + 1) * self.row-height, true);
                 }
-                end(event) => { day-list.close(); root.end(event); }
+                end(event) => {
+                    if EventActions.ending(event.deletable, event.removable) != EventEnding.none {
+                        day-list.close();
+                        root.end(event);
+                    }
+                }
                 // The rows are of one height.
                 private property <length> row-height: day-list-view.content-height / max(1, root.day-list-events.length);
                 reveal(place) => {
