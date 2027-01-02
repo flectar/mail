@@ -19,9 +19,12 @@ export component EventHit inherits TouchArea {
     private property <duration> hold-time;
     private property <length> hold-x;
     private property <length> hold-y;
+    // How far into the event the pointer chose it, or less than 0 for a screen
+    // reader.
+    out property <length> pressed-at: -1px;
 
     accessible-role: button;
-    accessible-action-default => { root.activated(); }
+    accessible-action-default => { root.pressed-at = -1px; root.activated(); }
     mouse-cursor: ControlMetrics.press-cursor;
     pointer-event(event) => {
         if event.kind == PointerEventKind.down {
@@ -46,12 +49,14 @@ export component EventHit inherits TouchArea {
         }
     }
     clicked => {
+        root.pressed-at = root.hold-x;
         if !root.menu-opened { root.activated(); }
         root.menu-opened = false;
     }
 
     function open-menu() {
         root.menu-opened = true;
+        root.pressed-at = root.hold-x;
         root.menu-wanted(root.absolute-position.x + root.hold-x, root.absolute-position.y + root.hold-y);
     }
 

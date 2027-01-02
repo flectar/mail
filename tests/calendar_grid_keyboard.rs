@@ -1158,3 +1158,44 @@ fn the_hours_scroll_no_further_than_midnight() {
     let (_, bottom) = page.sides("View details for Night train");
     assert!((bottom - 720.0).abs() < 1.0, "{bottom}");
 }
+
+/// The day under the pointer is the one selected, so the month stays.
+#[test]
+fn a_click_on_a_long_event_selects_the_day_under_it() {
+    let page = Page::new("month", false);
+    let mut visit = event(51, "Visit", 1, 5, None);
+    visit.row.detail = "Until Friday".into();
+    visit.from = december(1) - Days::new(1);
+    page.events.borrow_mut().push(visit);
+    page.sync();
+    let friday = page.middle("December 4");
+    let name = "View details for Visit";
+    let at = LogicalPosition::new(friday.x, page.middle(name).y);
+    page.press(at, PointerEventButton::Left);
+    page.release(at, PointerEventButton::Left);
+    assert!(page.details_of());
+    assert_eq!(page.take_asked(), ["select 2026-12-04"]);
+    page.key(Key::Escape);
+    assert_eq!(page.at(), "December 4");
+    // Its menu on Thursday.
+    let thursday = LogicalPosition::new(page.middle("December 3").x, at.y);
+    page.press(thursday, PointerEventButton::Right);
+    page.release(thursday, PointerEventButton::Right);
+    page.key(Key::Escape);
+    assert_eq!(page.take_asked(), ["select 2026-12-03"]);
+    // In the week, and with a screen reader, which has no pointer.
+    page.ui.set_view_mode("week".into());
+    page.sync();
+    let wednesday = page.middle("December 2").x;
+    let at = LogicalPosition::new(wednesday, page.middle(name).y);
+    page.press(at, PointerEventButton::Left);
+    page.release(at, PointerEventButton::Left);
+    assert_eq!(page.take_asked(), ["select 2026-12-02"]);
+    page.key(Key::Escape);
+    assert_eq!(page.at(), "Visit");
+    let visit = page.find(AccessibleRole::Button, name).unwrap();
+    visit.accessible_action(&AccessibilityAction::Default);
+    page.wait(20);
+    assert!(page.details_of());
+    assert_eq!(page.take_asked(), ["select 2026-11-30"]);
+}

@@ -97,6 +97,7 @@ export component CalendarEvent inherits Rectangle {
     // Where the line for the current time crosses, if it does. It goes below
     // the text: a title struck through is a cancelled event's.
     in property <length> now-y: -1px;
+    out property <length> pressed-at: event-hit.pressed-at;
     callback clicked;
     // Its menu is wanted at this point of the window.
     callback menu-wanted(x: length, y: length);
@@ -973,6 +974,18 @@ export component FunctionalCalendarView inherits Rectangle {
         grid-keys.point(date, CalendarStopKind.event, event);
     }
 
+    // The day of a bar under the pointer, which was `at` from its start at `x`,
+    // or its first one.
+    pure function pressed-column(bar: CalendarBar, x: length, at: length, day-width: length) -> int {
+        return at < 0px ? bar.column : clamp(floor((x + at) / day-width), bar.column, bar.column + bar.span - 1);
+    }
+    function choose-in-week(bar: CalendarBar, x: length, at: length) {
+        root.choose(root.week-days[root.pressed-column(bar, x, at, root.column-width)].iso-date, bar.event);
+    }
+    function choose-in-month(bar: CalendarBar, x: length, at: length) {
+        root.choose(root.month-days[bar.row * 7 + root.pressed-column(bar, x, at, root.main-width / 7)].iso-date, bar.event);
+    }
+
     // How wide each lane of a day's events is that overlap.
     pure function lane-width(block: CalendarTimedBlock) -> length {
         return (root.column-width - 10px) / max(1, block.lanes);
@@ -1292,8 +1305,8 @@ export component FunctionalCalendarView inherits Rectangle {
                         outline-color: root.event-outline(bar.event);
                         title-color: root.event-ink(bar.event, root.title-color);
                         detail-color: root.event-ink(bar.event, root.body-color);
-                        clicked => { root.choose(root.week-days[bar.column].iso-date, bar.event); root.show-event(bar.event); grid-keys.select(); }
-                        menu-wanted(x, y) => { root.choose(root.week-days[bar.column].iso-date, bar.event); event-menu.open-for(bar.event, x, y, false); }
+                        clicked => { root.choose-in-week(bar, self.x, self.pressed-at); root.show-event(bar.event); grid-keys.select(); }
+                        menu-wanted(x, y) => { root.choose-in-week(bar, self.x, self.pressed-at); event-menu.open-for(bar.event, x, y, false); }
                     }
                     for day[index] in root.week-days : DayMoreButton {
                         item: root.week-days.length + root.week-bars.length + index;
@@ -1513,9 +1526,8 @@ export component FunctionalCalendarView inherits Rectangle {
                 bar-hit := EventHit {
                     accessible-label: @tr("View details for {}", bar.event.title);
                     accessible-description: root.spoken(bar.event);
-                    private property <string> date: root.month-days[bar.row * 7 + bar.column].iso-date;
-                    activated => { root.choose(self.date, bar.event); root.show-event(bar.event); grid-keys.select(); }
-                    menu-wanted(x, y) => { root.choose(self.date, bar.event); event-menu.open-for(bar.event, x, y, false); }
+                    activated => { root.choose-in-month(bar, parent.x, self.pressed-at); root.show-event(bar.event); grid-keys.select(); }
+                    menu-wanted(x, y) => { root.choose-in-month(bar, parent.x, self.pressed-at); event-menu.open-for(bar.event, x, y, false); }
                 }
             }
             for day[index] in root.month-days : DayMoreButton {
