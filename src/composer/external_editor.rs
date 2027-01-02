@@ -305,7 +305,7 @@ pub(crate) fn parse_command(
             } else {
                 file_lossy.to_string()
             };
-            args.push(OsString::from(token.replace("%f", &replacement)));
+            args.push(in_home(&token.replace("%f", &replacement)));
             substituted = true;
         } else {
             args.push(in_home(token));
@@ -1093,13 +1093,15 @@ mod tests {
     fn a_command_names_the_file_twice_and_the_home_folder() {
         let file = Path::new("/tmp/draft.eml");
         let home = std::env::home_dir().unwrap();
-        let (program, args) = parse_command("~/bin/edit %f ~/notes a~/b --copy=%f", file).unwrap();
+        let (program, args) =
+            parse_command("~/bin/edit %f ~/notes ~/old%f a~/b --copy=%f", file).unwrap();
         assert_eq!(program, home.join("bin/edit"));
         assert_eq!(
             args,
             [
                 "/tmp/draft.eml".into(),
                 home.join("notes").into_os_string(),
+                home.join("old/tmp/draft.eml").into_os_string(),
                 "a~/b".into(),
                 "--copy=/tmp/draft.eml".into(),
             ]
