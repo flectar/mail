@@ -46,6 +46,8 @@ const APP_DATA_ROOT: &str = "/data/storage/el2/base/files";
 const APP_CACHE_ROOT: &str = "/data/storage/el2/base/cache";
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+/// True once the XComponent module started the shared window in this process.
+static WINDOW_LOADED: AtomicBool = AtomicBool::new(false);
 
 /// The window and the WorkScheduler extension run in separate processes. A
 /// lock file in the app's data directory keeps only one mail store open at a
@@ -240,6 +242,7 @@ unsafe extern "C" fn module_init(env: napi_env, exports: napi_value) -> napi_val
         component
     };
 
+    WINDOW_LOADED.store(true, Ordering::SeqCst);
     if let Err(err) = slint_ohos_backend::start(run_mail) {
         slint_ohos_backend::ohos_error!("mail: failed to start Slint thread: {err}");
         return exports;
@@ -354,6 +357,11 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
             (
                 &b"findQrCode\0"[..],
                 bridge::find_qr_code as ffi::napi_callback,
+            ),
+            #[cfg(background_engine)]
+            (
+                &b"respondNotification\0"[..],
+                respond_notification as ffi::napi_callback,
             ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
@@ -850,6 +858,139 @@ pub(crate) unsafe extern "C" fn check_for_mail(
             drop(Box::from_raw(data));
             let mut value: napi_value = core::ptr::null_mut();
             let _ = ffi::napi_get_boolean(env, false, &mut value);
+            let _ = ffi::napi_resolve_deferred(env, deferred, value);
+        }
+        promise
+    }
+}
+
+/// Async work for a notification button handled by the action ability.
+#[cfg(background_engine)]
+struct ActionWork {
+    deferred: ffi::napi_deferred,
+    work: ffi::napi_async_work,
+    payload: String,
+}
+
+/// Run one notification action. In a process that already has the window,
+/// the window's core takes it through `respond`; in the headless action
+/// ability a store opens for the errand, saves the action and closes again,
+/// as the Android receiver does.
+#[cfg(background_engine)]
+unsafe extern "C" fn action_work_execute(_env: napi_env, data: *mut c_void) {
+    let work = unsafe { &mut *data.cast::<ActionWork>() };
+    observability::install();
+    proxy::install();
+    metered::install();
+    trust::install();
+    if WINDOW_LOADED.load(Ordering::SeqCst) {
+        if let Some((route, act)) = flectar_mail::parse_payload(&work.payload) {
+            flectar_mail::respond(flectar_mail::Response {
+                route,
+                act,
+                activation_token: None,
+            });
+            tracing::info!("notification action handed to the running window");
+        } else {
+            tracing::warn!("notification action payload could not be parsed");
+        }
+    } else {
+        let valid = flectar_mail::parse_payload(&work.payload).is_some();
+        flectar_mail::respond_in_background(engine_services, &work.payload);
+        tracing::info!(valid, "notification action ran in the headless process");
+    }
+}
+
+/// Complete `respondNotification`, resolving its promise whatever happened:
+/// the action is saved or there was nothing valid to do.
+#[cfg(background_engine)]
+unsafe extern "C" fn action_work_complete(
+    env: napi_env,
+    _status: ffi::napi_status,
+    data: *mut c_void,
+) {
+    let work = unsafe { Box::from_raw(data.cast::<ActionWork>()) };
+    let mut value: napi_value = core::ptr::null_mut();
+    unsafe {
+        ffi::napi_get_undefined(env, &mut value);
+        ffi::napi_resolve_deferred(env, work.deferred, value);
+        ffi::napi_delete_async_work(env, work.work);
+    }
+}
+
+/// `respondNotification(payload)` from the action ability: carry out a
+/// notification button without showing the window. Resolves once the action
+/// is saved (or the window's request queue accepted it).
+#[cfg(background_engine)]
+pub(crate) unsafe extern "C" fn respond_notification(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info`; `argv` holds one payload string.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        let payload = if rc == ffi::NAPI_OK && argc >= 1 {
+            bridge::read_string(env, argv[0]).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let mut deferred: ffi::napi_deferred = core::ptr::null_mut();
+        let mut promise: napi_value = core::ptr::null_mut();
+        let rc = ffi::napi_create_promise(env, &mut deferred, &mut promise);
+        if rc != ffi::NAPI_OK {
+            slint_ohos_backend::ohos_error!("mail: napi_create_promise failed: {rc}");
+            return undefined(env);
+        }
+        if payload.is_empty() {
+            let mut value: napi_value = core::ptr::null_mut();
+            let _ = ffi::napi_get_undefined(env, &mut value);
+            let _ = ffi::napi_resolve_deferred(env, deferred, value);
+            return promise;
+        }
+        let mut resource: napi_value = core::ptr::null_mut();
+        let name = c"flectarRespondNotification";
+        let _ =
+            ffi::napi_create_string_utf8(env, name.as_ptr(), name.to_bytes().len(), &mut resource);
+        let data = Box::into_raw(Box::new(ActionWork {
+            deferred,
+            work: core::ptr::null_mut(),
+            payload,
+        }));
+        let mut work: ffi::napi_async_work = core::ptr::null_mut();
+        let rc = ffi::napi_create_async_work(
+            env,
+            core::ptr::null_mut(),
+            resource,
+            action_work_execute,
+            action_work_complete,
+            data.cast(),
+            &mut work,
+        );
+        if rc != ffi::NAPI_OK {
+            slint_ohos_backend::ohos_error!("mail: napi_create_async_work failed: {rc}");
+            drop(Box::from_raw(data));
+            let mut value: napi_value = core::ptr::null_mut();
+            let _ = ffi::napi_get_undefined(env, &mut value);
+            let _ = ffi::napi_resolve_deferred(env, deferred, value);
+            return promise;
+        }
+        (*data).work = work;
+        let rc = ffi::napi_queue_async_work(env, work);
+        if rc != ffi::NAPI_OK {
+            slint_ohos_backend::ohos_error!("mail: napi_queue_async_work failed: {rc}");
+            let _ = ffi::napi_delete_async_work(env, work);
+            drop(Box::from_raw(data));
+            let mut value: napi_value = core::ptr::null_mut();
+            let _ = ffi::napi_get_undefined(env, &mut value);
             let _ = ffi::napi_resolve_deferred(env, deferred, value);
         }
         promise
