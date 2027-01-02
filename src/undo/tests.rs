@@ -662,7 +662,7 @@ fn moved_drafts_are_told_of_until_closed() {
 /// (#2046), and after a notice that took its place.
 #[test]
 fn events_the_server_overruled_are_told_of_until_closed() {
-    use Overruling::{Deleted, Kept, Restored};
+    use Overruling::{Deleted, Kept, Restored, Unanswered};
     let inbox = open_app();
     let app = &inbox.app;
     let notice = app.global::<Notice>();
@@ -672,9 +672,11 @@ fn events_the_server_overruled_are_told_of_until_closed() {
         let outcome = match (says("removed from"), says("is back.")) {
             (true, false) => Deleted,
             (false, true) => Restored,
+            _ if says("you answered") => Unanswered,
             _ => Kept,
         };
-        assert_eq!(says("on this device."), outcome != Restored);
+        let copied = matches!(outcome, Kept | Deleted);
+        assert_eq!(says("on this device."), copied);
         notice
             .get_shown()
             .then(|| (message.argument.to_string(), outcome))
@@ -732,6 +734,14 @@ fn events_the_server_overruled_are_told_of_until_closed() {
     notice.invoke_dismiss();
     overruled(app, (5..8).map(|id| lost(id, "Yoga", Deleted)).collect());
     assert_eq!(said(), Some(("3".to_owned(), Deleted)));
+    notice.invoke_dismiss();
+    assert_eq!(said(), None);
+
+    // So are answers to dates that are gone.
+    overruled(app, vec![lost(4, "Choir", Unanswered)]);
+    assert_eq!(said(), Some(("Choir".to_owned(), Unanswered)));
+    overruled(app, (5..7).map(|id| lost(id, "Yoga", Unanswered)).collect());
+    assert_eq!(said(), Some(("3".to_owned(), Unanswered)));
     notice.invoke_dismiss();
     assert_eq!(said(), None);
 }

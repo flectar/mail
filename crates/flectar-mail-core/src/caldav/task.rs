@@ -74,6 +74,23 @@ pub struct QueuedAnswer {
     /// was made (see [`crate::AnswerRoute`]), rather than this app's mail.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub schedule: bool,
+    /// The copy here had no such occurrence when it was answered, as the user
+    /// deleted it here before, or the organizer invited to it again since the
+    /// last sync. To a CalDAV server the answer goes up all the same, for the
+    /// organizer to hear of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub absent: bool,
+    /// The organizer has the answer by mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mailed: bool,
+}
+
+impl QueuedAnswer {
+    /// The occurrence answered, when the answer has nothing left to do once
+    /// its series no longer has that one.
+    pub(crate) fn ends_without(&self) -> Option<i64> {
+        self.occurrence.filter(|_| !self.absent)
+    }
 }
 
 /// The kind of a queued change to the reminders of an event.
@@ -335,6 +352,30 @@ pub(crate) fn keep_waiting_occurrences(
         }
     }
     Ok(changed)
+}
+
+/// Has a later change of the same occurrence that still has to go up take over
+/// the change `id`, which didn't get through, as it does one that waits when
+/// it is made (see [`QueuedOccurrence::after`]): tried again on its own, the
+/// earlier one would go over the later one, or find its date deleted here.
+/// Whether there is such a change.
+fn fold_into_later(conn: &rusqlite::Connection, id: i64) -> Result<bool> {
+    let Some((later_id, later)) = repo::actions::next_occurrence_change(conn, id)? else {
+        return Ok(false);
+    };
+    let Some(earlier) = repo::actions::get(conn, id)? else {
+        return Ok(false);
+    };
+    let (Ok(earlier), Ok(later)) = (
+        serde_json::from_value::<QueuedOccurrence>(earlier.payload),
+        serde_json::from_value::<QueuedOccurrence>(later),
+    ) else {
+        return Ok(false);
+    };
+    let both = serde_json::to_value(later.after([earlier]))?;
+    repo::actions::set_payload(conn, later_id, &both)?;
+    repo::actions::set_state(conn, id, "cancelled", None)?;
+    Ok(true)
 }
 
 #[derive(Clone)]
@@ -1059,9 +1100,11 @@ impl Cycle<'_> {
         let (acknowledgements, claimed): (Vec<_>, Vec<_>) = claimed
             .into_iter()
             .partition(|action| action.kind == ACKNOWLEDGE_KIND);
-        let (occurrences, claimed): (Vec<_>, Vec<_>) = claimed
+        let (mut occurrences, claimed): (Vec<_>, Vec<_>) = claimed
             .into_iter()
             .partition(|action| action.kind == OCCURRENCE_KIND);
+        // In the order they were made, whatever the clock said then.
+        occurrences.sort_by_key(|action| action.id);
         let claimed: Vec<(i64, i64)> = claimed
             .into_iter()
             .map(|action| (action.id, action.attempts))
@@ -1326,6 +1369,18 @@ impl Cycle<'_> {
         let mut changed_occurrences = Vec::new();
         for action in &occurrences {
             if settled.contains(&action.id) {
+                continue;
+            }
+            // One changed again since goes with that change, in its turn or
+            // in the next cycle.
+            let id = action.id;
+            let folded = self.db.write(move |conn| {
+                let tx = conn.transaction()?;
+                let folded = fold_into_later(&tx, id)?;
+                tx.commit()?;
+                Ok(folded)
+            });
+            if folded.await? {
                 continue;
             }
             let outcome = if is_held(&held, action) {
@@ -1595,9 +1650,10 @@ impl Cycle<'_> {
         sessions: &[(ConnectionConfig, Session<'_>)],
         action: &repo::actions::PendingAction,
     ) -> Result<()> {
-        let answer: QueuedAnswer = serde_json::from_value(action.payload.clone())?;
+        let mut answer: QueuedAnswer = serde_json::from_value(action.payload.clone())?;
         let (event_id, held_in) = (answer.event_id, answer.calendar_id);
-        let (row, calendar) = self
+        let occurrence = answer.ends_without();
+        let (row, calendar, deleted_here) = self
             .db
             .read(move |conn| {
                 let row = repo::calendar::sync_row_for(conn, event_id)?;
@@ -1606,9 +1662,17 @@ impl Cycle<'_> {
                     Some(id) => repo::caldav::get_calendar(conn, id)?,
                     None => None,
                 };
-                Ok((row, calendar))
+                let deleted_here = match occurrence {
+                    Some(occurrence) => {
+                        repo::actions::occurrence_deleted_here(conn, event_id, occurrence)?
+                    }
+                    None => false,
+                };
+                Ok((row, calendar, deleted_here))
             })
             .await?;
+        // Its organizer didn't take it out then.
+        answer.absent |= deleted_here;
         let (Some(row), Some(calendar)) = (row, calendar) else {
             return Ok(());
         };
@@ -1705,7 +1769,7 @@ impl Cycle<'_> {
                 .await
             }
             Session::Jmap { place } => {
-                crate::jmap::calendars::answer(
+                let given = crate::jmap::calendars::answer(
                     self.db,
                     self.bus,
                     place,
@@ -1713,7 +1777,11 @@ impl Cycle<'_> {
                     &row,
                     &answer,
                 )
-                .await
+                .await?;
+                if !given {
+                    self.tell_of_answer(&row, &answer);
+                }
+                Ok(())
             }
             // Its calendars only read for now, so answers go by mail (see
             // `crate::AnswerRoute`).
@@ -1724,6 +1792,12 @@ impl Cycle<'_> {
                 transport,
                 google_token: None,
             } => {
+                if let Some(original) = answer.ends_without()
+                    && super::push::occurrence_gone(transport, &row, &calendar, original).await?
+                {
+                    self.tell_of_answer(&row, &answer);
+                    return Ok(());
+                }
                 super::push::put_partstat(
                     self.db,
                     transport,
@@ -1736,6 +1810,22 @@ impl Cycle<'_> {
                 .await
             }
         }
+    }
+
+    /// Tell that `answer`, to a date of `row`, wasn't saved, as its series no
+    /// longer has that date. Not where the organizer has it by mail.
+    fn tell_of_answer(&self, row: &repo::calendar::SyncRow, answer: &QueuedAnswer) {
+        tracing::warn!(
+            event_id = row.event.id,
+            "the date answered is no longer in its series"
+        );
+        if answer.mailed {
+            return;
+        }
+        self.bus.emit(CoreEvent::AnsweredDateGone {
+            event_id: row.event.id,
+            summary: row.event.summary.clone(),
+        });
     }
 
     /// Give an event's calendar server the reminders chosen for it, when
@@ -2315,7 +2405,8 @@ impl Outcome {
 
 /// Keep what became of actions the cycle carried out on their own: done,
 /// tried again later, each time later than the last, until
-/// [`MAX_ATTEMPTS`], or waiting for their calendar.
+/// [`MAX_ATTEMPTS`], or waiting for their calendar. A change of an occurrence
+/// that was changed again meanwhile goes with the later change.
 async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<bool> {
     if outcomes.is_empty() {
         return Ok(false);
@@ -2325,6 +2416,10 @@ async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<bool> {
         let conn = &tx;
         let mut changed = false;
         for (id, attempts, outcome) in &outcomes {
+            // Its occurrence may have been changed again while it went up.
+            if *outcome != Outcome::Done && fold_into_later(conn, *id)? {
+                continue;
+            }
             match outcome {
                 Outcome::Done => repo::actions::set_state(conn, *id, "done", None)?,
                 Outcome::Waiting(message) => {
@@ -2343,7 +2438,7 @@ async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<bool> {
                         && let Some(raw) = row.ical_raw.as_deref()
                     {
                         // Keep the failed payload for review, not as an active
-                        // exception. A newer edit may have arrived in flight.
+                        // exception. Changes of other occurrences still wait.
                         let copy = crate::calendar::editor::without_graph_override(
                             raw,
                             &row.ical_uid,
@@ -3334,6 +3429,8 @@ mod tests {
                     calendar_id: None,
                     occurrence: None,
                     schedule: false,
+                    absent: false,
+                    mailed: false,
                 })?;
                 repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &answer, None)?;
                 Ok(())
@@ -3472,6 +3569,8 @@ mod tests {
                 calendar_id: None,
                 occurrence: None,
                 schedule: false,
+                absent: false,
+                mailed: false,
             })?;
             repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &answer, None)
         })
@@ -3539,7 +3638,7 @@ mod tests {
 
     /// A date deleted here is left out of the copy here at once, which says
     /// nothing of the server's: the deletion goes up, and only one whose date
-    /// the server cancelled on its own ends without it.
+    /// the server left out or cancelled on its own ends without it.
     #[tokio::test]
     async fn a_date_deleted_here_goes_up_in_the_next_cycle() {
         const LEFT_OUT: &str = "EXDATE:20270802T090000Z";
@@ -3558,12 +3657,18 @@ mod tests {
                 false,
                 (1, &[LEFT_OUT, "SUMMARY:Renamed"][..]),
             ),
-            // It leaves the date out there too, and stays as it is.
+            // It leaves the date out there too.
             (
                 Some((count, "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z")),
                 None,
                 false,
-                (1, &[LEFT_OUT][..]),
+                (0, &[][..]),
+            ),
+            (
+                Some((count, "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z")),
+                None,
+                true,
+                (0, &[][..]),
             ),
             // The date was cancelled there.
             (
@@ -3597,14 +3702,392 @@ mod tests {
             for part in holds {
                 assert_eq!(puts[0].matches(part).count(), 1, "{case} {puts:?}");
             }
-            if there.is_some_and(|(from, _)| from == count) {
-                assert!(!puts[0].contains("SEQUENCE"), "{puts:?}");
-            }
             let stays = failed && there.is_none();
             assert_eq!(state, if stays { "failed" } else { "done" }, "{case}");
             assert_eq!(error.as_deref(), stays.then_some("refused"), "{case}");
             assert_eq!(told, 0, "{case}");
         }
+    }
+
+    /// A CalDAV server with one calendar, of account 1, and what its cycles
+    /// need.
+    struct Served {
+        _dir: tempfile::TempDir,
+        db: Db,
+        mail_db: Db,
+        server: Arc<crate::caldav::listing::tests::Server>,
+        credentials: CredentialStoreHandle,
+        tokens: TokenProvider,
+        bus: EventBus,
+    }
+
+    impl Served {
+        async fn new() -> Self {
+            use crate::caldav::listing::tests::{Server, connected, serve};
+            let dir = tempfile::tempdir().unwrap();
+            let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+            let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+            let server = Arc::new(Server::with(&["work"]));
+            connected(&db, &serve(server.clone()).await).await;
+            let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
+            credentials
+                .store(1, Slot::CaldavPassword(1), "secret")
+                .unwrap();
+            let tokens = TokenProvider::new(
+                credentials.clone(),
+                Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+            );
+            Self {
+                _dir: dir,
+                db,
+                mail_db,
+                server,
+                credentials,
+                tokens,
+                bus: EventBus::new(),
+            }
+        }
+
+        fn cycle(&self) -> Cycle<'_> {
+            Cycle {
+                db: &self.db,
+                mail_db: &self.mail_db,
+                bus: &self.bus,
+                tokens: &self.tokens,
+                credentials: &self.credentials,
+                account_id: 1,
+                metered: false,
+                in_front: true,
+            }
+        }
+
+        /// Changes the second date of the series, or deletes it.
+        async fn change_date(&self, change: Option<OccurrenceChange>) {
+            let queue = move |conn: &mut rusqlite::Connection| {
+                let (event_id, starts_at): (i64, i64) = conn.query_row(
+                    "SELECT id, starts_at FROM calendar_events WHERE ical_uid = 'work@server'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let queued = serde_json::to_value(QueuedOccurrence {
+                    event_id,
+                    occurrence: starts_at + 86_400_000,
+                    change,
+                    at: 1,
+                    schedule: false,
+                })?;
+                repo::actions::enqueue(conn, 1, OCCURRENCE_KIND, None, None, &queued, None)?;
+                assert!(keep_waiting_occurrences(conn, 1)?);
+                Ok(())
+            };
+            self.db.write(queue).await.unwrap();
+        }
+
+        /// The states of the changes of dates, oldest first.
+        async fn states(&self) -> Vec<String> {
+            let states = |conn: &mut rusqlite::Connection| {
+                Ok(conn
+                    .prepare("SELECT state FROM pending_actions WHERE kind = ?1 ORDER BY id")?
+                    .query_map([OCCURRENCE_KIND], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?)
+            };
+            self.db.read(states).await.unwrap()
+        }
+    }
+
+    /// A date changed here and changed again, or deleted, while the first
+    /// change is on its way reads as it was left last, on the server and here,
+    /// whatever became of the first one.
+    #[tokio::test]
+    async fn a_date_changed_again_while_it_goes_up_ends_as_it_was_left() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum First {
+            /// Its turn comes after the second was made.
+            Waits,
+            Refused,
+            AnswerLost,
+            /// The app is closed before its answer.
+            Closed,
+        }
+        for deleted in [false, true] {
+            for first in [
+                First::Waits,
+                First::Refused,
+                First::AnswerLost,
+                First::Closed,
+            ] {
+                let case = format!("{first:?}, then deleted: {deleted}");
+                let served = Served::new().await;
+                let (server, cycle) = (&served.server, served.cycle());
+                let mut lists = HashMap::new();
+                cycle.run(&mut lists, Check::Asked).await.unwrap();
+                let mut events = served.bus.subscribe();
+                served
+                    .change_date(Some(OccurrenceChange {
+                        summary: Some("Earlier".into()),
+                        location: Some("Room 1".into()),
+                        ..OccurrenceChange::default()
+                    }))
+                    .await;
+
+                let held = match first {
+                    First::Waits => "PROPFIND",
+                    _ => "PUT",
+                };
+                server.seen();
+                *server.holds.lock().unwrap() = Some(held);
+                if first == First::Refused {
+                    *server.refuses.lock().unwrap() = Some((500, ""));
+                }
+                *server.loses.lock().unwrap() =
+                    matches!(first, First::AnswerLost | First::Closed).then_some("PUT");
+                let again = async {
+                    while !server.seen().iter().any(|seen| seen.starts_with(held)) {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    assert_eq!(served.states().await, ["inflight"], "{case}");
+                    let later = OccurrenceChange {
+                        summary: Some("Later".into()),
+                        ..OccurrenceChange::default()
+                    };
+                    served.change_date((!deleted).then_some(later)).await;
+                    *server.refuses.lock().unwrap() = None;
+                };
+                if first == First::Closed {
+                    tokio::select! {
+                        _ = cycle.run(&mut lists, Check::Asked) => panic!("it wasn't held"),
+                        () = again => {}
+                    }
+                    *server.holds.lock().unwrap() = None;
+                    let recover = |conn: &mut rusqlite::Connection| {
+                        repo::actions::recover_inflight(conn).map(|_| ())
+                    };
+                    served.db.write(recover).await.unwrap();
+                } else {
+                    let again = async {
+                        again.await;
+                        *server.holds.lock().unwrap() = None;
+                    };
+                    tokio::join!(cycle.run(&mut lists, Check::Asked), again)
+                        .0
+                        .unwrap();
+                }
+                for _ in 0..2 {
+                    cycle.run(&mut lists, Check::Asked).await.unwrap();
+                }
+
+                assert_eq!(served.states().await, ["cancelled", "done"], "{case}");
+                let puts = server.puts.lock().unwrap().clone();
+                let lost = matches!(first, First::AnswerLost | First::Closed);
+                assert_eq!(puts.len(), if lost { 2 } else { 1 }, "{case} {puts:?}");
+                let (here, error) = served
+                    .db
+                    .read(|conn| {
+                        // Only the series, without a conflict copy.
+                        let here: Vec<String> = conn
+                            .prepare("SELECT ical_raw FROM calendar_events")?
+                            .query_map([], |row| row.get(0))?
+                            .collect::<rusqlite::Result<_>>()?;
+                        let error = repo::caldav::list_connections(conn)?.remove(0).last_error;
+                        Ok((here, error))
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(here.len(), 1, "{case} {here:?}");
+                assert_eq!(error, None, "{case}");
+                for copy in [puts.last().unwrap(), &here[0]] {
+                    assert!(!copy.contains("Earlier"), "{case} {copy}");
+                    assert_eq!(copy.contains("EXDATE:20270802T090000Z"), deleted, "{case}");
+                    assert_eq!(copy.contains("SUMMARY:Later"), !deleted, "{case} {copy}");
+                    assert_eq!(copy.contains("LOCATION:Room 1"), !deleted, "{case} {copy}");
+                }
+                while let Ok(event) = events.try_recv() {
+                    let conflict = matches!(event, CoreEvent::CalendarConflict { .. });
+                    assert!(!conflict, "{case}");
+                }
+            }
+        }
+    }
+
+    /// How the copies of a series stand to an answer to its second date.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        Stands,
+        TakenOut,
+        /// The organizer has the answer by mail.
+        TakenOutAndMailed,
+        /// The server is asked for the event and something else answers, with
+        /// this status and text.
+        NotTold(u16, &'static str),
+        /// The server has the date again since the last sync.
+        BackAgain,
+        /// As the last, and the copy here lacked it already as the user
+        /// answered. The server refuses an answer over that copy.
+        InvitedAgain,
+        /// As the user deleted it before they answered.
+        Absent,
+        /// The user deleted it after they answered.
+        DeletedHere,
+        /// As the last, which failed, and then the organizer took it out.
+        DeletionFailed,
+    }
+
+    /// Answers the second date as `case` says and syncs. The answer goes up
+    /// unless the organizer took the date out meanwhile, which the user hears
+    /// of when the organizer doesn't have it by mail (#2185).
+    async fn answers_the_second_date(case: Case) {
+        use Case::*;
+        const RULE: &str = "RRULE:FREQ=DAILY;COUNT=5";
+        const HAS_IT: &str = "RRULE:FREQ=DAILY;COUNT=5\r\n\
+            ORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@test.dev";
+        const LACKS_IT: &str = "RRULE:FREQ=DAILY;COUNT=5\r\nEXDATE:20270802T090000Z\r\n\
+            ORGANIZER:mailto:boss@example.com\r\nATTENDEE:mailto:me@test.dev";
+        const OWN: &str = "RECURRENCE-ID:20270802T090000Z";
+        let served = Served::new().await;
+        let (server, cycle) = (&served.server, served.cycle());
+        server.rewrite(RULE, if case == Stands { HAS_IT } else { LACKS_IT });
+        let mut lists = HashMap::new();
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+        let answer = move |conn: &mut rusqlite::Connection| {
+            let (event_id, starts_at): (i64, i64) = conn.query_row(
+                "SELECT id, starts_at FROM calendar_events WHERE ical_uid = 'work@server'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let occurrence = starts_at + 86_400_000;
+            if matches!(case, DeletedHere | DeletionFailed) {
+                let deletion = serde_json::to_value(QueuedOccurrence {
+                    event_id,
+                    occurrence,
+                    change: None,
+                    at: 1,
+                    schedule: false,
+                })?;
+                let id =
+                    repo::actions::enqueue(conn, 1, OCCURRENCE_KIND, None, None, &deletion, None)?;
+                let failed = case == DeletionFailed;
+                repo::actions::set_state(conn, id, if failed { "failed" } else { "done" }, None)?;
+            }
+            let payload = serde_json::json!({
+                "eventId": event_id, "partstat": "ACCEPTED", "attendee": "me@test.dev",
+                "notify": true, "occurrence": occurrence,
+                "absent": matches!(case, InvitedAgain | Absent),
+                "mailed": case == TakenOutAndMailed,
+            });
+            repo::actions::enqueue(conn, 1, ANSWER_KIND, None, None, &payload, None)?;
+            Ok(event_id)
+        };
+        let event_id = served.db.write(answer).await.unwrap();
+        let mut events = served.bus.subscribe();
+        let due = |conn: &mut rusqlite::Connection| {
+            conn.execute("UPDATE pending_actions SET not_before = NULL", [])?;
+            Ok(())
+        };
+        if let NotTold(status, text) = case {
+            *server.reads.lock().unwrap() = Some((status, text));
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+            *server.reads.lock().unwrap() = None;
+            while let Ok(event) = events.try_recv() {
+                let gone = matches!(event, CoreEvent::AnsweredDateGone { .. });
+                assert!(!gone, "{case:?}");
+            }
+            served.db.write(due).await.unwrap();
+        }
+        if matches!(case, BackAgain | InvitedAgain) {
+            server.rewrite(RULE, HAS_IT);
+            // Answers go before the pull, which brings the date here. The
+            // server takes none over an older version.
+            cycle.run(&mut lists, Check::Asked).await.unwrap();
+            assert!(server.puts.lock().unwrap().is_empty(), "{case:?}");
+            served.db.write(due).await.unwrap();
+        }
+        cycle.run(&mut lists, Check::Asked).await.unwrap();
+
+        let ended = matches!(
+            case,
+            TakenOut | TakenOutAndMailed | DeletionFailed | NotTold(..)
+        );
+        let puts = server.puts.lock().unwrap().clone();
+        assert_eq!(puts.len(), usize::from(!ended), "{case:?} {puts:?}");
+        for put in &puts {
+            assert!(put.contains(OWN), "{case:?} {put}");
+            let lacks = matches!(case, Absent | DeletedHere);
+            assert_eq!(put.contains("EXDATE:"), lacks, "{case:?} {put}");
+        }
+        let (state, copy, error) = served
+            .db
+            .read(|conn| {
+                let state: String = conn.query_row(
+                    "SELECT state FROM pending_actions WHERE kind = ?1",
+                    [ANSWER_KIND],
+                    |row| row.get(0),
+                )?;
+                let copy: String =
+                    conn.query_row("SELECT ical_raw FROM calendar_events", [], |row| row.get(0))?;
+                let error = repo::caldav::list_connections(conn)?.remove(0).last_error;
+                Ok((state, copy, error))
+            })
+            .await
+            .unwrap();
+        assert_eq!(state, "done", "{case:?}");
+        assert_eq!(error, None, "{case:?}");
+        assert!(!ended || !copy.contains(OWN), "{case:?} {copy}");
+        let mut told = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::AnsweredDateGone { event_id, .. } = event {
+                told.push(event_id);
+            }
+        }
+        let expected = if matches!(case, TakenOut | DeletionFailed | NotTold(..)) {
+            vec![event_id]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(told, expected, "{case:?}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_date_taken_out_of_its_series_does_not_put_it_back() {
+        answers_the_second_date(Case::Stands).await;
+        answers_the_second_date(Case::TakenOut).await;
+        answers_the_second_date(Case::DeletionFailed).await;
+    }
+
+    /// An answer that doesn't bring the event says nothing of its dates.
+    #[tokio::test]
+    async fn an_answer_ends_only_once_its_server_gave_the_event() {
+        const OTHER: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:other\r\n\
+            DTSTART:20270801T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        for (status, text) in [
+            (200, "<html>Sign in to this network</html>"),
+            (200, OTHER),
+            (200, ""),
+            (204, ""),
+            (404, ""),
+        ] {
+            answers_the_second_date(Case::NotTold(status, text)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_went_by_mail_is_not_said_to_be_lost() {
+        answers_the_second_date(Case::TakenOutAndMailed).await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_date_that_is_back_in_its_series_goes_up() {
+        answers_the_second_date(Case::BackAgain).await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_date_missing_here_goes_up() {
+        answers_the_second_date(Case::Absent).await;
+        answers_the_second_date(Case::InvitedAgain).await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_date_deleted_here_since_goes_up() {
+        answers_the_second_date(Case::DeletedHere).await;
     }
 
     /// Changes or deletes the second date of a series, as the app does, and
@@ -3616,31 +4099,8 @@ mod tests {
         title: Option<&'static str>,
         failed: bool,
     ) -> (Vec<String>, String, Option<String>, usize) {
-        use crate::caldav::listing::tests::{Server, connected, serve};
-        let dir = tempfile::tempdir().unwrap();
-        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
-        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
-        let server = Arc::new(Server::with(&["work"]));
-        connected(&db, &serve(server.clone()).await).await;
-        let credentials: CredentialStoreHandle = Arc::new(MemoryStore::default());
-        credentials
-            .store(1, Slot::CaldavPassword(1), "secret")
-            .unwrap();
-        let tokens = TokenProvider::new(
-            credentials.clone(),
-            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
-        );
-        let bus = EventBus::new();
-        let cycle = Cycle {
-            db: &db,
-            mail_db: &mail_db,
-            bus: &bus,
-            tokens: &tokens,
-            credentials: &credentials,
-            account_id: 1,
-            metered: false,
-            in_front: true,
-        };
+        let served = Served::new().await;
+        let (db, server, cycle) = (&served.db, &served.server, served.cycle());
         let mut lists = HashMap::new();
         cycle.run(&mut lists, Check::Asked).await.unwrap();
         let action = db
@@ -3673,7 +4133,7 @@ mod tests {
         if let Some((from, to)) = there {
             server.rewrite(from, to);
         }
-        let mut events = bus.subscribe();
+        let mut events = served.bus.subscribe();
         for _ in 0..2 {
             cycle.run(&mut lists, Check::Asked).await.unwrap();
         }
@@ -4284,6 +4744,247 @@ mod tests {
             assert_eq!(requests[0].path, "/v1.0/me/events/confirmed-instance");
             assert_eq!(requests[0].body, json!({"subject":"Pending local edit"}));
         }
+    }
+
+    /// How deleting the second date of a series went in Outlook, which had
+    /// nothing at its place before and after a sync and answered the rest in
+    /// turn. Also what was asked after the two looks at its place, and the
+    /// error that the connection shows.
+    async fn deleted_graph_date(
+        place: crate::graph::test_server::Response,
+        rest: Vec<crate::graph::test_server::Response>,
+    ) -> (
+        Result<bool>,
+        Vec<crate::graph::test_server::Request>,
+        Option<String>,
+    ) {
+        use crate::graph::test_server::{MockGraph, Response};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let (cfg, mut action, master, _) = queued_graph_occurrence_fixture(&db, false, 0).await;
+        let calendar_id = master.event.calendar_id.unwrap();
+        let connection_id = cfg.id;
+        action.payload["change"] = serde_json::Value::Null;
+        let (id, payload) = (action.id, action.payload.to_string());
+        db.write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions SET payload = ?2 WHERE id = ?1",
+                rusqlite::params![id, payload],
+            )?;
+            // A sync from before the deletion says nothing of it.
+            repo::caldav::set_sync_state(conn, calendar_id, None, None, 1)
+        })
+        .await
+        .unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let cycle = Cycle {
+            db: &db,
+            mail_db: &db,
+            bus: &bus,
+            tokens: &tokens,
+            credentials: &credentials,
+            account_id: 1,
+            metered: false,
+            in_front: true,
+        };
+        let before = Response {
+            status: place.status,
+            body: place.body.clone(),
+        };
+        let mut mock = MockGraph::start([before, place].into_iter().chain(rest).collect()).await;
+        let token = mock.token.clone();
+        let work = vec![(cfg, Session::Graph { token }, Vec::new())];
+        let result = cycle.change_occurrence(&work, &action).await;
+        assert!(
+            matches!(result, Err(CoreError::Offline)),
+            "before a sync: {result:?}"
+        );
+        db.write(move |conn| {
+            let now = crate::models::now_ms();
+            repo::caldav::set_sync_state(conn, calendar_id, None, None, now)
+        })
+        .await
+        .unwrap();
+        let result = cycle.change_occurrence(&work, &action).await;
+        let told = db
+            .read(move |conn| repo::caldav::get_connection(conn, connection_id))
+            .await
+            .unwrap()
+            .unwrap()
+            .last_error;
+        let asked = mock.finish().await.split_off(2);
+        (result, asked, told)
+    }
+
+    /// A date deleted here that Outlook doesn't have either is done once a
+    /// sync has finished, and waits until then (#2184). The series says
+    /// whether it has the date.
+    #[tokio::test]
+    async fn graph_dates_deleted_on_both_sides_are_done_after_a_complete_pull() {
+        use crate::graph::test_server::Response;
+        use serde_json::json;
+        let nothing = || Response::json(json!({ "value": [] }));
+        let missing = || Response {
+            status: 404,
+            body: json!({"error": {"code": "ErrorItemNotFound", "message": "not found"}}),
+        };
+        let other = json!([{
+            "id": "third", "type": "exception", "originalStart": "2026-12-21T09:00:00Z",
+        }]);
+        let cancelled = json!({
+            "recurrence": { "range": { "recurrenceTimeZone": "UTC" } },
+            "cancelledOccurrences": ["OID.created-master.2026-12-14"],
+        });
+        // The series is asked for at the calendar's address too before it
+        // counts as gone.
+        let none_changed = || Response::json(json!({ "exceptionOccurrences": [] }));
+        for (case, rest) in [
+            ("the series is gone", vec![missing(), missing()]),
+            ("only its calendar has it", vec![missing(), none_changed()]),
+        ] {
+            let (result, asked, _) = deleted_graph_date(missing(), rest).await;
+            assert!(matches!(result, Ok(false)), "{case}: {result:?}");
+            let second = &asked[1].path;
+            assert!(
+                second.starts_with("/v1.0/me/calendars/calendar-1/events/created-master?"),
+                "{case}: {second}"
+            );
+        }
+        for (case, place, series) in [
+            (
+                "no date was changed",
+                nothing(),
+                Response::json(json!({ "exceptionOccurrences": [] })),
+            ),
+            (
+                "another date was changed",
+                nothing(),
+                Response::json(json!({ "exceptionOccurrences": other })),
+            ),
+            (
+                "it is named as cancelled",
+                nothing(),
+                Response::json(cancelled),
+            ),
+        ] {
+            let (result, asked, told) = deleted_graph_date(place, vec![series]).await;
+            assert!(matches!(result, Ok(false)), "{case}: {result:?}");
+            assert_eq!(told, None, "{case}");
+            assert_eq!(asked.len(), 1, "{case}");
+            assert_eq!(asked[0].method, "GET", "{case}");
+            let path = &asked[0].path;
+            assert!(
+                path.starts_with("/v1.0/me/events/created-master?")
+                    && path.contains("expand=exceptionOccurrences"),
+                "{case}: {path}"
+            );
+        }
+    }
+
+    /// A date that was moved far away in Outlook isn't at its place, but the
+    /// series still has it, so the deletion reaches it there.
+    #[tokio::test]
+    async fn a_graph_date_moved_far_away_is_deleted_where_it_is() {
+        use crate::graph::test_server::Response;
+        use serde_json::json;
+        let series = json!({ "exceptionOccurrences": [
+            { "id": "third", "type": "exception", "originalStart": "2026-12-21T09:00:00Z" },
+            {
+                "id": "moved", "type": "exception", "originalStart": "2026-12-14T09:00:00Z",
+                "start": { "dateTime": "2027-03-02T09:00:00.0000000", "timeZone": "UTC" },
+            },
+        ]});
+        let gone = Response {
+            status: 204,
+            body: serde_json::Value::Null,
+        };
+        let rest = vec![Response::json(series), gone];
+        let place = Response::json(json!({ "value": [] }));
+        let (result, asked, _) = deleted_graph_date(place, rest).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(asked[1].method, "DELETE");
+        assert_eq!(asked[1].path, "/v1.0/me/events/moved");
+    }
+
+    /// An answer that leaves open whether Outlook has the date doesn't end
+    /// its deletion.
+    #[tokio::test]
+    async fn a_graph_date_nobody_could_tell_of_is_tried_again() {
+        use crate::graph::test_server::Response;
+        use serde_json::json;
+        let failed = || Response {
+            status: 503,
+            body: json!({"error": {"code": "ServiceUnavailable", "message": "later"}}),
+        };
+        let more = "https://graph.microsoft.com/v1.0/pages/more";
+        let nothing = || json!({ "value": [] });
+        let missing = Response {
+            status: 404,
+            body: json!({"error": {"code": "ErrorItemNotFound", "message": "not found"}}),
+        };
+        let changed = Response::json(json!({ "exceptionOccurrences": [
+            { "id": "moved", "type": "exception", "originalStart": "2026-12-14T09:00:00Z" },
+        ]}));
+        let rest = vec![missing, changed];
+        let (result, asked, _) = deleted_graph_date(Response::json(nothing()), rest).await;
+        assert!(matches!(Outcome::of(&result), Outcome::Failed(_)));
+        assert!(asked.iter().all(|asked| asked.method == "GET"));
+        for (case, place, rest) in [
+            ("the series can't be read", nothing(), failed()),
+            (
+                "no word of the changed dates",
+                nothing(),
+                Response::json(json!({ "id": "created-master" })),
+            ),
+            (
+                "more changed dates than were given",
+                nothing(),
+                Response::json(json!({
+                    "exceptionOccurrences": [], "exceptionOccurrences@odata.nextLink": more,
+                })),
+            ),
+            (
+                "a changed date without its original start",
+                nothing(),
+                Response::json(json!({ "exceptionOccurrences": [{ "id": "one" }] })),
+            ),
+        ] {
+            let (result, _, _) = deleted_graph_date(Response::json(place), vec![rest]).await;
+            assert!(
+                result.is_err() && !matches!(result, Err(CoreError::Offline)),
+                "{case}: {result:?}"
+            );
+            assert!(matches!(Outcome::of(&result), Outcome::Failed(_)), "{case}");
+        }
+    }
+
+    /// Nor does a list of dates whose second page couldn't be read.
+    #[tokio::test]
+    async fn a_graph_date_on_a_page_that_failed_is_tried_again() {
+        use crate::graph::test_server::{MockGraph, Response};
+        use serde_json::json;
+        let mut mock = MockGraph::start(vec![
+            Response::json(json!({
+                "value": [],
+                "@odata.nextLink": "https://graph.microsoft.com/v1.0/pages/more",
+            })),
+            Response {
+                status: 503,
+                body: json!({"error": {"code": "ServiceUnavailable", "message": "later"}}),
+            },
+        ])
+        .await;
+        let at = crate::calendar::parse_dt("20261214T090000Z").unwrap().0;
+        let owner = crate::net::proxy::Owner::Account(1);
+        let found =
+            crate::graph::occurrence_id(owner, &mock.token, "created-master", at, at, false).await;
+        assert!(found.is_err(), "{found:?}");
+        mock.finish().await;
     }
 
     #[tokio::test]

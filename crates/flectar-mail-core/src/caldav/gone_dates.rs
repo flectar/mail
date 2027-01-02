@@ -84,6 +84,28 @@ enum Ended {
     Kept,
 }
 
+/// Ends the deletions of dates that the server doesn't have either, by `ics`,
+/// its copy of the event at `href`, whether they wait to go up or failed for
+/// good. Only a pull can tell: the copy here leaves out what was deleted here
+/// too (see [`keep`]).
+pub(crate) fn deleted_there_too(
+    tx: &Connection,
+    calendar_id: i64,
+    href: &str,
+    ics: &str,
+) -> Result<()> {
+    let event = repo::actions::event_with_open_occurrences_at(tx, calendar_id, href)?;
+    let Some((event_id, uid)) = event else {
+        return Ok(());
+    };
+    for (occurrence, date) in open_dates(tx, event_id)? {
+        if date.last.change.is_none() && !occurrence_stands(ics, &uid, occurrence) {
+            date.end(tx)?;
+        }
+    }
+    Ok(())
+}
+
 /// A series its server deleted, or moved to a calendar that doesn't show
 /// here, of which dates changed here stay in copies.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1727,6 +1727,33 @@ pub fn row_events(
     Ok(events)
 }
 
+/// Keeps what the server has of the event `event_id` beside the copy here,
+/// before it is deleted (see [`calendar::mark_deleted`]). Nothing for an
+/// event of another kind of calendar, or with a change waiting to go up.
+pub fn keep_server_copy(conn: &Connection, event_id: i64) -> Result<()> {
+    let connection = conn
+        .query_row(
+            connection_select!(
+                "id = (SELECT c.connection_id FROM calendar_events e
+                       JOIN calendars c ON c.id = e.calendar_id
+                       WHERE e.id = ?1 AND e.dirty = 0 AND e.deleted = 0)"
+            ),
+            [event_id],
+            connection_row,
+        )
+        .optional()?;
+    let Some(connection) = connection else {
+        return Ok(());
+    };
+    if let Some(ical) = row_events(conn, &connection, event_id)?.ical {
+        conn.execute(
+            "UPDATE calendar_events SET server_raw = ?2 WHERE id = ?1",
+            params![event_id, ical],
+        )?;
+    }
+    Ok(())
+}
+
 /// Gives the row `event_id` the server's copy of its event back over the
 /// change made here, which goes, as when the server's copy won over an
 /// edit or a deletion here. The row's own dates changed here have to be kept

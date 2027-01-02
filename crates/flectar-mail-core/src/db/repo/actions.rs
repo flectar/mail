@@ -875,7 +875,7 @@ pub fn take_waiting_occurrences(
          WHERE kind = 'cal_occurrence' AND state = 'pending'
            AND json_extract(payload, '$.eventId') = ?1
            AND json_extract(payload, '$.occurrence') = ?2
-         ORDER BY created_at ASC, id ASC",
+         ORDER BY id",
     )?;
     let waiting = statement
         .query_map(params![event_id, occurrence], |row| {
@@ -891,6 +891,62 @@ pub fn take_waiting_occurrences(
         payloads.push(parse_json_column(&payload, 1)?);
     }
     Ok(payloads)
+}
+
+/// Whether a change of the occurrence `occurrence` (a RECURRENCE-ID) of event
+/// `event_id` is on its way to the server now.
+pub fn occurrence_goes_up(conn: &Connection, event_id: i64, occurrence: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+             WHERE kind = 'cal_occurrence' AND state = 'inflight'
+               AND json_extract(payload, '$.eventId') = ?1
+               AND json_extract(payload, '$.occurrence') = ?2)",
+        params![event_id, occurrence],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether the user deleted the occurrence `occurrence` (a RECURRENCE-ID) of
+/// event `event_id` here, as far back as finished changes are kept. Not where
+/// that failed, as the occurrence stayed then.
+pub fn occurrence_deleted_here(conn: &Connection, event_id: i64, occurrence: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+             WHERE kind = 'cal_occurrence' AND state NOT IN ('cancelled', 'failed')
+               AND json_extract(payload, '$.eventId') = ?1
+               AND json_extract(payload, '$.occurrence') = ?2
+               AND json_extract(payload, '$.change') IS NULL)",
+        params![event_id, occurrence],
+        |row| row.get(0),
+    )?)
+}
+
+/// The next change after the action `id` of the same occurrence that still has
+/// to go up, by its id and payload. None when `id` is of another kind.
+pub fn next_occurrence_change(
+    conn: &Connection,
+    id: i64,
+) -> Result<Option<(i64, serde_json::Value)>> {
+    Ok(conn
+        .query_row(
+            "SELECT later.id, later.payload FROM pending_actions a
+             JOIN pending_actions later
+               ON later.kind = a.kind AND later.id > a.id
+                  AND later.state IN ('pending', 'inflight')
+             WHERE a.id = ?1 AND a.kind = 'cal_occurrence'
+               AND json_extract(later.payload, '$.eventId') = json_extract(a.payload, '$.eventId')
+               AND json_extract(later.payload, '$.occurrence')
+                   = json_extract(a.payload, '$.occurrence')
+             ORDER BY later.id LIMIT 1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    parse_json_column(&row.get::<_, String>(1)?, 1)?,
+                ))
+            },
+        )
+        .optional()?)
 }
 
 /// A change of an occurrence `a` that failed for good, and that no later one
@@ -939,7 +995,7 @@ pub fn failed_occurrences(conn: &Connection, event_id: i64) -> Result<Vec<serde_
     let mut statement = conn.prepare(&format!(
         "SELECT a.payload FROM pending_actions a
          WHERE json_extract(a.payload, '$.eventId') = ?1 AND {FAILED_OCCURRENCE}
-         ORDER BY a.created_at ASC, a.id ASC"
+         ORDER BY a.id"
     ))?;
     let payloads = statement
         .query_map([event_id], |row| {
@@ -982,7 +1038,7 @@ fn occurrences_of(
     let mut statement = conn.prepare(&format!(
         "SELECT a.id, a.payload FROM pending_actions a
          WHERE json_extract(a.payload, '$.eventId') = ?1 AND ({which})
-         ORDER BY a.created_at ASC, a.id ASC"
+         ORDER BY a.id"
     ))?;
     let changes = statement
         .query_map([event_id], |row| {
@@ -1016,6 +1072,29 @@ pub fn events_with_open_occurrences(conn: &Connection, account_id: i64) -> Resul
     Ok(events)
 }
 
+/// The event at `href` in the calendar `calendar_id` and its iCalendar UID,
+/// when a change of an occurrence of it is waiting or failed for good and no
+/// other change of it is.
+pub fn event_with_open_occurrences_at(
+    conn: &Connection,
+    calendar_id: i64,
+    href: &str,
+) -> Result<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT e.id, e.ical_uid FROM calendar_events e
+             WHERE e.calendar_id = ?1 AND e.caldav_href = ?2 AND e.dirty = 0 AND e.deleted = 0
+               AND EXISTS (
+                   SELECT 1 FROM pending_actions a
+                   WHERE a.account_id = e.account_id AND a.kind = 'cal_occurrence'
+                     AND a.state IN ('pending', 'inflight', 'failed')
+                     AND json_extract(a.payload, '$.eventId') = e.id)",
+            params![calendar_id, href],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
+}
+
 /// The payloads of the account's changes to occurrences still to reach the
 /// server, waiting or being tried, oldest first.
 pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<serde_json::Value>> {
@@ -1023,10 +1102,26 @@ pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<ser
         "SELECT payload FROM pending_actions
          WHERE account_id = ?1 AND kind = 'cal_occurrence'
            AND state IN ('pending', 'inflight')
-         ORDER BY created_at ASC, id ASC",
+         ORDER BY id",
     )?;
     let payloads = statement
         .query_map(params![account_id], |row| {
+            parse_json_column(&row.get::<_, String>(0)?, 0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(payloads)
+}
+
+/// The payloads of the answers given to the event `event_id` here, oldest
+/// first, whatever became of each, as far back as finished ones are kept.
+pub fn answers_to(conn: &Connection, event_id: i64) -> Result<Vec<serde_json::Value>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT payload FROM pending_actions
+         WHERE kind = 'cal_answer' AND json_extract(payload, '$.eventId') = ?1
+         ORDER BY id",
+    )?;
+    let payloads = statement
+        .query_map([event_id], |row| {
             parse_json_column(&row.get::<_, String>(0)?, 0)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

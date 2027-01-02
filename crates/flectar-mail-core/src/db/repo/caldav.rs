@@ -817,6 +817,11 @@ fn write_answer(
     answer: &crate::caldav::task::QueuedAnswer,
 ) -> Result<()> {
     let raw = super::calendar::sync_row_for(conn, id)?.and_then(|row| row.ical_raw);
+    // It says so when it goes up (see `push::occurrence_gone`).
+    let raw = raw.filter(|raw| {
+        let lacks = |original| crate::calendar::lacks_occurrence(raw, original);
+        !answer.ends_without().is_some_and(lacks)
+    });
     let (attendee, partstat) = (&answer.attendee, &answer.partstat);
     let answered = raw.and_then(|raw| match answer.occurrence {
         Some(occurrence) => {

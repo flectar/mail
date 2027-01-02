@@ -1284,6 +1284,69 @@ async fn what_the_user_writes_in_someones_calendar_goes_to_them() {
     mock.task.abort();
 }
 
+/// An answer to a date that was taken out of someone's series asks the account
+/// that has the series. An event of the user's own with the same id still has
+/// that date, which says nothing of theirs.
+#[tokio::test]
+async fn an_answer_to_a_date_gone_asks_whoever_has_the_event() {
+    let (_dir, ctx, _) = fixture().await;
+    let weekly = |title: &str| {
+        let mut event = invitation("weekly", title);
+        event["calendarIds"] = json!({"b": true});
+        event["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+        event
+    };
+    let mut theirs = weekly("Their weekly");
+    theirs["recurrenceOverrides"] = json!({"2026-12-28T09:00:00": {"excluded": true}});
+    let mut alice = alice();
+    alice.calendars.as_mut().unwrap().put_event(theirs);
+    let (mut server, _) = calendars_server(
+        vec![own_calendar("b", "Mine", 1)],
+        vec![weekly("My weekly")],
+    );
+    server.sharing = Arc::new(std::sync::Mutex::new(
+        [("c".to_owned(), alice)].into_iter().collect(),
+    ));
+    let mock = server.start().await;
+    let own = calendars_offered(&ctx, &mock).await;
+    follow(&ctx, &mock, &mut None).await;
+    calendar_sync(&ctx, &mock, own).await;
+    sync_others(&ctx, &mock).await;
+
+    let id = event_id(&ctx, "Their weekly").await;
+    let queued = crate::caldav::task::QueuedAnswer {
+        event_id: id,
+        partstat: "DECLINED".into(),
+        attendee: "me@test.dev".into(),
+        comment: None,
+        notify: true,
+        meeting: None,
+        calendar_id: None,
+        // The second week's, which is gone.
+        occurrence: Some(1_798_444_800_000),
+        schedule: true,
+        absent: false,
+        mailed: false,
+    };
+    let connection = others(&ctx, 1).await.remove(0);
+    let before = mock.calls("CalendarEvent/get").len();
+    let has_it = calendars::answer(
+        &ctx.calendar_db,
+        &ctx.bus,
+        &Place::theirs(&mock.connected, "c").unwrap(),
+        connection.id,
+        &event_row(&ctx, id).await,
+        &queued,
+    )
+    .await;
+    assert!(!has_it.unwrap());
+    let asked = mock.calls("CalendarEvent/get").split_off(before);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["accountId"], "c");
+    assert_eq!(mock.calls("CalendarEvent/set").len(), 0);
+    mock.task.abort();
+}
+
 /// Whose calendars someone shares are, the account that has them, and their
 /// names with whether the user has them turned on.
 type Shares<'a> = (&'a str, &'a str, Vec<(&'a str, bool)>);

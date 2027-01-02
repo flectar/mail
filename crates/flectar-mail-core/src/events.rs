@@ -219,6 +219,12 @@ pub enum CoreEvent {
         event_id: i64,
         summary: Option<String>,
     },
+    /// An answer to one date of a series wasn't saved, as the organizer took
+    /// that date out.
+    AnsweredDateGone {
+        event_id: i64,
+        summary: Option<String>,
+    },
     /// CardDAV pull or push changed the unified contact directory.
     ContactsUpdated {
         account_id: i64,

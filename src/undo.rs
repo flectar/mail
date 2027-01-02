@@ -122,6 +122,8 @@ pub(super) enum Overruling {
     Restored,
     /// It deleted the event, and the change stays in a copy.
     Deleted,
+    /// It no longer has the date of the event that was answered here.
+    Unanswered,
 }
 
 /// An event whose server's version won over a change made here.
@@ -547,6 +549,10 @@ fn overruled_many_message(count: usize, outcome: Overruling) -> UiMessage {
             "{} events were removed from their calendars on the server. Your changes are in copies on this device.",
             count,
         ),
+        Overruling::Unanswered => UiMessage::detail(
+            "{} events no longer have the dates you answered, so your answers weren't saved.",
+            count,
+        ),
     }
 }
 
@@ -568,6 +574,10 @@ fn overruled_message(app: &AppWindow, title: &str, outcome: Overruling) -> UiMes
         ),
         Overruling::Deleted => UiMessage::detail(
             "“{}” was removed from its calendar on the server. Your change is in a copy on this device.",
+            shown,
+        ),
+        Overruling::Unanswered => UiMessage::detail(
+            "“{}” no longer has the date you answered, so your answer wasn't saved.",
             shown,
         ),
     }

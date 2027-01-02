@@ -891,6 +891,8 @@ pub async fn answer_event(
     }
 }
 
+const DAY_MS: i64 = 24 * 60 * 60_000;
+
 /// The id of one occurrence of the meeting series `series_id` in the user's
 /// calendar: the one whose original start is `original`, its RECURRENCE-ID.
 /// Exchange lists occurrences by when they take place, so the range asked
@@ -904,12 +906,14 @@ pub async fn occurrence_id(
     moved_to: i64,
     all_day: bool,
 ) -> Result<Option<String>> {
-    const DAY_MS: i64 = 24 * 60 * 60_000;
     let mut url = graph_resource_url(&["me", "events", series_id, "instances"])?;
     url.query_pairs_mut()
         .append_pair("startDateTime", &utc_time(original.min(moved_to) - DAY_MS))
         .append_pair("endDateTime", &utc_time(original.max(moved_to) + DAY_MS))
-        .append_pair("$select", "id,originalStart,start")
+        .append_pair(
+            "$select",
+            "id,type,originalStart,originalStartTimeZone,start",
+        )
         .append_pair("$top", "100");
     let mut next = url.to_string();
     let mut seen = std::collections::HashSet::new();
@@ -957,6 +961,117 @@ pub async fn occurrence_id(
     ))
 }
 
+/// The id of the occurrence `original` of the series `series_id` in the
+/// calendar `calendar_id` when it was changed on its own, wherever it takes
+/// place now, or none when Outlook no longer has it. [`occurrence_id`] looks
+/// only around where it was last known to be. An error when the answer leaves
+/// that open.
+pub async fn changed_occurrence_id(
+    owner: Owner,
+    access_token: &str,
+    calendar_id: &str,
+    series_id: &str,
+    original: i64,
+    all_day: bool,
+) -> Result<Option<String>> {
+    // An event in a calendar that someone shared is documented at the address
+    // of its calendar alone.
+    let own = ["me", "events", series_id];
+    let in_calendar = ["me", "calendars", calendar_id, "events", series_id];
+    let mut answer = (404, String::new());
+    let mut missing = false;
+    for address in [&own[..], &in_calendar] {
+        let mut url = graph_resource_url(address)?;
+        // What is selected is what the occurrences come with, too.
+        url.query_pairs_mut()
+            .append_pair(
+                "$select",
+                "id,type,originalStart,originalStartTimeZone,start,recurrence,\
+                 exceptionOccurrences,cancelledOccurrences",
+            )
+            .append_pair("$expand", "exceptionOccurrences");
+        let get = reqwest::Method::GET;
+        answer = request_raw(
+            owner,
+            get,
+            access_token,
+            url.as_str(),
+            None,
+            Some(time::IN_UTC),
+        )
+        .await?;
+        if answer.0 != 404 {
+            break;
+        }
+        missing = true;
+    }
+    let (status, text) = answer;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(CoreError::Network(format!(
+            "graph series request failed ({status}): {}",
+            response_excerpt(&text)
+        )));
+    }
+    let series: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| CoreError::Other(format!("graph response parse: {error}")))?;
+    let changed = serde_json::json!({ "value": series["exceptionOccurrences"] });
+    if let Some(id) = occurrence_in(&changed, original, all_day) {
+        if missing {
+            // Its deletion goes to the address that doesn't have it, and would
+            // count as done there.
+            return Err(CoreError::Network(
+                "graph has the occurrence only at its calendar's address".into(),
+            ));
+        }
+        return Ok(Some(id));
+    }
+    // An occurrence that isn't at its place and that no changed one can be is
+    // gone.
+    let all_told = series.get("exceptionOccurrences@odata.nextLink").is_none()
+        && changed["value"].as_array().is_some_and(|changed| {
+            (changed.iter()).all(|event| original_start(event, all_day).is_some())
+        });
+    if all_told || names_cancelled(&series, original, all_day) {
+        return Ok(None);
+    }
+    Err(CoreError::Other(
+        "Graph didn't say which dates of the series were changed".into(),
+    ))
+}
+
+/// Whether the `cancelledOccurrences` of a series name the occurrence
+/// `original`. Each is an `occurrenceId`, which ends in the date that the
+/// occurrence has in the zone of the series' recurrence.
+fn names_cancelled(series: &serde_json::Value, original: i64, all_day: bool) -> bool {
+    let zone = series
+        .pointer("/recurrence/range/recurrenceTimeZone")
+        .and_then(serde_json::Value::as_str)
+        .and_then(crate::exchange::time_zone::named);
+    let wall = match zone {
+        _ if all_day => Some(original),
+        Some((_, zone)) => jiff::Timestamp::from_millisecond(original)
+            .ok()
+            .map(|at| original + i64::from(zone.to_offset(at).seconds()) * 1_000),
+        None => None,
+    };
+    let Some(wall) = wall else {
+        return false;
+    };
+    let day = utc_time(wall);
+    series["cancelledOccurrences"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .any(|id| {
+            id.rsplit_once('.')
+                .is_some_and(|(_, date)| day.get(..10) == Some(date))
+        })
+}
+
 /// A time as Graph takes it in a range: RFC 3339, in UTC.
 fn utc_time(ms: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
@@ -965,31 +1080,87 @@ fn utc_time(ms: i64) -> String {
 }
 
 /// The occurrence in a page of `instances` whose original start is
-/// `original`. Exchange gives an all-day occurrence's original start as the
-/// start of its day where the event was made, up to 14 hours from the UTC
-/// day an all-day RECURRENCE-ID names, so the nearest one counts, and on a
-/// tie the one still on that day.
+/// `original`. One whose own can't be told isn't taken for another. A date
+/// that became a whole day on its own still has the time of its series as its
+/// name, so the start as it is counts first.
 fn occurrence_in(page: &serde_json::Value, original: i64, all_day: bool) -> Option<String> {
-    let tolerance = if all_day { 14 * 60 * 60_000 } else { 60_000 };
-    let day = utc_time(original).get(..10).map(str::to_owned);
     page.get("value")?
         .as_array()?
         .iter()
-        .filter_map(|event| {
-            let start = event.get("originalStart")?.as_str()?;
-            let start = chrono::DateTime::parse_from_rfc3339(start)
-                .ok()?
-                .timestamp_millis();
-            let distance = (start - original).abs();
-            let on_the_day = event
-                .pointer("/start/dateTime")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|time| Some(time.get(..10).unwrap_or_default()) == day.as_deref());
-            let id = event.get("id")?.as_str()?;
-            (distance < tolerance).then(|| (distance, !on_the_day, id.to_owned()))
-        })
-        .min()
-        .map(|(_, _, id)| id)
+        .find(|event| {
+            [false, all_day].into_iter().any(|all_day| {
+                original_start(event, all_day)
+                    .is_some_and(|start| (start - original).abs() < 60_000)
+            })
+        })?
+        .get("id")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The original start of an occurrence as Graph gives it, or its day for one
+/// of an all-day series (see [`whole_day`]). None when that can't be told.
+fn original_start(event: &serde_json::Value, all_day: bool) -> Option<i64> {
+    let text = |name| event.get(name).and_then(serde_json::Value::as_str);
+    let start = signal_time(text("originalStart")?)?;
+    if !all_day {
+        return Some(start);
+    }
+    whole_day(
+        text("type"),
+        time::graph_day(event.get("start")),
+        start,
+        text("originalStartTimeZone"),
+    )
+}
+
+/// The day that an occurrence of an all-day series has in the series, as its
+/// midnight in UTC, which is how an all-day RECURRENCE-ID names it. None when
+/// that can't be told.
+///
+/// Graph gives an all-day event's start as midnight on its day, whatever the
+/// zone, so one that wasn't changed on its own (`kind`) starts on that day.
+/// Of a changed one only `originalStart` tells. That is an instant, the start
+/// of the day on the clock of `zone`, its `originalStartTimeZone`, and up to
+/// 14 hours before or 12 after that day's midnight in UTC.
+pub(crate) fn whole_day(
+    kind: Option<&str>,
+    start: Option<i64>,
+    original_start: i64,
+    zone: Option<&str>,
+) -> Option<i64> {
+    const HOUR_MS: i64 = 60 * 60_000;
+    let midnight = |ms: &i64| ms.rem_euclid(DAY_MS) == 0;
+    if kind == Some("occurrence")
+        && let Some(start) = start.filter(midnight)
+    {
+        return Some(start);
+    }
+    if midnight(&original_start) {
+        return Some(original_start);
+    }
+    // A day starts an hour late where the clocks change at midnight.
+    let on_the_clock = zone
+        .and_then(crate::exchange::time_zone::named)
+        .and_then(|(_, zone)| {
+            let at = jiff::Timestamp::from_millisecond(original_start).ok()?;
+            let wall = original_start + i64::from(zone.to_offset(at).seconds()) * 1_000;
+            (wall.rem_euclid(DAY_MS) <= HOUR_MS).then(|| wall.div_euclid(DAY_MS) * DAY_MS)
+        });
+    if on_the_clock.is_some() {
+        return on_the_clock;
+    }
+    // Without the zone, a day that starts from ten on and before twelve in
+    // UTC can be the same one, west of UTC, or the next, east of it.
+    let day = original_start.div_euclid(DAY_MS) * DAY_MS;
+    let into_it = original_start - day;
+    if into_it < 10 * HOUR_MS {
+        Some(day)
+    } else if into_it >= 12 * HOUR_MS {
+        Some(day + DAY_MS)
+    } else {
+        None
+    }
 }
 
 /// One calendar from `GET /me/calendars`.
@@ -1075,6 +1246,8 @@ pub struct DeltaEvent {
     pub series_master_id: Option<String>,
     /// Stable identity of an occurrence, even when an exception moved.
     pub original_start_ms: Option<i64>,
+    /// The zone it was made in, as Microsoft names it.
+    pub original_start_zone: Option<String>,
     pub etag: Option<String>,
     pub subject: Option<String>,
     /// The whole body as plain text (see [`body_text`]).
@@ -1301,6 +1474,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
         event_type: s(&["type"]),
         series_master_id: s(&["seriesMasterId"]),
         original_start_ms: s(&["originalStart"]).as_deref().and_then(signal_time),
+        original_start_zone: s(&["originalStartTimeZone"]),
         etag: s(&["@odata.etag"]).or_else(|| s(&["changeKey"])),
         subject: s(&["subject"]),
         body,
@@ -1555,19 +1729,151 @@ mod tests {
             occurrence_in(&page, ms("2026-11-23T09:30:00Z"), false),
             None
         );
-        // All day, made twelve hours ahead of UTC: each day starts at noon
-        // UTC the day before, as near the next day's date as its own.
-        let days = serde_json::json!({ "value": [
-            { "id": "day-1", "originalStart": "2026-11-15T12:00:00Z",
-              "start": { "dateTime": "2026-11-16T00:00:00.0000000", "timeZone": "New Zealand Standard Time" } },
-            { "id": "day-2", "originalStart": "2026-11-16T12:00:00Z",
-              "start": { "dateTime": "2026-11-17T00:00:00.0000000", "timeZone": "New Zealand Standard Time" } }
-        ]});
-        assert_eq!(
-            occurrence_in(&days, ms("2026-11-16T00:00:00Z"), true).as_deref(),
-            Some("day-1")
-        );
         assert_eq!(utc_time(ms("2026-11-23T09:00:00Z")), "2026-11-23T09:00:00Z");
+    }
+
+    /// A date that its organizer made a whole day is still named by the time
+    /// of its series.
+    #[test]
+    fn a_date_that_became_a_whole_day_is_found_by_its_time() {
+        for (zone, time) in [
+            ("UTC", "10:00"),
+            ("Romance Standard Time", "09:00"),
+            ("New Zealand Standard Time", "21:00"),
+            ("Hawaiian Standard Time", "20:00"),
+        ] {
+            let at = |day: &str| format!("2026-11-{day}T{time}:00Z");
+            let page = serde_json::json!({ "value": [
+                { "id": "before", "type": "occurrence", "originalStart": at("16"),
+                  "originalStartTimeZone": zone,
+                  "start": { "dateTime": format!("2026-11-16T{time}:00"), "timeZone": "UTC" } },
+                { "id": "whole-day", "type": "exception", "originalStart": at("23"),
+                  "originalStartTimeZone": zone,
+                  "start": { "dateTime": "2026-11-23T00:00:00", "timeZone": "UTC" } },
+            ]});
+            let found = |day| occurrence_in(&page, ms(&at(day)), true);
+            assert_eq!(found("23").as_deref(), Some("whole-day"), "{zone}");
+            assert_eq!(found("24"), None, "{zone}");
+        }
+    }
+
+    /// The days of an all-day series start at another hour in UTC in each
+    /// zone, in some on the day before. Dates as they were, one moved on its
+    /// own and one taken out are all told apart.
+    #[test]
+    fn a_whole_day_is_found_by_its_day_in_every_zone() {
+        for (zone, starts, before) in [
+            ("UTC", "00:00", false),
+            ("Romance Standard Time", "23:00", true),
+            ("AUS Eastern Standard Time", "13:00", true),
+            ("Fiji Standard Time", "12:00", true),
+            ("New Zealand Standard Time", "11:00", true),
+            ("Chatham Islands Standard Time", "10:15", true),
+            ("Line Islands Standard Time", "10:00", true),
+            ("Hawaiian Standard Time", "10:00", false),
+            ("UTC-11", "11:00", false),
+        ] {
+            let day = |day: i64| ms("2026-11-16T00:00:00Z") + day * DAY_MS;
+            let text = |ms| utc_time(ms).trim_end_matches('Z').to_owned();
+            let starts = ms(&format!("2026-11-16T{starts}:00Z")) - i64::from(before) * DAY_MS;
+            let event = |nth: i64, kind: &str, moved: i64| {
+                serde_json::json!({
+                    "id": format!("day-{nth}"), "type": kind,
+                    "originalStart": utc_time(starts + nth * DAY_MS),
+                    "originalStartTimeZone": zone,
+                    "start": { "dateTime": text(day(nth + moved)), "timeZone": "UTC" },
+                })
+            };
+            let page = serde_json::json!({ "value": [
+                event(0, "occurrence", 0),
+                event(1, "occurrence", 0),
+                event(2, "exception", 3),
+                event(4, "occurrence", 0),
+            ]});
+            for (nth, found) in [
+                (0, Some("day-0")),
+                (1, Some("day-1")),
+                (2, Some("day-2")),
+                // Taken out, so neither the day before nor the one after.
+                (3, None),
+                (4, Some("day-4")),
+                (5, None),
+            ] {
+                let id = occurrence_in(&page, day(nth), true);
+                assert_eq!(id.as_deref(), found, "{zone}, day {nth}");
+            }
+        }
+    }
+
+    /// A whole day is the day that is written, whatever the zone beside it. Its
+    /// original start alone couldn't say here which of two days it is.
+    #[test]
+    fn a_whole_day_written_in_another_zone_is_found_by_its_day() {
+        let page = serde_json::json!({ "value": [
+            { "id": "day", "type": "occurrence", "originalStart": "2026-11-15T11:00:00Z",
+              "originalStartTimeZone": "tzone://Microsoft/Custom",
+              "start": { "dateTime": "2026-11-16T00:00:00.0000000",
+                         "timeZone": "New Zealand Standard Time" } },
+        ]});
+        let found = |day| occurrence_in(&page, ms(day), true);
+        assert_eq!(found("2026-11-16T00:00:00Z").as_deref(), Some("day"));
+        assert_eq!(found("2026-11-15T00:00:00Z"), None);
+    }
+
+    /// Like every other request that reads a start (#2235).
+    #[tokio::test]
+    async fn the_changed_dates_of_a_series_are_asked_for_in_utc() {
+        use super::test_server::{MockGraph, Response};
+        let changed = serde_json::json!({ "exceptionOccurrences": [
+            { "id": "moved", "type": "exception", "originalStart": "2026-11-16T09:00:00Z",
+              "start": { "dateTime": "2026-11-16T11:00:00Z", "timeZone": "tzone://Microsoft/Utc" } },
+        ]});
+        let mut mock = MockGraph::start(vec![Response::json(changed)]).await;
+        let original = ms("2026-11-16T09:00:00Z");
+        let owner = Owner::Account(1);
+        let id = changed_occurrence_id(owner, &mock.token, "calendar", "series", original, false)
+            .await
+            .unwrap();
+        assert_eq!(id.as_deref(), Some("moved"));
+        let requests = mock.finish().await;
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].headers.contains(time::IN_UTC));
+    }
+
+    /// The dates that a series names as cancelled are days in its own zone.
+    #[test]
+    fn a_cancelled_date_is_known_by_its_day_in_the_series_zone() {
+        let series = |zone: &str| {
+            serde_json::json!({
+                "recurrence": { "range": { "recurrenceTimeZone": zone } },
+                "cancelledOccurrences": ["OID.AAMk.AD=.2026-11-17"],
+            })
+        };
+        let sydney = series("AUS Eastern Standard Time");
+        // Eight in the morning there, on the day before in UTC.
+        assert!(names_cancelled(&sydney, ms("2026-11-16T21:00:00Z"), false));
+        assert!(!names_cancelled(&sydney, ms("2026-11-17T21:00:00Z"), false));
+        assert!(names_cancelled(&sydney, ms("2026-11-17T00:00:00Z"), true));
+        let custom = series("tzone://Microsoft/Custom");
+        assert!(!names_cancelled(&custom, ms("2026-11-17T09:00:00Z"), false));
+    }
+
+    /// A changed date in a zone that only Outlook knows is told by when its
+    /// day starts, and isn't guessed at where that leaves two days.
+    #[test]
+    fn a_changed_whole_day_in_an_unknown_zone_is_not_guessed() {
+        let custom = Some("tzone://Microsoft/Custom");
+        let day = |start: &str, zone| whole_day(Some("exception"), None, ms(start), zone);
+        let own = Some(ms("2026-11-16T00:00:00Z"));
+        assert_eq!(day("2026-11-15T22:00:00Z", custom), own);
+        assert_eq!(day("2026-11-15T12:00:00Z", None), own);
+        assert_eq!(day("2026-11-16T08:00:00Z", custom), own);
+        assert_eq!(day("2026-11-16T11:00:00Z", custom), None);
+        // In Beirut the clocks go on at midnight, so that day starts at one.
+        assert_eq!(
+            day("2026-03-28T22:00:00Z", Some("Middle East Standard Time")),
+            Some(ms("2026-03-29T00:00:00Z"))
+        );
     }
 
     #[test]
