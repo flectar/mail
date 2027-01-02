@@ -66,7 +66,17 @@ android {
     }
 
     buildTypes {
+        // The ways to try, each an app of its own.
+        getByName("debug") {
+            val way = providers.gradleProperty("way").orNull
+            if (way != null) {
+                applicationIdSuffix = ".rate.$way"
+                versionNameSuffix = "-$way"
+            }
+            manifestPlaceholders["tryLabel"] = if (way != null) "Rate $way" else "Flectar Mail"
+        }
         getByName("release") {
+            manifestPlaceholders["tryLabel"] = "Flectar Mail"
             isDebuggable = false
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("releaseFromEnvironment")

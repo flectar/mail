@@ -1212,7 +1212,19 @@ public class SlintAndroidJavaHelper {
     // Asks for a high refresh rate, or takes that back. Android raises the rate by itself for a
     // touch and for views that draw, but Slint takes the touches and draws without views. The
     // window asks and not its surface, as some phones only listen to the window.
+    private static boolean watched;
     public void set_high_frame_rate(boolean high) {
+        // Only for a try. The name of the package says what is different.
+        String way = mActivity.getPackageName();
+        Log.i("FlectarRate", (high ? "high " : "back ") + way);
+        if (!watched && way.contains(".rate.")) {
+            watched = true;
+            mActivity.runOnUiThread(() -> mActivity.getWindow().getDecorView().getViewTreeObserver()
+                    .addOnGlobalLayoutListener(() -> Log.i("FlectarRate", "layout")));
+        }
+        if (way.endsWith(".never") || (way.endsWith(".stays") && !high)) {
+            return;
+        }
         mActivity.runOnUiThread(() -> {
             WindowManager.LayoutParams attributes = mActivity.getWindow().getAttributes();
             float before = attributes.preferredRefreshRate;
@@ -1223,7 +1235,12 @@ public class SlintAndroidJavaHelper {
             }
             try {
                 attributes.preferredRefreshRate = rate;
+                if (way.endsWith(".throws")) {
+                    throw new IllegalStateException("made up for a try");
+                }
+                long start = System.nanoTime();
                 mActivity.getWindow().setAttributes(attributes);
+                Log.i("FlectarRate", "set in us " + (System.nanoTime() - start) / 1000);
             } catch (RuntimeException e) {
                 // Everything works at the normal rate too. What failed isn't taken back later.
                 attributes.preferredRefreshRate = before;

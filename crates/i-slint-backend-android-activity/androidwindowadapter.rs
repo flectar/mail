@@ -932,7 +932,10 @@ impl AndroidWindowAdapter {
     pub(crate) fn update_frame_rate(&self, animating: bool) -> Option<Duration> {
         let mut frame_rate = self.frame_rate.as_ref()?.borrow_mut();
         let now = std::time::Instant::now();
-        if animating {
+        // Only for a try, a counter-check.
+        thread_local!(static NO_GLIDE: bool = std::fs::read_to_string("/proc/self/cmdline")
+            .is_ok_and(|name| name.contains(".rate.noglide")));
+        if animating && !NO_GLIDE.with(|no| *no) {
             frame_rate.animated(now);
         }
         if let Some(high) = frame_rate.change(now)
