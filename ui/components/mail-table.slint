@@ -382,7 +382,10 @@ export component MailTableRow inherits HorizontalLayout {
     in property <string> account;
     // The look fills the row with the accent.
     in property <bool> on-accent;
+    in property <bool> thread-expanded: false;
+    in property <bool> is-thread-child: false;
     callback star();
+    callback toggle-thread();
 
     spacing: 8px;
 
@@ -473,6 +476,7 @@ export component MailTableRow inherits HorizontalLayout {
         }
         // Marks that no column has stand at the end of the subject.
         if cell.subject : HorizontalLayout {
+            padding-left: root.is-thread-child ? 18px : 0px;
             spacing: 6px;
             cross-axis-alignment: center;
 
@@ -513,19 +517,47 @@ export component MailTableRow inherits HorizontalLayout {
                 image-fit: contain;
                 accessible-role: none;
             }
-            if root.mail.message_count > 1 : Rectangle {
-                width: max(24px, count.preferred-width + 12px);
-                height: max(20px, count.preferred-height + 2px);
+            if root.mail.message_count > 1 && !root.is-thread-child : Rectangle {
+                width: max(32px, table-thread-pill.preferred-width);
+                height: max(20px, table-thread-count.preferred-height + 2px);
                 border-radius: LayoutMetrics.corner-base * 1.1;
-                background: root.on-accent ? MailListMetrics.selected-chip-fill : AppTheme.accent-soft;
-                accessible-role: none;
+                background: table-thread-hit.has-hover
+                    ? (root.on-accent ? MailListMetrics.selected-chip-fill : AppTheme.accent.with-alpha(0.22))
+                    : (root.on-accent ? MailListMetrics.selected-chip-fill : AppTheme.accent-soft);
+                accessible-role: button;
+                accessible-label: root.thread-expanded
+                    ? @tr("Collapse conversation ({} messages)", root.mail.message_count)
+                    : @tr("Expand conversation ({} messages)", root.mail.message_count);
+                accessible-expandable: true;
+                accessible-expanded: root.thread-expanded;
+                accessible-action-default => { root.toggle-thread(); }
 
-                count := Text {
-                    text: root.mail.message_count;
-                    color: root.on-accent ? root.ink : AppTheme.accent-text;
-                    font-size: TypeScale.caption;
-                    font-weight: 700;
-                    accessible-role: none;
+                table-thread-hit := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-thread(); }
+                }
+
+                table-thread-pill := HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 5px;
+                    spacing: 2px;
+                    cross-axis-alignment: center;
+
+                    table-thread-count := Text {
+                        text: root.mail.message_count;
+                        color: root.on-accent ? root.ink : AppTheme.accent-text;
+                        font-size: TypeScale.caption;
+                        font-weight: 700;
+                        accessible-role: none;
+                    }
+                    Image {
+                        width: 10px;
+                        height: 10px;
+                        source: root.thread-expanded ? Icons.chevron-down : Icons.chevron-right;
+                        colorize: root.on-accent ? root.ink : AppTheme.accent-text;
+                        image-fit: contain;
+                        accessible-role: none;
+                    }
                 }
             }
         }

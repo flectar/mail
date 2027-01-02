@@ -5,6 +5,144 @@ use chrono::{DateTime, Datelike, Duration, Local, Utc, Weekday};
 use flectar_mail_core::models::ListOrder;
 use std::collections::{HashMap, HashSet};
 
+/// Conversations whose individual messages are unrolled inline beneath their
+/// summary row in the mail list.
+#[derive(Default)]
+pub(super) struct ExpandedThreads {
+    /// Parent conversation row id -> lightweight child messages (chronological).
+    threads: HashMap<i32, Vec<MailMessage>>,
+}
+
+impl ExpandedThreads {
+    pub fn clear(&mut self) {
+        self.threads.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.threads.is_empty()
+    }
+
+    pub fn is_expanded(&self, thread_row_id: i32) -> bool {
+        self.threads.contains_key(&thread_row_id)
+    }
+
+    pub fn expand(&mut self, thread_row_id: i32, messages: Vec<MailMessage>) {
+        self.threads.insert(thread_row_id, messages);
+    }
+
+    pub fn collapse(&mut self, thread_row_id: i32) -> bool {
+        self.threads.remove(&thread_row_id).is_some()
+    }
+
+    pub fn expanded_ids(&self) -> Vec<i32> {
+        self.threads.keys().copied().collect()
+    }
+
+    pub fn retain_visible(&mut self, visible_ids: &HashSet<i32>) {
+        self.threads.retain(|id, _| visible_ids.contains(id));
+    }
+
+    pub fn messages(&self, thread_row_id: i32) -> Option<&[MailMessage]> {
+        self.threads.get(&thread_row_id).map(Vec::as_slice)
+    }
+
+    /// Updates cached child rows when the active conversation reloads or
+    /// changes read/draft state.
+    pub fn sync_from_conversation(&mut self, owner_id: i32, conversation_messages: &[MailMessage]) {
+        if !self.threads.contains_key(&owner_id) {
+            return;
+        }
+        if conversation_messages.len() <= 1 {
+            self.threads.remove(&owner_id);
+            return;
+        }
+        let mut updated = conversation_messages
+            .iter()
+            .map(|message| {
+                let mut child = message.clone();
+                child.html = None;
+                child.text = None;
+                child.attachments.clear();
+                child.has_replied = false;
+                child.labels.clear();
+                child.first_attachment = None;
+                child.attachment_total = 0;
+                child.verification_code = None;
+                child.reply_reminder_due = false;
+                child.reply_reminder_at = None;
+                child
+            })
+            .collect::<Vec<_>>();
+        updated.sort_by_key(|message| (message.date_ms, message.id));
+        self.threads.insert(owner_id, updated);
+    }
+}
+
+/// Inserts unrolled child message entries directly after each expanded
+/// conversation row, keeping monotonic `email_index` values and ensuring only
+/// one row (either parent or chosen child) is marked selected.
+pub(super) fn expand_thread_entries(
+    entries: Vec<MailListEntry>,
+    expanded_children: &HashMap<i32, Vec<EmailRow>>,
+    selected_child: Option<(i32, i32)>,
+) -> Vec<MailListEntry> {
+    if expanded_children.is_empty() {
+        return entries;
+    }
+    let extra: usize = expanded_children.values().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(entries.len() + extra);
+    let mut display_index = 0usize;
+    for mut entry in entries {
+        if entry.is_header {
+            out.push(entry);
+            continue;
+        }
+        let parent_id = entry.email.id;
+        let group_key = entry.group_key.clone();
+        entry.email_index = i32::try_from(display_index).unwrap_or(i32::MAX);
+        display_index += 1;
+
+        let Some(children) = expanded_children
+            .get(&parent_id)
+            .filter(|children| entry.email.message_count > 1 && !children.is_empty())
+        else {
+            out.push(entry);
+            continue;
+        };
+
+        entry.thread_expanded = true;
+        if selected_child.is_some_and(|(parent, _)| parent == parent_id) {
+            entry.email.selected = false;
+        }
+        out.push(entry);
+
+        let last = children.len() - 1;
+        for (idx, child) in children.iter().enumerate() {
+            let child_message_id = child.id;
+            let mut row = child.clone();
+            row.id = parent_id;
+            row.selected = selected_child == Some((parent_id, child_message_id));
+            row.checked = false;
+            out.push(MailListEntry {
+                is_header: false,
+                group_key: group_key.clone(),
+                group_kind: "".into(),
+                group_count: 0,
+                expanded: false,
+                email_index: i32::try_from(display_index).unwrap_or(i32::MAX),
+                email: row,
+                is_thread_child: true,
+                parent_thread_id: parent_id,
+                thread_message_id: child_message_id,
+                thread_expanded: false,
+                is_last_thread_child: idx == last,
+            });
+            display_index += 1;
+        }
+    }
+    out
+}
+
 /// The closed date sections. A section opens and closes at once: its rows
 /// join or leave the list in one change, so the list only ever builds the
 /// rows it shows.
@@ -159,6 +297,11 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
             expanded: !collapsed,
             email_index: -1,
             email: EmailRow::default(),
+            is_thread_child: false,
+            parent_thread_id: -1,
+            thread_message_id: -1,
+            thread_expanded: false,
+            is_last_thread_child: false,
         });
         if collapsed {
             display_index += group_rows.len();
@@ -192,6 +335,11 @@ pub(super) fn earlier_entry() -> MailListEntry {
         expanded: false,
         email_index: -1,
         email: EmailRow::default(),
+        is_thread_child: false,
+        parent_thread_id: -1,
+        thread_message_id: -1,
+        thread_expanded: false,
+        is_last_thread_child: false,
     }
 }
 
@@ -207,6 +355,11 @@ pub(super) fn server_only_entry(count: u32) -> MailListEntry {
         expanded: false,
         email_index: -1,
         email: EmailRow::default(),
+        is_thread_child: false,
+        parent_thread_id: -1,
+        thread_message_id: -1,
+        thread_expanded: false,
+        is_last_thread_child: false,
     }
 }
 
@@ -221,6 +374,11 @@ pub(super) fn server_search_entry() -> MailListEntry {
         expanded: false,
         email_index: -1,
         email: EmailRow::default(),
+        is_thread_child: false,
+        parent_thread_id: -1,
+        thread_message_id: -1,
+        thread_expanded: false,
+        is_last_thread_child: false,
     }
 }
 
@@ -233,6 +391,11 @@ fn message_entry(row: &EmailRow, index: usize, group_key: &str) -> MailListEntry
         expanded: false,
         email_index: i32::try_from(index).unwrap_or(i32::MAX),
         email: row.clone(),
+        is_thread_child: false,
+        parent_thread_id: -1,
+        thread_message_id: -1,
+        thread_expanded: false,
+        is_last_thread_child: false,
     }
 }
 
@@ -243,6 +406,11 @@ pub(super) fn same_mail_list_entry(a: &MailListEntry, b: &MailListEntry) -> bool
         && a.group_count == b.group_count
         && a.expanded == b.expanded
         && a.email_index == b.email_index
+        && a.is_thread_child == b.is_thread_child
+        && a.parent_thread_id == b.parent_thread_id
+        && a.thread_message_id == b.thread_message_id
+        && a.thread_expanded == b.thread_expanded
+        && a.is_last_thread_child == b.is_last_thread_child
         && (a.is_header || same_email_row(&a.email, &b.email))
 }
 
@@ -250,11 +418,14 @@ pub(super) fn same_mail_list_entry(a: &MailListEntry, b: &MailListEntry) -> bool
 pub(super) enum MailListEntryKey {
     Section(slint::SharedString),
     Message(i32),
+    ThreadChild(i32, i32),
 }
 
 pub(super) fn mail_list_entry_key(entry: &MailListEntry) -> MailListEntryKey {
     if entry.is_header {
         MailListEntryKey::Section(entry.group_key.clone())
+    } else if entry.is_thread_child {
+        MailListEntryKey::ThreadChild(entry.parent_thread_id, entry.thread_message_id)
     } else {
         MailListEntryKey::Message(entry.email.id)
     }
@@ -550,5 +721,66 @@ mod tests {
             expanded.iter().filter(|entry| !entry.is_header).count(),
             dates.len()
         );
+    }
+
+    #[test]
+    fn expanding_a_thread_inserts_children_and_moves_selection_highlight() {
+        let parent_a = EmailRow {
+            id: 10,
+            message_count: 2,
+            selected: true,
+            ..Default::default()
+        };
+        let parent_b = EmailRow {
+            id: 20,
+            message_count: 1,
+            ..Default::default()
+        };
+        let base = vec![
+            message_entry(&parent_a, 0, "day:2026-01-05"),
+            message_entry(&parent_b, 1, "day:2026-01-05"),
+        ];
+        // Child message id 20 intentionally matches parent_b's thread id to
+        // verify list entry keys remain distinct.
+        let mut expanded = HashMap::new();
+        expanded.insert(
+            10,
+            vec![
+                EmailRow {
+                    id: 20,
+                    sender: "Alice".into(),
+                    ..Default::default()
+                },
+                EmailRow {
+                    id: 21,
+                    sender: "Bob".into(),
+                    ..Default::default()
+                },
+            ],
+        );
+        let out = expand_thread_entries(base, &expanded, Some((10, 21)));
+        assert_eq!(out.len(), 4);
+        assert!(out[0].thread_expanded);
+        assert!(!out[0].email.selected);
+        assert_eq!(out[0].email_index, 0);
+
+        assert!(out[1].is_thread_child);
+        assert_eq!(out[1].parent_thread_id, 10);
+        assert_eq!(out[1].thread_message_id, 20);
+        assert!(!out[1].is_last_thread_child);
+        assert!(!out[1].email.selected);
+        assert_eq!(out[1].email_index, 1);
+
+        assert!(out[2].is_thread_child);
+        assert_eq!(out[2].parent_thread_id, 10);
+        assert_eq!(out[2].thread_message_id, 21);
+        assert!(out[2].is_last_thread_child);
+        assert!(out[2].email.selected);
+        assert_eq!(out[2].email_index, 2);
+
+        assert!(!out[3].is_thread_child);
+        assert_eq!(out[3].email.id, 20);
+        assert_eq!(out[3].email_index, 3);
+        assert_ne!(mail_list_entry_key(&out[1]), mail_list_entry_key(&out[3]));
     }
 }
