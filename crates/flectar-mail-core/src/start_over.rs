@@ -51,6 +51,8 @@ const CARRIED: &[&str] = &[
     "copied_authentication_results",
     "cross_store_operations",
     "folders",
+    // Google goes on counting what came of a day.
+    "gmail_imap_hours",
     "gmail_labels",
     "ignored_mail",
     "ignored_message_ids",

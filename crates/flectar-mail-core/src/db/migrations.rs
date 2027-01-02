@@ -158,6 +158,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/127_list_columns.sql")),
     Migration::Plain(include_str!("migrations/128_refused_recipients.sql")),
     Migration::Plain(include_str!("migrations/129_jmap_session.sql")),
+    Migration::Plain(include_str!("migrations/130_gmail_imap_hours.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -981,6 +982,7 @@ mod tests {
             "ews_sync_state",
             "folders",
             "gmail_history_threads",
+            "gmail_imap_hours",
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
