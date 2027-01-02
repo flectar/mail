@@ -220,6 +220,26 @@ public final class InputConnectionTest {
     }
 
     @Test
+    public void theSearchKeyArrivesAsReturn() throws Exception {
+        onMainThread(() -> {
+            RecordingView view = new RecordingView();
+            EditorInfo info = new EditorInfo();
+            view.onCreateInputConnection(info);
+            assertEquals(EditorInfo.IME_ACTION_UNSPECIFIED, info.imeOptions & EditorInfo.IME_MASK_ACTION);
+
+            view.setImeAction(EditorInfo.IME_ACTION_SEARCH);
+            info = new EditorInfo();
+            InputConnection input = view.onCreateInputConnection(info);
+            assertEquals(EditorInfo.IME_ACTION_SEARCH, info.imeOptions & EditorInfo.IME_MASK_ACTION);
+            assertTrue(input.performEditorAction(EditorInfo.IME_ACTION_SEARCH));
+            String name = KeyEvent.keyCodeToString(KeyEvent.KEYCODE_ENTER);
+            assertEquals(Arrays.asList(
+                    name + " " + KeyEvent.ACTION_DOWN,
+                    name + " " + KeyEvent.ACTION_UP), view.events);
+        });
+    }
+
+    @Test
     public void readOnlySelectionHasNoKeyboardAndRejectsKeysFromThePreviousField() throws Exception {
         onMainThread(() -> {
             RecordingView view = new RecordingView();

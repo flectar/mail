@@ -773,6 +773,14 @@ impl CalendarForm {
         }
     }
 
+    /// The description shows in place of what its field holds, which has the focus now.
+    fn shows_in_field(&self, app: &AppWindow) {
+        crate::input_method::shows_in_field(
+            app.window(),
+            LazyComposeEditor::drawn_text(&self.surface, || false),
+        );
+    }
+
     fn apply(&mut self, app: &AppWindow) {
         let ui = app.global::<CalendarDescription>();
         let selection = self.document.selection();
@@ -812,16 +820,20 @@ impl CalendarForm {
         if ui.get_editor_width() < 1.0 {
             return;
         }
-        let rendered = self.surface.borrow_mut().render(
-            &self.document,
-            self.document.selection(),
-            ui.get_editor_width(),
-            ui.get_viewport_height(),
-            ui.get_scroll_y(),
-            app.window().scale_factor(),
-            Self::style(app),
-            &ui.get_preedit(),
-        );
+        let rendered = {
+            let mut surface = self.surface.borrow_mut();
+            surface.put_cursor_in_preedit(crate::input_method::cursor_in_word(app.window()));
+            surface.render(
+                &self.document,
+                self.document.selection(),
+                ui.get_editor_width(),
+                ui.get_viewport_height(),
+                ui.get_scroll_y(),
+                app.window().scale_factor(),
+                Self::style(app),
+                &ui.get_preedit(),
+            )
+        };
         let tiles = rendered
             .tiles
             .into_iter()
@@ -954,12 +966,18 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             {
                 state.document.update_selection(anchor, cursor);
                 state.apply(&app);
-                crate::input_method::shows_in_field(
-                    app.window(),
-                    LazyComposeEditor::drawn_text(&state.surface),
-                );
+                state.shows_in_field(&app);
             }
         });
+    let weak = app.as_weak();
+    let kept = state.clone();
+    app.global::<CalendarDescription>().on_focused(move || {
+        if let Some(app) = weak.upgrade()
+            && let Ok(state) = kept.try_borrow()
+        {
+            state.shows_in_field(&app);
+        }
+    });
     let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarDescription>().on_format(move |kind| {
@@ -1026,6 +1044,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let CalendarForm {
                     document, surface, ..
                 } = &mut *state;
+                let waited =
+                    i_slint_core::window::WindowInner::from_pub(app.window()).time_since_press();
                 let selected = surface.borrow_mut().handle_pointer(
                     document,
                     selection,
@@ -1038,6 +1058,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     &kind,
                     shift,
                     touch,
+                    waited,
                 );
                 if let Some(selected) = selected {
                     document.update_selection(selected.start, selected.end);
@@ -1046,7 +1067,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 drop(state);
                 #[cfg(mobile)]
                 match kind.as_str() {
-                    "down" => crate::input_method::text_pressed(app.window()),
+                    "land" | "down" | "touch" => crate::input_method::text_pressed(app.window()),
+                    "hold" => crate::input_method::text_held(app.window()),
                     "up" => crate::input_method::show_keyboard_again(app.window()),
                     _ => {}
                 }
