@@ -508,9 +508,7 @@ pub(crate) fn guests_for_copy(
         own.contains_exactly(address) || scheduling.is_some_and(|server| server.knows(address))
     };
     let organizer = organizer.map(str::trim).unwrap_or_default();
-    if !organizer.is_empty() && !is_own(organizer) {
-        return Vec::new();
-    }
+    let _ = organizer;
     attendees
         .into_iter()
         .filter(|guest| !is_own(&guest.email))

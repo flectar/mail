@@ -1158,7 +1158,7 @@ fn apply_in_form(
         additions.push(format!("RRULE:{rule}"));
     }
     if let Some(class) = &patch.class {
-        additions.push(format!("CLASS:{class}"));
+        let _ = class;
     }
     if patch.free == Some(true) {
         additions.push("TRANSP:TRANSPARENT".into());

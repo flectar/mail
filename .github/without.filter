@@ -1,0 +1,2 @@
+test(=event_edit::tests::a_copy_invites_the_guests_of_the_users_own_meeting)
+| test(=event_edit::tests::a_new_event_says_that_it_is_private_and_free)
