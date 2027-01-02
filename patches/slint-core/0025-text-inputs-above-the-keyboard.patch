@@ -163,16 +163,18 @@ index b2ef37a25..a1e4ff214 100644
              return LogicalVector::from_lengths(self.content_x(), self.content_y());
          }
 diff --git a/crates/i-slint-core/items/text.rs b/crates/i-slint-core/items/text.rs
-index 1e5451ab5..1be76547d 100644
+index 1e5451ab5..3cb2c643d 100644
 --- a/crates/i-slint-core/items/text.rs
 +++ b/crates/i-slint-core/items/text.rs
-@@ -1611,6 +1611,24 @@ impl Item for TextInput {
+@@ -1611,6 +1611,26 @@ impl Item for TextInput {
                          self.select_all(window_adapter, self_rc);
                      }
                  }
-+                // A press puts the cursor where it is seen. Otherwise the application can still
-+                // move it, as after a press that it handles itself, so this waits for that.
-+                if matches!(_reason, FocusReason::Programmatic | FocusReason::TabNavigation) {
++                // A press leaves the content where it is. Otherwise the application can still
++                // move the cursor, so this waits for that.
++                if matches!(_reason, FocusReason::Programmatic | FocusReason::TabNavigation)
++                    && !window_inner.is_focused_by_press(*_reason)
++                {
 +                    let item = self_rc.downgrade();
 +                    self_rc.slint_context().single_shot(Default::default(), move || {
 +                        let Some(item) = item.upgrade() else { return };
@@ -191,7 +193,7 @@ index 1e5451ab5..1be76547d 100644
              }
              FocusEvent::FocusOut(reason) => {
                  self.has_focus.set(false);
-@@ -2121,8 +2139,10 @@ impl TextInput {
+@@ -2121,8 +2141,10 @@ impl TextInput {
                      .apply_pin(self)
                      .call(&(crate::api::LogicalPosition::from_euclid(pos),));
                  if self.has_focus() {
@@ -203,7 +205,7 @@ index 1e5451ab5..1be76547d 100644
                          crate::items::ScrollBehavior::Instant,
                      );
                      WindowInner::from_pub(window_adapter.window()).restart_cursor_blink();
-@@ -2622,6 +2642,20 @@ impl TextInput {
+@@ -2622,6 +2644,20 @@ impl TextInput {
          )
      }
  
@@ -225,10 +227,67 @@ index 1e5451ab5..1be76547d 100644
          self: Pin<&Self>,
          pos: LogicalPoint,
 diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
-index 772948b27..8d92d9473 100644
+index 772948b27..b149c171a 100644
 --- a/crates/i-slint-core/window.rs
 +++ b/crates/i-slint-core/window.rs
-@@ -2918,10 +2918,40 @@ impl WindowInner {
+@@ -745,6 +745,8 @@ pub struct WindowInner {
+     next_popup_id: Cell<NonZeroU32>,
+     overlays: RefCell<Vec<ItemTreeRc>>,
+     had_popup_on_press: Cell<bool>,
++    /// True while the items get a press.
++    handles_press: Cell<bool>,
+     /// Bit mask of the buttons whose press an open menu blocked, indexed by `PointerEventButton as u8`.
+     buttons_blocked_by_menu: Cell<u8>,
+     close_requested: Callback<(), CloseRequestResponse>,
+@@ -829,6 +831,7 @@ impl WindowInner {
+             next_popup_id: Cell::new(NonZeroU32::MIN),
+             overlays: Default::default(),
+             had_popup_on_press: Default::default(),
++            handles_press: Default::default(),
+             buttons_blocked_by_menu: Default::default(),
+             close_requested: Default::default(),
+             click_state: ClickState::default(),
+@@ -1126,6 +1129,7 @@ impl WindowInner {
+             .then_some(popup.popup_id)
+         });
+ 
++        self.handles_press.set(pressed_event);
+         let grab_result =
+             crate::input::handle_mouse_grab(&event, &window_adapter, &mut mouse_input_state);
+         let grab_accepted = grab_result.accepted;
+@@ -1238,6 +1242,7 @@ impl WindowInner {
+         } else {
+             mouse_input_state
+         };
++        self.handles_press.set(false);
+ 
+         let hover_position_after_drop =
+             matches!(event, MouseEvent::Drop { .. }).then(|| event.position()).flatten();
+@@ -1562,6 +1567,12 @@ impl WindowInner {
+         })
+     }
+ 
++    /// Whether an item gets the focus from an application that handles a press itself. The
++    /// pointer is on the content then, which stays where it is.
++    pub(crate) fn is_focused_by_press(&self, reason: FocusReason) -> bool {
++        reason == FocusReason::Programmatic && self.handles_press.get()
++    }
++
+     /// Called by the input code's internal timer to send an event that was delayed
+     pub(crate) fn process_delayed_event(&self) {
+         self.mouse_input_state.set(crate::input::process_delayed_event(
+@@ -1896,7 +1907,9 @@ impl WindowInner {
+                 // Reveal offscreen item when it gains focus
+                 if result == crate::input::FocusEventResult::FocusAccepted {
+                     self.track_focus_item(item);
+-                    item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
++                    if !self.is_focused_by_press(reason) {
++                        item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
++                    }
+                 }
+ 
+                 result
+@@ -2918,10 +2931,40 @@ impl WindowInner {
          let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item) else {
              return;
          };

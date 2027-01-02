@@ -17,6 +17,9 @@ use std::{
     rc::Rc,
 };
 
+#[path = "../src/popup_place.rs"]
+mod popup_place;
+
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
@@ -591,6 +594,8 @@ fn in_the_windows_look_a_menu_in_the_details_starts_under_the_person() {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let ui = windows::SenderContactHarness::new().unwrap();
     ui.global::<windows::MotionSettings>().set_enabled(false);
+    ui.global::<windows::PopupMenuSpace>()
+        .on_popup_place(popup_place::on_top(&ui));
     let reader = ui.global::<windows::ReaderUi>();
     reader.set_selected_sender("Ada Lovelace".into());
     reader.set_selected_address("ada@lovelace.example".into());

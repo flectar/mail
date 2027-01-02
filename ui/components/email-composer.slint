@@ -22,6 +22,7 @@ import { IconButton } from "controls.slint";
 import { AppTheme, ControlMetrics, LayoutMetrics, MotionSettings } from "../design-system.slint";
 import { NumberKeys } from "number-keys.slint";
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "popup-menu.slint";
+import { BackToTop } from "back-to-top.slint";
 import { TextPressArea } from "text-press-area.slint";
 import { Icons } from "../look.slint";
 
@@ -242,6 +243,8 @@ export component EmailComposer inherits Rectangle {
     // While `body-edited` tells of a paste.
     out property <bool> pasting;
     callback selection-changed(string, int, int);
+    // The field for the text has the focus now.
+    callback text-focused();
     callback history-requested(string);
     callback editor-pointer-event(float, float, string, bool, bool, bool, bool, bool, float, float);
     callback editor-key-event(string, bool, bool, bool, bool) -> bool;
@@ -300,6 +303,7 @@ export component EmailComposer inherits Rectangle {
     // turned that off in their system.
     private property <duration> caret-blink-time;
     private property <int> caret-blinks-left;
+    private property <bool> caret-held: MotionSettings.cursor-is-held();
     private property <string> pending-key-text: "";
     private property <bool> ime-edit-pending: false;
     private property <length> input-caret-x: 0px;
@@ -441,7 +445,11 @@ export component EmailComposer inherits Rectangle {
     // takes only that.
     function copy-formatted(cut: bool) {
         if (root.copy-requested(cut, root.body, body-input.anchor-position-byte-offset, body-input.cursor-position_byte_offset)) {
-            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            // The message scrolls to its cursor each time the field is told of that,
+            // and a copy leaves it where it was.
+            if (cut) {
+                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            }
         } else if (cut) {
             body-input.cut();
         } else {
@@ -725,6 +733,13 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
+    // Whether the field has what the text shows as selected. It scrolls to its
+    // cursor each time it is told of that.
+    pure function field-has-selection() -> bool {
+        return body-input.anchor-position-byte-offset == root.selection-start
+            && body-input.cursor-position-byte-offset == root.selection-end;
+    }
+
     function take-opening-focus() {
         root.text-waits = false;
         // What lies over the message keeps the keyboard until it closes.
@@ -736,6 +751,8 @@ export component EmailComposer inherits Rectangle {
         // The recipients' row takes focus only while it is empty. A signature has none.
         if root.to != "" || root.signature-mode {
             body-input.focus();
+            // `changed has-focus` isn't called for a message that is created with the focus.
+            root.text-focused();
         }
     }
 
@@ -820,10 +837,11 @@ export component EmailComposer inherits Rectangle {
     changed accent-color => { root.editor-layout-changed(); }
     changed editor-caret-y => { root.reveal-editor-caret(false); }
     changed editor-caret-height => { root.reveal-editor-caret(false); }
+    changed caret-held => { root.show-caret(); }
 
     caret-timer := Timer {
         interval: root.caret-blink-time;
-        running: root.open && body-input.has-focus && root.caret-blinks-left > 0;
+        running: root.open && body-input.has-focus && root.caret-blinks-left > 0 && !root.caret-held;
         triggered => {
             root.caret-blinks-left -= 1;
             root.caret-visible = root.caret-blinks-left == 0 || !root.caret-visible;
@@ -864,6 +882,13 @@ export component EmailComposer inherits Rectangle {
     function scroll-rows(y: length) {
         // An assignment to `content-y` would let a movement that is already running go on.
         rows.scroll-to({ x: 0px, y: y }, ScrollBehavior.instant);
+    }
+    BackToTop {
+        page: root.asks ? "" : "composer";
+        requested => {
+            rows.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth);
+            body-scroll.scroll-to({ x: 0px, y: 0px }, ScrollBehavior.smooth);
+        }
     }
 
     background: root.background-color;
@@ -1170,7 +1195,11 @@ export component EmailComposer inherits Rectangle {
             if root.crowded && !body-input.has-focus : TouchArea {
                 z: 1;
                 mouse-cursor: text;
-                clicked => { body-input.focus(); }
+                clicked => {
+                    body-input.focus();
+                    // Like any other tap it keeps nothing selected.
+                    body-input.set-selection-offsets(root.selection-end, root.selection-end);
+                }
             }
 
             body-scroll := ScrollView {
@@ -1237,7 +1266,17 @@ export component EmailComposer inherits Rectangle {
                     enabled: !root.sending;
                     wrap: word-wrap;
                     page-height: body-scroll.visible-height;
-                    changed has-focus => { root.show-caret(); }
+                    changed has-focus => {
+                        root.show-caret();
+                        if (self.has-focus) {
+                            root.text-focused();
+                            // It let go of what was selected as the focus left, which the
+                            // text goes on to show.
+                            if (!root.field-has-selection()) {
+                                self.set-selection-offsets(root.selection-start, root.selection-end);
+                            }
+                        }
+                    }
                     edited => {
                         root.body = self.text;
                         root.body-edited(
@@ -1529,8 +1568,13 @@ export component EmailComposer inherits Rectangle {
                     }
 
                     editor-hit := TextPressArea {
-                        width: parent.width;
-                        height: parent.height;
+                        margin-x: parent.x;
+                        margin-y: parent.y;
+                        x: -self.margin-x;
+                        y: -self.margin-y;
+                        width: parent.width + 2 * self.margin-x;
+                        height: parent.height + 2 * self.margin-y;
+                        text-has-focus: body-input.has-focus;
                         preedit-text: root.editor-preedit-text;
 
                         commit-preedit => {
@@ -1539,12 +1583,23 @@ export component EmailComposer inherits Rectangle {
                             body-input.focus();
                         }
                         take-focus => { body-input.focus(); }
+                        take-selection => {
+                            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                        }
                         menu-requested(at) => {
                             root.editor-menu-keys = false;
                             root.editor-menu-position = at;
                             root.editor-menu-requested(at.x / 1px, at.y / 1px);
-                            // A right click on an image selects it.
-                            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                            // A right click on an image selects it. Any other one leaves the
+                            // cursor alone, but the field let go of what is selected when its
+                            // focus left. The message scrolls to its cursor as the field is
+                            // told of that, and goes back to where it was.
+                            if (body-input.anchor-position-byte-offset != root.selection-start
+                                || body-input.cursor-position-byte-offset != root.selection-end) {
+                                let view = body-scroll.content-y;
+                                body-input.set-selection-offsets(root.selection-start, root.selection-end);
+                                body-scroll.content-y = view;
+                            }
                         }
                         pointed(kind, at, event) => {
                             root.editor-pointer-event(
@@ -1556,11 +1611,13 @@ export component EmailComposer inherits Rectangle {
                                 event.modifiers.alt,
                                 event.modifiers.meta,
                                 event.touch-finger-id != 0,
-                                (self.absolute-position.x + at.x) / 1px,
-                                (self.absolute-position.y + at.y) / 1px,
+                                self.in-window(at).x / 1px,
+                                self.in-window(at).y / 1px,
                             );
-                            // Placing the cursor would scroll back to it.
-                            if kind != "cancel" {
+                            // Placing the cursor would scroll back to it. On iOS a tap can also
+                            // leave alone what is selected, with the cursor out of sight.
+                            if kind != "cancel" && kind != "land"
+                                && !(self.as-ios && root.has-selection && root.field-has-selection()) {
                                 body-input.set-selection-offsets(root.selection-start, root.selection-end);
                             }
                         }

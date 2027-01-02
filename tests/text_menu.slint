@@ -1,0 +1,126 @@
+// The text fields that text_menu.rs opens the menu of, in one look after the
+// other.
+import { AddressField, LineEdit, TextEdit } from "../ui/components/controls.slint";
+import { RecipientRow } from "../ui/components/composer-controls.slint";
+import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
+import { SelectableText } from "../ui/components/selectable-text.slint";
+import { RecipientChip, RecipientChips } from "../ui/models.slint";
+export { PopupMenuSpace, RecipientChip, RecipientChips }
+
+export component Fields inherits Window {
+    in-out property <string> name: "Ada Lovelace";
+    in-out property <string> password: "swordfish";
+    in-out property <string> fixed: "ID 1815";
+    in-out property <string> nothing;
+    in-out property <string> note;
+    in-out property <string> guests;
+    in-out property <string> recipients;
+    in-out property <string> off: "Off";
+    // What a field that saves its text when it loses the focus has saved.
+    out property <string> saved;
+    out property <int> edits;
+    preferred-width: 520px;
+    preferred-height: 700px;
+
+    public function open-list() { list.show(); }
+
+    LineEdit {
+        y: 0px;
+        height: 40px;
+        input-label: "name";
+        text <=> root.name;
+        edited => { root.edits += 1; }
+        changed has-focus => {
+            if !self.has-focus {
+                root.saved = self.text;
+            }
+        }
+    }
+
+    LineEdit {
+        y: 40px;
+        height: 40px;
+        input-label: "password";
+        text <=> root.password;
+        input-type: InputType.password;
+    }
+
+    LineEdit {
+        y: 80px;
+        height: 40px;
+        input-label: "fixed";
+        text <=> root.fixed;
+        read-only: true;
+    }
+
+    LineEdit {
+        y: 120px;
+        height: 40px;
+        input-label: "nothing";
+        text <=> root.nothing;
+        read-only: true;
+    }
+
+    LineEdit {
+        y: 160px;
+        height: 40px;
+        input-label: "off";
+        text <=> root.off;
+        enabled: false;
+    }
+
+    TextEdit {
+        y: 200px;
+        height: 100px;
+        input-label: "note";
+        text <=> root.note;
+    }
+
+    AddressField {
+        y: 300px;
+        input-label: "guests";
+        text <=> root.guests;
+    }
+
+    RecipientRow {
+        y: 360px;
+        width: 520px;
+        label: "To";
+        text <=> root.recipients;
+    }
+
+    LineEdit {
+        x: 0px;
+        y: 420px;
+        width: 120px;
+        height: 40px;
+        input-label: "narrow";
+        text: "Ada Augusta King, Countess of Lovelace";
+    }
+
+    // A field in a popup, as the search in a list of labels, over a text that
+    // can be copied.
+    list := PopupWindow {
+        x: 240px;
+        y: 120px;
+        width: 240px;
+        height: 200px;
+        close-policy: close-on-click-outside;
+        forward-focus: search;
+
+        search := LineEdit {
+            x: 10px;
+            y: 10px;
+            width: 220px;
+            height: 40px;
+            input-label: "search";
+        }
+
+        SelectableText {
+            x: 10px;
+            y: 60px;
+            width: 220px;
+            text: "ada@example.com";
+        }
+    }
+}

@@ -7,7 +7,9 @@ import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { FindInText } from "composer-find.slint";
 import { MenuPlace } from "menu-entry.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
+import { TextMenu } from "text-menu.slint";
 import { TypeScale } from "../typography.slint";
+import { TouchFeedback } from "../touch-feedback.slint";
 import { AppTheme, ControlMetrics, MenuMetrics, MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
 import { Icons, PopoverSurface, PressSurface, SystemMenu } from "../look.slint";
@@ -331,13 +333,15 @@ export component ComposerFromRow inherits Rectangle {
                     pointer-event(event) => {
                         // The system's own list opens on the press, as a select's,
                         // and leaves the cursor where it is.
-                        if (from-system.system-menus && event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        if (from-system.system-menus && TouchFeedback.opens-at-press(event)) {
                             root.open-from();
                         }
                     }
                     clicked => {
                         if (!from-system.system-menus) {
                             from-focus.focus();
+                            root.open-from();
+                        } else if (!TouchFeedback.opened-at-press) {
                             root.open-from();
                         }
                     }
@@ -412,13 +416,15 @@ export component ComposerFromRow inherits Rectangle {
                 signature-hit := TouchArea {
                     enabled: root.signature-names.length > 0;
                     pointer-event(event) => {
-                        if (signature-system.system-menus && event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        if (signature-system.system-menus && TouchFeedback.opens-at-press(event)) {
                             root.open-signatures();
                         }
                     }
                     clicked => {
                         if (!signature-system.system-menus) {
                             signature-focus.focus();
+                            root.open-signatures();
+                        } else if (!TouchFeedback.opened-at-press) {
                             root.open-signatures();
                         }
                     }
@@ -1073,7 +1079,7 @@ export component ComposerSubject inherits Rectangle {
                 width: max(46px, self.preferred-width);
                 height: parent.height;
                 text: root.naming-signature ? @tr("signature" => "Name") : @tr("Subject");
-                color: subject-input.has-focus ? AppTheme.accent-text : root.muted-color;
+                color: subject-input.has-focus || text-menu.is-open ? AppTheme.accent-text : root.muted-color;
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;
@@ -1097,8 +1103,23 @@ export component ComposerSubject inherits Rectangle {
                 height: parent.height;
                 clip: true;
 
+                text-menu := TextMenu {
+                    has-text: root.subject != "";
+                    has-selection: subject-input.has-selection;
+                    text-origin: subject-input.absolute-position;
+                    cursor: subject-input.caret;
+                    line-height: subject-input.font-metrics.ascent - subject-input.font-metrics.descent;
+                    look-for-cursor => { subject-input.follow-caret(); }
+                    take-focus => { subject-input.focus(); }
+                    cut => { subject-input.cut(); }
+                    copy => { subject-input.copy(); }
+                    paste => { subject-input.paste(); }
+                    select-all => { subject-input.select-all(); }
+                }
+
                 subject-input := LineInput {
                     view-width: parent.width;
+                    menu-is-open: text-menu.is-open;
                     height: parent.height;
                     text <=> root.subject;
                     accessible-label: subject-label.text;
@@ -1120,7 +1141,7 @@ export component ComposerSubject inherits Rectangle {
                             root.finished();
                             return accept;
                         }
-                        reject
+                        text-menu.takes-key(event) ? accept : reject
                     }
                 }
             }

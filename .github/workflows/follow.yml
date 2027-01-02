@@ -1,0 +1,65 @@
+name: iPhone, the whole app
+
+# Temporary, on a throwaway branch: builds the app for the simulator and uses it on two iPhones and an iPad, with real
+# touches. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-ios-forms]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: probe-ios-forms
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+  CARGO_PROFILE_RELEASE_DEBUG: none
+jobs:
+  # A mistake in the tests shows here, before a Mac is asked for.
+  check:
+    name: Check the tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          cd .probe/follow
+          swiftc -swift-version 5 -emit-module -module-name UIKit -o "$RUNNER_TEMP/UIKit.swiftmodule" check/uikit.swift
+          swiftc -swift-version 5 -typecheck -I "$RUNNER_TEMP" check/xcui.swift Kit.swift Case.swift Follow.swift Top.swift Edit.swift Things.swift Keyboards.swift Compose.swift Turned.swift Window.swift Duo.swift
+  touch:
+    needs: check
+    name: ${{ matrix.part }}
+    # Each less than an hour, as a machine that works for longer can get lost.
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        part: [rise, edit, follow, small, pad, duo]
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: built-*
+          merge-multiple: true
+          run-id: 53155264125
+          github-token: ${{ github.token }}
+          path: built
+      - run: bash .probe/follow/follow.sh
+        env:
+          PART: ${{ matrix.part }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: iphone-whole-${{ matrix.part }}
+          path: out
+          retention-days: 5

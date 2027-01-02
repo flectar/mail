@@ -6,6 +6,10 @@ import { WindowChrome } from "../window-chrome.slint";
 // shows its start. It stands in a parent that clips, as wide as `view-width`.
 export component LineInput inherits TextInput {
     in property <length> view-width;
+    // The text stays where it is while the field's menu has the keyboard.
+    in property <bool> menu-is-open;
+    // Where the caret is in the text, once it has moved.
+    out property <Point> caret: { x: -1px, y: 0px };
     private property <length> caret-room: 2px;
     private property <length> scrolled: 0px;
     // The text behind the caret, to know where the caret is when nothing tells
@@ -25,7 +29,7 @@ export component LineInput inherits TextInput {
         if !root.has-focus {
             // The place stays while the person is in another window, so a
             // click that comes back meets the letter it was aimed at.
-            if root.window-active {
+            if root.window-active && !root.menu-is-open {
                 root.scrolled = 0px;
             }
         } else if caret + root.x < 0px {
@@ -42,6 +46,7 @@ export component LineInput inherits TextInput {
     }
 
     cursor-position-changed(cursor) => {
+        root.caret = cursor;
         if root.preedit-text == "" {
             root.behind-caret = root.preferred-width - cursor.x;
         }
