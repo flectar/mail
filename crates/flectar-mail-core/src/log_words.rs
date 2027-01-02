@@ -80,6 +80,37 @@ const KINDS_AFTER_A_NAME: &[(&str, &str)] = &[
     (" asked to wait: ", "rate_limited"),
 ];
 
+/// The SMTP commands that `smtp` names before a refusal, as in "AUTH LOGIN:
+/// permanent error (502)".
+const SMTP_COMMANDS: &[&str] = &[
+    "EHLO",
+    "STARTTLS",
+    "AUTH PLAIN",
+    "AUTH LOGIN",
+    "AUTH XOAUTH2",
+    "AUTH",
+    "MAIL FROM",
+    "RCPT TO",
+    "DATA",
+];
+
+/// The steps before encryption, which `smtp` takes itself and names after
+/// "SMTP" at the start of its error, as in "SMTP STARTTLS failed: 502".
+const SMTP_STEPS: &[&str] = &["greeting", "EHLO", "STARTTLS"];
+
+/// What follows such a step.
+const AFTER_A_STEP: &[&str] = &[
+    ": ",
+    " failed: ",
+    " returned an invalid response",
+    " response was too large",
+    " was not valid UTF-8",
+];
+
+/// Stands between the server's name and its reply when that isn't the one to
+/// go on with.
+const ANSWERED_DATA: &str = " answered DATA with ";
+
 /// What errors and servers say that helps to tell what went wrong, compared
 /// without regard to case. None of them names anyone or anything of a user's.
 const PHRASES: &[&str] = &[
@@ -471,6 +502,7 @@ pub fn known(text: &str) -> String {
 
     let mut found = phrases(rest);
     found.extend(numbers(rest));
+    found.extend(smtp_command(rest));
     found.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
     let mut reached = 0;
     let said_kind = !words.is_empty();
@@ -548,6 +580,56 @@ fn phrases(text: &str) -> Vec<Found> {
     found
 }
 
+/// The step or the command of SMTP that failed. A command stands right before
+/// the kind of error ([`SMTP_COMMANDS`]), a step at the start of the text
+/// ([`SMTP_STEPS`]), where no server's words can be.
+fn smtp_command(text: &str) -> Option<Found> {
+    if let Some(own) = text.strip_prefix("SMTP ") {
+        let step = SMTP_STEPS.iter().find(|step| {
+            own.strip_prefix(**step)
+                .is_some_and(|after| AFTER_A_STEP.iter().any(|next| after.starts_with(next)))
+        })?;
+        let start = text.len() - own.len();
+        return Some((start, start + step.len(), (*step).to_owned()));
+    }
+    if let Some((server, _)) = text.split_once(ANSWERED_DATA)
+        && !server.contains(' ')
+    {
+        let start = server.len() + " answered ".len();
+        return Some((start, start + "DATA".len(), "DATA".to_owned()));
+    }
+    let end = [
+        ": permanent error (",
+        ": transient error (",
+        ": response error",
+        ": network error",
+        ": internal client error",
+    ]
+    .iter()
+    .filter_map(|after| text.find(after))
+    .min()?;
+    let command = SMTP_COMMANDS.iter().find(|command| {
+        text[..end]
+            .strip_suffix(**command)
+            .is_some_and(|before| before.ends_with([' ', '(']))
+    })?;
+    Some((end - command.len(), end, (*command).to_owned()))
+}
+
+/// Whether the number after `before` is the server's reply in an error of
+/// `smtp`. Its own words stand before those of the server, which could hold
+/// any number.
+fn is_smtp_reply(before: &str, after: &str) -> bool {
+    before.ends_with("error (") && after.starts_with(')')
+        || before
+            .strip_prefix("SMTP ")
+            .and_then(|own| own.strip_suffix(" failed: "))
+            .is_some_and(|step| SMTP_STEPS.contains(&step))
+        || before
+            .strip_suffix(ANSWERED_DATA)
+            .is_some_and(|server| !server.contains(' '))
+}
+
 /// The numbers that say what went wrong: a system's error, an HTTP status, an
 /// SMTP reply and its enhanced code (RFC 3463), and an error of Microsoft's
 /// sign-in. Any other number stays out.
@@ -593,11 +675,10 @@ fn numbers(text: &str) -> Vec<Found> {
                         .strip_prefix(' ')
                         .is_some_and(|after| after.starts_with(reason))
                 });
-            let is_smtp = before.ends_with("error (") && after.starts_with(')');
-            if is_http {
-                found.push((start, at, format!("HTTP {digits}")));
-            } else if is_smtp {
+            if is_smtp_reply(before, after) {
                 found.push((start, at, format!("reply {digits}")));
+            } else if is_http {
+                found.push((start, at, format!("HTTP {digits}")));
             }
         } else if let Some((end, code)) = enhanced_code(text, start) {
             found.push((start, end, code));
@@ -663,6 +744,43 @@ mod tests {
             (
                 "smtp error: smtp.example.com:465: permanent error (535): 5.7.8 Username and Password not accepted for ana@example.com",
                 "smtp, permanent error, reply 535, 5.7.8, username and password not accepted",
+            ),
+            (
+                "smtp error: smtp.example.com:465: AUTH LOGIN: permanent error (502): Unimplemented",
+                "smtp, AUTH LOGIN, permanent error, reply 502",
+            ),
+            (
+                "auth failed: smtp.example.com rejected the username ana or its password (AUTH PLAIN: permanent error (535): 5.7.8 no)",
+                "auth, AUTH PLAIN, permanent error, reply 535, 5.7.8",
+            ),
+            (
+                "smtp error: SMTP EHLO failed: 502 smtp.example.com has no EHLO",
+                "smtp, EHLO, reply 502",
+            ),
+            (
+                "smtp error: smtp.example.com:465: permanent error (554): EHLO: no",
+                "smtp, permanent error, reply 554",
+            ),
+            (
+                "smtp error: SMTP greeting failed: 554 5.7.1 SMTP EHLO failed: 123 for ana",
+                "smtp, greeting, reply 554, 5.7.1",
+            ),
+            (
+                "smtp error: SMTP STARTTLS failed: 502 Bad Gateway",
+                "smtp, STARTTLS, reply 502",
+            ),
+            ("smtp error: SMTP EHLO: early eof", "smtp, EHLO, early eof"),
+            (
+                "smtp error: SMTP STARTTLS returned an invalid response",
+                "smtp, STARTTLS",
+            ),
+            (
+                "smtp error: smtp.example.com:465 answered DATA with 250",
+                "smtp, DATA, reply 250",
+            ),
+            (
+                "smtp error: smtp.example.com:465: permanent error (554): it answered DATA with 123",
+                "smtp, permanent error, reply 554",
             ),
             (
                 "network error: error sending request for url (https://mail.example.com/?token=s3cret): connection closed before message completed",
