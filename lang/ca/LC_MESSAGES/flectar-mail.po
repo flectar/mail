@@ -5288,6 +5288,13 @@ msgstr ""
 
 #: ui/calendars.slint
 msgid ""
+"The calendars on this account's server, and those other people share with "
+"it. New events go to the default one, and events only in calendars that "
+"don't sync stay on the server."
+msgstr ""
+
+#: ui/calendars.slint
+msgid ""
 "The calendars on this account's server. New events go to the default one, "
 "and events only in calendars that don't sync stay on the server."
 msgstr ""
@@ -5531,7 +5538,8 @@ msgstr ""
 msgid "Add CalDAV calendar"
 msgstr ""
 
-#: ui/components/account-calendars.slint ui/dialogs/settings-dialog.slint
+#: ui/components/account-calendars.slint ui/dialogs/calendar-event-dialog.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Invitations for events you create here are sent from {}."
 msgstr ""
 
@@ -6858,6 +6866,10 @@ msgstr ""
 msgid ""
 "No calendars yet. Connect Google Calendar, Outlook or any CalDAV server in "
 "Settings."
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "Shared by {}"
 msgstr ""
 
 #: ui/components/calendar.slint
@@ -14592,10 +14604,6 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "https://contacts.example.com/"
-msgstr ""
-
-#: ui/dialogs/settings-dialog.slint
-msgid "Edit mail account"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint ui/views/onboarding-view.slint

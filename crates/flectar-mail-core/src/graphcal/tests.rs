@@ -2488,3 +2488,778 @@ async fn a_color_the_server_never_heard_of_is_not_taken_here() {
         .color;
     assert_eq!(color.as_deref(), Some("#123456"));
 }
+
+/// A weekly series made here at `start` on a device in `zone`, still to go up.
+async fn series_in(db: &Db, zone: &str, start: i64) -> i64 {
+    let (id, row) = db
+        .write(move |conn| {
+            let id = repo::calendar::insert_local(
+                conn,
+                1,
+                Some(1),
+                &format!("series-{start}@test"),
+                "Weekly",
+                None,
+                None,
+                None,
+                None,
+                "me@test.dev",
+                &[],
+                start,
+                start + 3_600_000,
+                false,
+            )?;
+            Ok((id, repo::calendar::sync_row_for(conn, id)?.unwrap()))
+        })
+        .await
+        .unwrap();
+    let raw = {
+        let _device = crate::calendar::test_zone::set(zone);
+        crate::calendar::editor::apply(
+            &crate::caldav::push::build_put_body(&row, None),
+            &row.ical_uid,
+            None,
+            &EventEditorPatch {
+                rrule: Some("FREQ=WEEKLY;COUNT=30".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    db.write(move |conn| {
+        conn.execute(
+            "UPDATE calendar_events SET rrule = 'FREQ=WEEKLY;COUNT=30', ical_raw = ?2,
+                 dirty = 1, edited_fields = ?3 WHERE id = ?1",
+            rusqlite::params![id, raw, EditedFields::ALL.bits()],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    id
+}
+
+/// Sends what waits, as the account `owner`.
+async fn push_as(db: &Db, owner: i64, token: &str) -> Result<()> {
+    let pushes = pushes(db).await;
+    assert_eq!(pushes.len(), 1);
+    push_row(db, Owner::Account(owner), token, &pushes[0]).await
+}
+
+fn zones(body: &serde_json::Value) -> [&str; 3] {
+    [
+        body["start"]["timeZone"].as_str().unwrap(),
+        body["end"]["timeZone"].as_str().unwrap(),
+        body["recurrence"]["range"]["recurrenceTimeZone"]
+            .as_str()
+            .unwrap(),
+    ]
+}
+
+fn zone_refused() -> Response {
+    Response {
+        status: 400,
+        body: json!({"error": {
+            "code": "TimeZoneNotSupportedException",
+            "message": "A valid TimeZone value must be specified.",
+        }}),
+    }
+}
+
+/// The occurrence of `created-master` at `start`, as Outlook gives it.
+fn occurrence_there(id: &str, start: &str) -> serde_json::Value {
+    let mut there = event(id, start);
+    there["type"] = "occurrence".into();
+    there["seriesMasterId"] = "created-master".into();
+    there["originalStart"] = format!("{start}Z").into();
+    let end = ms(&format!("{start}Z")) + 3_600_000;
+    there["end"]["dateTime"] = chrono::DateTime::from_timestamp_millis(end)
+        .unwrap()
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string()
+        .into();
+    there
+}
+
+fn listed_there(events: Vec<serde_json::Value>) -> Response {
+    Response::json(json!({
+        "value": events,
+        "@odata.deltaLink": "https://graph.microsoft.com/v1.0/delta/series",
+    }))
+}
+
+async fn starts(core: &crate::Core, series: i64) -> Vec<i64> {
+    let mut starts: Vec<_> = core
+        .list_events(ms("2027-01-01T00:00:00Z"), ms("2027-08-01T00:00:00Z"))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.id == series)
+        .map(|event| event.starts_at)
+        .collect();
+    starts.sort_unstable();
+    starts
+}
+
+/// The edit of the whole series from its occurrence at `occurrence`.
+fn whole_series(series: i64, occurrence: i64, summary: &str, starts_at: i64) -> UpdateEventArgs {
+    UpdateEventArgs {
+        event_id: series,
+        summary: summary.into(),
+        description: None,
+        location: None,
+        join_url: None,
+        starts_at,
+        ends_at: Some(starts_at + 3_600_000),
+        all_day: false,
+        attendees: vec![],
+        notify: false,
+        occurrence: Some(occurrence),
+        series: true,
+    }
+}
+
+#[tokio::test]
+async fn a_series_goes_up_at_its_time_in_the_zone_of_its_city() {
+    for (zone, windows, winter, summer) in [
+        (
+            "America/Vancouver",
+            "British Columbia Standard Time",
+            17,
+            17,
+        ),
+        ("America/Edmonton", "Alberta Standard Time", 16, 16),
+        ("America/Inuvik", "Alberta Standard Time", 16, 16),
+        ("America/Winnipeg", "Manitoba Standard Time", 15, 15),
+        ("America/Los_Angeles", "Pacific Standard Time", 18, 17),
+        ("America/Denver", "Mountain Standard Time", 17, 16),
+        ("America/Chicago", "Central Standard Time", 16, 15),
+    ] {
+        for (day, hour) in [("2027-01-05", winter), ("2027-07-06", summer)] {
+            let (_temp, core) = core().await;
+            let start = ms(&format!("{day}T{hour}:00:00Z"));
+            series_in(&core.calendar_db, zone, start).await;
+            let mut mock =
+                MockGraph::start(vec![Response::json(json!({"id": "created-master"}))]).await;
+            push_as(&core.calendar_db, 1, &mock.token).await.unwrap();
+            let requests = mock.finish().await;
+            let body = &requests[0].body;
+            assert_eq!(zones(body), [windows; 3], "{zone}");
+            assert_eq!(
+                body["start"]["dateTime"],
+                format!("{day}T10:00:00"),
+                "{zone}"
+            );
+            assert_eq!(body["end"]["dateTime"], format!("{day}T11:00:00"), "{zone}");
+            assert_eq!(body["recurrence"]["range"]["startDate"], day, "{zone}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_server_without_the_new_zones_gets_older_ones_on_the_same_clock() {
+    for (owner, zone, new, older, hour) in [
+        (
+            901,
+            "America/Vancouver",
+            "British Columbia Standard Time",
+            "Yukon Standard Time",
+            17,
+        ),
+        (
+            902,
+            "America/Edmonton",
+            "Alberta Standard Time",
+            "Canada Central Standard Time",
+            16,
+        ),
+        (
+            903,
+            "America/Winnipeg",
+            "Manitoba Standard Time",
+            "SA Pacific Standard Time",
+            15,
+        ),
+    ] {
+        let (_temp, core) = core().await;
+        let db = &core.calendar_db;
+        let winter = ms(&format!("2027-01-05T{hour}:00:00Z"));
+        let summer = ms(&format!("2027-07-06T{hour}:00:00Z"));
+        let series = series_in(db, zone, winter).await;
+        let instances = [("winter", "2027-01-05"), ("summer", "2027-07-06")]
+            .map(|(id, day)| occurrence_there(id, &format!("{day}T{hour}:00:00")));
+        let mut mock = MockGraph::start(vec![
+            zone_refused(),
+            Response::json(json!({"id": "created-master"})),
+            listed_there(instances.to_vec()),
+            Response::json(json!({"id": "second-master"})),
+        ])
+        .await;
+        push_as(db, owner, &mock.token).await.unwrap();
+        // What comes back is the series as it is here, with nothing to send.
+        sync_calendar(db, &mock.token, 1, 1, "calendar-1", &[])
+            .await
+            .unwrap();
+        assert_eq!(starts(&core, series).await, [winter, summer], "{zone}");
+        let waiting = db
+            .read(|conn| crate::caldav::route::pending(conn, 1, &[], &Default::default()))
+            .await
+            .unwrap();
+        assert!(waiting.pushes.is_empty(), "{zone}");
+        // The next one asks no more.
+        series_in(db, zone, summer).await;
+        push_as(db, owner, &mock.token).await.unwrap();
+
+        let requests = mock.finish().await;
+        assert_eq!(zones(&requests[0].body), [new; 3]);
+        assert_eq!(zones(&requests[1].body), [older; 3]);
+        assert_eq!(zones(&requests[3].body), [older; 3]);
+        assert_eq!(requests[1].body["start"]["dateTime"], "2027-01-05T10:00:00");
+        assert_eq!(requests[3].body["start"]["dateTime"], "2027-07-06T10:00:00");
+        // Nothing but the zone differs, so the event is made once.
+        let mut first = requests[0].body.clone();
+        first["start"]["timeZone"] = older.into();
+        first["end"]["timeZone"] = older.into();
+        first["recurrence"]["range"]["recurrenceTimeZone"] = older.into();
+        assert!(first["transactionId"].is_string(), "{zone}");
+        assert_eq!(first, requests[1].body, "{zone}");
+    }
+}
+
+#[tokio::test]
+async fn an_event_refused_in_both_zones_tells_of_its_own() {
+    let refused = |message: &str| Response {
+        status: 400,
+        body: json!({"error": {"code": "TimeZoneNotSupportedException", "message": message}}),
+    };
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    series_in(db, "America/Vancouver", ms("2027-01-05T17:00:00Z")).await;
+    let mut mock = MockGraph::start(vec![
+        refused("the event's own"),
+        refused("the older one"),
+        Response::json(json!({"id": "created-master"})),
+    ])
+    .await;
+    let error = push_as(db, 914, &mock.token).await.unwrap_err();
+    assert!(error.to_string().contains("the event's own"), "{error}");
+    // Nothing is learned from that, so the next time starts anew.
+    push_as(db, 914, &mock.token).await.unwrap();
+    let requests = mock.finish().await;
+    let names = ["British Columbia Standard Time", "Yukon Standard Time"];
+    assert_eq!(zones(&requests[0].body), [names[0]; 3]);
+    assert_eq!(zones(&requests[1].body), [names[1]; 3]);
+    assert_eq!(zones(&requests[2].body), [names[0]; 3]);
+}
+
+#[tokio::test]
+async fn only_a_refused_new_zone_has_an_event_sent_again() {
+    let other = |status, code: &str| Response {
+        status,
+        body: json!({"error": {"code": code, "message": "The time zone is not supported."}}),
+    };
+    for (owner, zone, answer) in [
+        (
+            911,
+            "America/Vancouver",
+            other(400, "ErrorPropertyValidationFailure"),
+        ),
+        (
+            912,
+            "America/Vancouver",
+            other(500, "TimeZoneNotSupportedException"),
+        ),
+        (913, "America/Los_Angeles", zone_refused()),
+    ] {
+        let (_temp, core) = core().await;
+        let db = &core.calendar_db;
+        let series = series_in(db, zone, ms("2027-01-05T18:00:00Z")).await;
+        // The mock takes one request only.
+        let mut mock = MockGraph::start(vec![answer]).await;
+        let error = push_as(db, owner, &mock.token).await.unwrap_err();
+        assert!(matches!(error, CoreError::Network(_)), "{error}");
+        // The server's own answer, not that nobody took a second request.
+        assert!(error.to_string().contains("request failed ("), "{error}");
+        assert_eq!(mock.finish().await.len(), 1);
+        let row = db
+            .read(move |conn| repo::calendar::sync_row_for(conn, series))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.caldav_href, None, "it waits to go up");
+    }
+}
+
+fn patched() -> Response {
+    Response::json(json!({"id": "created-master"}))
+}
+
+/// The answer to which time zone Outlook has the series in.
+fn repeats_in(zone: &str) -> Response {
+    Response::json(json!({"recurrence": {"range": {"recurrenceTimeZone": zone}}}))
+}
+
+/// The weekly series made at 10:00 on 5 January 2027 in `zone` that Outlook
+/// shows an hour later in winter, and how `rest` of the requests are answered.
+async fn late_series(
+    zone: &str,
+    start: i64,
+    rest: Vec<Response>,
+) -> (tempfile::TempDir, crate::Core, i64, MockGraph) {
+    let (temp, core) = core().await;
+    let db = &core.calendar_db;
+    let series = series_in(db, zone, start).await;
+    let there = |ms: i64| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .unwrap()
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string()
+    };
+    // Both have the same clock in summer.
+    let summer = start + 26 * 7 * DAY_MS;
+    let summer = if zone == "America/Los_Angeles" {
+        summer - HOUR_MS
+    } else {
+        summer
+    };
+    let mut answers = vec![
+        patched(),
+        listed_there(vec![
+            occurrence_there("winter", &there(start + HOUR_MS)),
+            occurrence_there("summer", &there(summer)),
+        ]),
+    ];
+    answers.extend(rest);
+    let mock = MockGraph::start(answers).await;
+    push_as(db, 1, &mock.token).await.unwrap();
+    sync_calendar(db, &mock.token, 1, 1, "calendar-1", &[])
+        .await
+        .unwrap();
+    assert_eq!(starts(&core, series).await, [start + HOUR_MS, summer]);
+    (temp, core, series, mock)
+}
+
+const HOUR_MS: i64 = 3_600_000;
+const OLD_ZONE: &str = "Pacific Standard Time";
+const NEW_ZONE: &str = "British Columbia Standard Time";
+
+fn times(body: &serde_json::Value) -> [&str; 2] {
+    ["start", "end"].map(|at| body[at]["dateTime"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn a_series_outlook_has_an_hour_late_can_be_put_right() {
+    let start = ms("2027-01-05T17:00:00Z");
+    let rest = vec![patched(), repeats_in(OLD_ZONE), patched()];
+    let (_temp, core, series, mut mock) = late_series("America/Vancouver", start, rest).await;
+    let db = &core.calendar_db;
+    // Its title alone leaves the time as Outlook has it.
+    let shown = start + HOUR_MS;
+    core.update_event(whole_series(series, shown, "Renamed", shown))
+        .await
+        .unwrap();
+    push_as(db, 1, &mock.token).await.unwrap();
+    core.update_event(whole_series(series, shown, "Renamed", start))
+        .await
+        .unwrap();
+    push_as(db, 1, &mock.token).await.unwrap();
+    let requests = mock.finish().await;
+    assert_eq!(requests[2].body, json!({"subject": "Renamed"}));
+    assert_eq!(requests[3].method, "GET");
+    assert!(requests[3].path.contains("created-master"));
+    let moved = &requests[4].body;
+    assert_eq!(times(moved), ["2027-01-05T10:00:00", "2027-01-05T11:00:00"]);
+    assert_eq!(zones(moved), [NEW_ZONE; 3]);
+}
+
+/// In summer it shows its own time, and moves from that.
+#[tokio::test]
+async fn a_late_series_moves_from_its_time_in_summer() {
+    let start = ms("2027-01-05T17:00:00Z");
+    let rest = vec![repeats_in(OLD_ZONE), patched()];
+    let (_temp, core, series, mut mock) = late_series("America/Vancouver", start, rest).await;
+    let summer = ms("2027-07-06T17:00:00Z");
+    core.update_event(whole_series(series, summer, "Weekly", summer - HOUR_MS))
+        .await
+        .unwrap();
+    push_as(&core.calendar_db, 1, &mock.token).await.unwrap();
+    let moved = &mock.finish().await[3].body;
+    assert_eq!(times(moved), ["2027-01-05T09:00:00", "2027-01-05T10:00:00"]);
+    assert_eq!(zones(moved), [NEW_ZONE; 3]);
+}
+
+#[tokio::test]
+async fn a_late_series_keeps_the_time_shown_when_its_end_or_rule_changes() {
+    let start = ms("2027-01-05T17:00:00Z");
+    let shown = start + HOUR_MS;
+    for rule in [None, Some("FREQ=WEEKLY;INTERVAL=2;COUNT=30")] {
+        let rest = vec![repeats_in(OLD_ZONE), patched()];
+        let (_temp, core, series, mut mock) = late_series("America/Vancouver", start, rest).await;
+        let mut edit = whole_series(series, shown, "Weekly", shown);
+        if rule.is_none() {
+            edit.ends_at = Some(shown + HOUR_MS + HOUR_MS / 2);
+        }
+        let patch = EventEditorPatch {
+            rrule: rule.map(str::to_owned),
+            ..Default::default()
+        };
+        core.update_event_with_details(edit, patch).await.unwrap();
+        push_as(&core.calendar_db, 1, &mock.token).await.unwrap();
+        let sent = &mock.finish().await[3].body;
+        let end = match rule {
+            None => "2027-01-05T12:30:00",
+            Some(_) => "2027-01-05T12:00:00",
+        };
+        assert_eq!(times(sent), ["2027-01-05T11:00:00", end], "{rule:?}");
+        assert_eq!(zones(sent), [NEW_ZONE; 3], "{rule:?}");
+    }
+}
+
+/// Only the zones new in Windows are taken for late. Any other series moves
+/// as far as its occurrence did, and Outlook isn't asked for its zone.
+#[tokio::test]
+async fn a_series_in_another_zone_moves_as_far_as_its_occurrence() {
+    let start = ms("2027-01-05T18:00:00Z");
+    let (_temp, core, series, mut mock) =
+        late_series("America/Los_Angeles", start, vec![patched()]).await;
+    core.update_event(whole_series(series, start + HOUR_MS, "Weekly", start))
+        .await
+        .unwrap();
+    push_as(&core.calendar_db, 1, &mock.token).await.unwrap();
+    let requests = mock.finish().await;
+    assert_eq!(requests[2].method, "PATCH");
+    let moved = &requests[2].body;
+    assert_eq!(times(moved), ["2027-01-05T09:00:00", "2027-01-05T10:00:00"]);
+    assert_eq!(moved["start"]["timeZone"], OLD_ZONE);
+    assert_eq!(moved["end"]["timeZone"], OLD_ZONE);
+    assert!(moved.get("recurrence").is_none(), "{moved}");
+}
+
+#[tokio::test]
+async fn the_pattern_goes_up_only_with_a_change_of_zone() {
+    let start = ms("2027-01-05T17:00:00Z");
+    let none = || Response::json(json!({"recurrence": null}));
+    for (there, zone, with_pattern) in [
+        (repeats_in(NEW_ZONE), NEW_ZONE, false),
+        (
+            repeats_in("Yukon Standard Time"),
+            "Yukon Standard Time",
+            false,
+        ),
+        (repeats_in(OLD_ZONE), NEW_ZONE, true),
+        (repeats_in("tzone://Microsoft/Custom"), NEW_ZONE, true),
+        (none(), NEW_ZONE, true),
+    ] {
+        let (_temp, core) = core().await;
+        let db = &core.calendar_db;
+        let series = series_in(db, "America/Vancouver", start).await;
+        let mut mock = MockGraph::start(vec![patched(), there, patched()]).await;
+        push_as(db, 1, &mock.token).await.unwrap();
+        core.update_event(whole_series(series, start, "Weekly", start + HOUR_MS))
+            .await
+            .unwrap();
+        push_as(db, 1, &mock.token).await.unwrap();
+        let requests = mock.finish().await;
+        assert_eq!(requests[1].method, "GET");
+        let moved = &requests[2].body;
+        assert_eq!(times(moved), ["2027-01-05T11:00:00", "2027-01-05T12:00:00"]);
+        assert_eq!(moved["start"]["timeZone"], zone);
+        assert_eq!(moved["end"]["timeZone"], zone);
+        assert_eq!(moved.get("recurrence").is_some(), with_pattern, "{moved}");
+    }
+}
+
+#[tokio::test]
+async fn a_move_waits_while_outlook_does_not_say_its_zone() {
+    let start = ms("2027-01-05T17:00:00Z");
+    let (_temp, core) = core().await;
+    let db = &core.calendar_db;
+    let series = series_in(db, "America/Vancouver", start).await;
+    let failed = Response {
+        status: 500,
+        body: json!({"error": {"code": "internalServerError", "message": "Try again."}}),
+    };
+    let answers = vec![patched(), failed, repeats_in(NEW_ZONE), patched()];
+    let mut mock = MockGraph::start(answers).await;
+    push_as(db, 1, &mock.token).await.unwrap();
+    core.update_event(whole_series(series, start, "Weekly", start + HOUR_MS))
+        .await
+        .unwrap();
+    push_as(db, 1, &mock.token).await.unwrap_err();
+    // It is still there to send.
+    push_as(db, 1, &mock.token).await.unwrap();
+    let requests = mock.finish().await;
+    assert_eq!(times(&requests[3].body)[0], "2027-01-05T11:00:00");
+}
+
+#[tokio::test]
+async fn a_change_still_waiting_follows_a_late_series() {
+    let start = ms("2027-01-05T17:00:00Z");
+    let shown = start + HOUR_MS;
+    let next = ms("2027-01-12T18:00:00Z");
+    // Put right, and with a new end at the time it shows.
+    for (starts_at, hours, named) in [(start, 1, next - HOUR_MS), (shown, 2, next)] {
+        let rest = vec![listed_there(vec![occurrence_there(
+            "next",
+            "2027-01-12T18:00:00",
+        )])];
+        let (_temp, core, series, mut mock) = late_series("America/Vancouver", start, rest).await;
+        let db = &core.calendar_db;
+        sync_calendar(db, &mock.token, 1, 1, "calendar-1", &[])
+            .await
+            .unwrap();
+        mock.finish().await;
+        let mut own = whole_series(series, next, "Only this one", next);
+        own.series = false;
+        core.update_event(own).await.unwrap();
+        let mut edit = whole_series(series, shown, "Weekly", starts_at);
+        edit.ends_at = Some(starts_at + hours * HOUR_MS);
+        core.update_event(edit).await.unwrap();
+        let waiting: Vec<QueuedOccurrence> = pending_occurrence_actions(db)
+            .await
+            .into_iter()
+            .map(|action| serde_json::from_value(action.payload).unwrap())
+            .collect();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].occurrence, named);
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_deletion_follows_a_new_pattern() {
+    let start = ms("2027-01-05T17:00:00Z");
+    let next = ms("2027-01-12T18:00:00Z");
+    let summer = ms("2027-07-06T17:00:00Z");
+    let there = occurrence_there("next", "2027-01-12T18:00:00");
+    let rest = vec![listed_there(vec![there])];
+    let (_temp, core, series, mut mock) = late_series("America/Vancouver", start, rest).await;
+    let db = &core.calendar_db;
+    sync_calendar(db, &mock.token, 1, 1, "calendar-1", &[])
+        .await
+        .unwrap();
+    mock.finish().await;
+    core.delete_occurrence(series, next).await.unwrap();
+    // From a date in summer, which shows the series' own time.
+    let patch = EventEditorPatch {
+        rrule: Some("FREQ=WEEKLY;COUNT=40".into()),
+        ..Default::default()
+    };
+    core.update_event_with_details(whole_series(series, summer, "Weekly", summer), patch)
+        .await
+        .unwrap();
+    let waiting = pending_occurrence_actions(db).await;
+    assert_eq!(waiting.len(), 1);
+    let queued: QueuedOccurrence = serde_json::from_value(waiting[0].payload.clone()).unwrap();
+    assert_eq!(queued.occurrence, next - HOUR_MS);
+    assert!(queued.change.is_none());
+}
+
+/// The dates the own copy of `series` has changed on their own, and those it
+/// leaves out, each by its name.
+async fn own_dates(db: &Db, series: i64) -> (Vec<i64>, Vec<i64>) {
+    let row = db
+        .read(move |conn| repo::calendar::sync_row_for(conn, series))
+        .await
+        .unwrap()
+        .unwrap();
+    let raw = row.ical_raw.unwrap();
+    let changed = crate::calendar::parse_ics(&raw)
+        .into_iter()
+        .filter_map(|event| event.recurrence_id_ms)
+        .collect();
+    (changed, crate::calendar::repetition(&raw).1)
+}
+
+/// Outlook forgets the dates changed on their own along with the old zone,
+/// and what it lists then is what shows. One it kept has its new name.
+#[tokio::test]
+async fn a_late_series_with_a_changed_and_a_deleted_date_can_be_put_right() {
+    let start = ms("2027-01-05T17:00:00Z");
+    let shown = start + HOUR_MS;
+    let moved_to = ms("2027-01-12T21:00:00Z");
+    let deleted = ms("2027-01-19T18:00:00Z");
+    let summer = ms("2027-07-06T17:00:00Z");
+    let week = 7 * DAY_MS;
+    let exception = |original: &str| {
+        let mut changed = occurrence_there("changed", "2027-01-12T21:00:00");
+        changed["type"] = "exception".into();
+        changed["originalStart"] = original.into();
+        changed
+    };
+    for kept in [false, true] {
+        let changed = if kept {
+            exception("2027-01-12T17:00:00Z")
+        } else {
+            occurrence_there("changed", "2027-01-12T17:00:00")
+        };
+        let rest = vec![
+            listed_there(vec![
+                exception("2027-01-12T18:00:00Z"),
+                occurrence_there("deleted", "2027-01-19T18:00:00"),
+            ]),
+            Response {
+                status: 204,
+                body: json!(null),
+            },
+            repeats_in(OLD_ZONE),
+            patched(),
+            listed_there(vec![
+                occurrence_there("winter", "2027-01-05T17:00:00"),
+                changed,
+                occurrence_there("deleted", "2027-01-19T17:00:00"),
+                occurrence_there("summer", "2027-07-06T17:00:00"),
+            ]),
+        ];
+        let (_temp, core, series, mut mock) = late_series("America/Vancouver", start, rest).await;
+        let db = &core.calendar_db;
+        sync_calendar(db, &mock.token, 1, 1, "calendar-1", &[])
+            .await
+            .unwrap();
+        core.delete_occurrence(series, deleted).await.unwrap();
+        let queued = pending_occurrence_actions(db).await.remove(0);
+        let change: QueuedOccurrence = serde_json::from_value(queued.payload.clone()).unwrap();
+        let row = db
+            .read(move |conn| repo::calendar::sync_row_for(conn, series))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            change_occurrence(db, &mock.token, 1, &row, &change)
+                .await
+                .unwrap()
+        );
+        db.write(move |conn| {
+            conn.execute(
+                "UPDATE pending_actions SET state = 'cancelled' WHERE id = ?1",
+                [queued.id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            own_dates(db, series).await,
+            (vec![ms("2027-01-12T18:00:00Z")], vec![deleted])
+        );
+
+        core.update_event(whole_series(series, shown, "Weekly", start))
+            .await
+            .unwrap();
+        // By the time they have in the series from now on.
+        assert_eq!(
+            own_dates(db, series).await,
+            (vec![start + week], vec![start + 2 * week])
+        );
+        push_as(db, 1, &mock.token).await.unwrap();
+        sync_calendar(db, &mock.token, 1, 1, "calendar-1", &[])
+            .await
+            .unwrap();
+        let second = if kept { moved_to } else { start + week };
+        assert_eq!(
+            starts(&core, series).await,
+            [start, second, start + 2 * week, summer]
+        );
+        let names = if kept { vec![start + week] } else { vec![] };
+        assert_eq!(own_dates(db, series).await, (names, vec![]));
+        let details = core.event_editor_details(series, None).await.unwrap();
+        assert_eq!(details.has_overrides, kept);
+        let requests = mock.finish().await;
+        assert_eq!(times(&requests[5].body)[0], "2027-01-05T10:00:00");
+        assert_eq!(zones(&requests[5].body), [NEW_ZONE; 3]);
+    }
+}
+
+/// Another program can leave dates in a copy that belong to none of the
+/// series. On any server but Outlook's they stay as they are.
+#[tokio::test]
+async fn a_date_outside_its_series_stays_on_other_servers() {
+    let start = ms("2027-01-05T17:00:00Z");
+    let changed = "BEGIN:VEVENT\r\nUID:{uid}\r\n\
+        RECURRENCE-ID;TZID=America/Vancouver:20270112T140000\r\n\
+        DTSTART;TZID=America/Vancouver:20270112T140000\r\n\
+        DTEND;TZID=America/Vancouver:20270112T143000\r\n\
+        SUMMARY:Left behind\r\nEND:VEVENT\r\n";
+    let rule = || Some("FREQ=WEEKLY;COUNT=40".to_owned());
+    let left = ms("2027-01-12T21:00:00Z");
+    for (changed, opened, rrule, taken) in [
+        (changed, start, None, true),
+        // Opened before the series went elsewhere, and saved for all of it.
+        (changed, left, None, true),
+        // Such a date locks the pattern.
+        (changed, start, rule(), false),
+        ("", start, rule(), true),
+    ] {
+        let (_temp, core) = core().await;
+        let db = &core.calendar_db;
+        let series = series_in(db, "America/Vancouver", start).await;
+        db.write(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, series)?.unwrap();
+            let raw = row
+                .ical_raw
+                .unwrap()
+                .replacen(
+                    "END:VEVENT",
+                    "EXDATE;TZID=America/Vancouver:20270119T140000\r\nEND:VEVENT",
+                    1,
+                )
+                .replace(
+                    "END:VCALENDAR",
+                    &format!("{}END:VCALENDAR", changed.replace("{uid}", &row.ical_uid)),
+                );
+            conn.execute_batch(
+                "UPDATE calendar_connections SET kind = 'generic', base_url = 'https://dav.test/'",
+            )?;
+            conn.execute(
+                "UPDATE calendar_events SET ical_raw = ?2, dirty = 0, edited_fields = 0,
+                     caldav_href = 'https://dav.test/cal/one.ics' WHERE id = ?1",
+                rusqlite::params![series, raw],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let own = async || {
+            let row = db
+                .read(move |conn| repo::calendar::sync_row_for(conn, series))
+                .await
+                .unwrap()
+                .unwrap();
+            let raw = row.ical_raw.unwrap();
+            let left = raw.find("RECURRENCE-ID").map(|at| raw[at..].to_owned());
+            let lines: Vec<String> = left
+                .iter()
+                .flat_map(|left| left.lines())
+                .filter(|line| {
+                    ["RECURRENCE-ID", "DTSTART", "DTEND", "SUMMARY"]
+                        .iter()
+                        .any(|name| line.starts_with(name))
+                })
+                .chain(raw.lines().filter(|line| line.starts_with("EXDATE")))
+                .map(str::to_owned)
+                .collect();
+            (lines, row.event.starts_at)
+        };
+        let (mut lines, _) = own().await;
+        assert_eq!(lines.len(), if changed.is_empty() { 1 } else { 5 });
+        let summary = if opened == left {
+            // Its own end is the one that was saved.
+            for line in &mut lines {
+                *line = line.replace("20270112T143000", "20270112T160000");
+            }
+            "Left behind"
+        } else {
+            "Weekly"
+        };
+        let mut edit = whole_series(series, opened, summary, opened);
+        if rrule.is_none() {
+            edit.ends_at = Some(opened + 2 * HOUR_MS);
+        }
+        let patch = EventEditorPatch {
+            rrule,
+            ..Default::default()
+        };
+        let edited = core.update_event_with_details(edit, patch).await;
+        assert_eq!(edited.is_ok(), taken, "{edited:?}");
+        assert_eq!(own().await, (lines, start));
+    }
+}

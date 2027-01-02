@@ -4,6 +4,7 @@ import { AppTheme, ControlMetrics, ThemeUtilities, LayoutMetrics, SettingsMetric
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, RadioButton } from "controls.slint";
+import { FittingSize } from "fitting-size.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 
 component ThemePresetCard inherits FocusVisibleScope {
@@ -72,20 +73,18 @@ component ThemePresetCard inherits FocusVisibleScope {
             height: max(18px, self.preferred-height);
             text: root.name;
             color: root.selected ? AppTheme.accent-text : AppTheme.body;
-            font-size: TypeScale.caption * clamp((root.width - 20px) / max(1px, preset-width.preferred-width), 0.75, 1);
+            font-size: preset-size.fitted;
             font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
         }
-        preset-width := Text {
-            x: 0px;
-            y: 0px;
-            visible: false;
+        preset-size := FittingSize {
             text: root.name;
-            font-size: TypeScale.caption;
-            font-weight: 700;
-            accessible-role: none;
+            size: TypeScale.caption;
+            weight: 700;
+            room: root.width - 20px;
+            least: 0.75;
         }
         preset-hit := TouchArea {
             clicked => { root.pointer-activated(); root.chosen(); }
@@ -98,9 +97,15 @@ component ThemeModeCard inherits FocusVisibleScope {
     in property <string> name;
     in property <string> mode;
     in property <bool> selected: false;
+    // The names of the cards beside each other take a second line where one of
+    // them needs it, and have the room of the tallest.
+    in property <bool> two-lines;
+    in property <length> name-room;
+    out property <bool> fits-on-a-line: mode-size.fits;
+    out property <length> name-height: max(17px, mode-name.preferred-height);
     callback chosen;
 
-    height: 51px + mode-name.height;
+    height: 51px + root.name-room;
     min-width: 92px;
     focus-on-click: true;
     accessible-role: radio-button;
@@ -131,21 +136,28 @@ component ThemeModeCard inherits FocusVisibleScope {
             Rectangle { x: 10px; y: 11px; width: 28%; height: 3px; border-radius: self.height / 2; background: #3b82f6; }
         }
         mode-name := Text {
-            x: 8px; y: 44px; width: parent.width - 16px; height: max(17px, self.preferred-height);
+            x: 8px; y: 44px; width: parent.width - 16px; height: root.name-room;
             text: root.name; color: root.selected ? AppTheme.accent-text : AppTheme.body;
             // A name a little wider than its card gets smaller.
-            font-size: TypeScale.caption * clamp((root.width - 16px) / max(1px, mode-width.preferred-width), 0.75, 1);
+            font-size: root.two-lines ? word-size.fitted : mode-size.fitted;
+            wrap: root.two-lines ? word-wrap : no-wrap;
             font-weight: root.selected ? 700 : 600;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
-        mode-width := Text {
-            x: 0px;
-            y: 0px;
-            visible: false;
+        mode-size := FittingSize {
             text: root.name;
-            font-size: TypeScale.caption;
-            font-weight: 700;
-            accessible-role: none;
+            size: TypeScale.caption;
+            weight: 700;
+            room: root.width - 16px;
+            least: 0.75;
+        }
+        word-size := FittingSize {
+            text: root.name;
+            size: TypeScale.caption;
+            weight: 700;
+            room: root.width - 16px;
+            least: 0.75;
+            wraps: true;
         }
         mode-hit := TouchArea { clicked => { root.pointer-activated(); root.chosen(); } mouse-cursor: ControlMetrics.press-cursor; }
     }
@@ -639,6 +651,9 @@ export component ThemeEditor inherits Rectangle {
 
     discard-changes => { root.revert(); }
 
+    private property <bool> modes-on-two-lines: !(system-card.fits-on-a-line && dark-card.fits-on-a-line && light-card.fits-on-a-line);
+    private property <length> mode-name-room: max(system-card.name-height, dark-card.name-height, light-card.name-height);
+
     editor-content := VerticalBox {
         padding-top: 16px;
         padding-right: 18px;
@@ -659,9 +674,9 @@ export component ThemeEditor inherits Rectangle {
         HorizontalBox {
             padding: 0px;
             spacing: 8px;
-            ThemeModeCard { horizontal-stretch: 1; min-width: 0px; name: @tr("System"); mode: "system"; selected: root.theme-mode == "system"; chosen => { root.choose-mode("system"); } }
-            ThemeModeCard { horizontal-stretch: 1; min-width: 0px; name: @tr("Dark"); mode: "dark"; selected: root.theme-mode == "dark"; chosen => { root.choose-mode("dark"); } }
-            ThemeModeCard { horizontal-stretch: 1; min-width: 0px; name: @tr("Light"); mode: "light"; selected: root.theme-mode == "light"; chosen => { root.choose-mode("light"); } }
+            system-card := ThemeModeCard { horizontal-stretch: 1; min-width: 0px; two-lines: root.modes-on-two-lines; name-room: root.mode-name-room; name: @tr("System"); mode: "system"; selected: root.theme-mode == "system"; chosen => { root.choose-mode("system"); } }
+            dark-card := ThemeModeCard { horizontal-stretch: 1; min-width: 0px; two-lines: root.modes-on-two-lines; name-room: root.mode-name-room; name: @tr("Dark"); mode: "dark"; selected: root.theme-mode == "dark"; chosen => { root.choose-mode("dark"); } }
+            light-card := ThemeModeCard { horizontal-stretch: 1; min-width: 0px; two-lines: root.modes-on-two-lines; name-room: root.mode-name-room; name: @tr("Light"); mode: "light"; selected: root.theme-mode == "light"; chosen => { root.choose-mode("light"); } }
         }
 
         // A look that takes its colors from the system leaves the palettes

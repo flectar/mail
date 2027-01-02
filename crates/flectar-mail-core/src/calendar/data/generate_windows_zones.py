@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Reproduce windows-zones.tsv from the pinned Unicode CLDR 48 release."""
+"""Reproduce windows-zones.tsv from the Unicode CLDR release named below."""
 import pathlib
 import urllib.request
 import xml.etree.ElementTree as ET
 
-SOURCE = "https://raw.githubusercontent.com/unicode-org/cldr/release-48/common/supplemental/windowsZones.xml"
+VERSION = "49.1"
+SOURCE = (
+    "https://raw.githubusercontent.com/unicode-org/cldr/"
+    f"release-{VERSION.replace('.', '-')}/common/supplemental/windowsZones.xml"
+)
 
 
 def generate(xml):

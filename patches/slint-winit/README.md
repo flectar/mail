@@ -379,12 +379,6 @@ accent menu of a held key and, on a Mac with winit's patch 0008
 text already. On iOS it would put the keyboard away, so there the input method
 stays on.
 
-`0022-ios-forget-a-closed-keyboard.patch` reports no on-screen keyboard once it
-has left the window. The backend follows the keyboard's frame and kept the last
-one, below the screen, as its place. After the device was turned, that place
-lay inside the window, and the interface kept clear of a keyboard that wasn't
-there. Slint's main branch still does.
-
 `0023-run-change-handlers-before-waiting.patch` runs the handlers of changed
 properties before the event loop waits. Slint runs them as the next iteration
 begins, so a change that drew nothing new waited for another event. A question
@@ -483,6 +477,59 @@ application handler, which can still ask for them. They woke the application for
 every move of the mouse while its window had the focus, on Windows too, and on
 X11 also in the tray. winit's patch 0019 goes with it.
 
+`0035-tell-the-filter-of-a-macs-frames.patch` lets the app's filter for window
+events hear of the frames that a display link draws on a Mac. The link draws
+them itself, as winit sends no redraw while a menu is open, and so the filter
+only heard of the first ones. The app waits for a frame before it opens a mail,
+and waited 50 ms each time instead. What the filter answers counts, as with
+winit's own event, and one that is running already isn't called again.
+
+`0036-ios-follow-the-keyboards-layout-guide.patch` takes the place where the
+on-screen keyboard rests from UIKit's
+[layout guide](https://developer.apple.com/documentation/uikit/uikeyboardlayoutguide).
+Apple
+[recommends the guide](https://developer.apple.com/documentation/uikit/uiresponder/keyboardframeenduserinfokey)
+over the frames that iOS tells of. UIKit lays out an unseen view by it. iPadOS
+18 can put that view at its end at once, while the keyboard still slides there.
+So a second view moves to the same place in the time and with the curve that iOS
+tells, and its layer has what the keyboard covers in each frame on the way. On
+iPadOS 17, and with iOS 26 on a phone held sideways, the guide can rest 3 or 4
+points lower than the keyboard, and the second view is at its edge. As the
+device turns, a page is laid out for the end of the turn at once, so the
+keyboard is told to be at its end as well. The guide is only made for the first
+text that is edited, because UIKit loads its whole keyboard for a view that has
+one.
+
+An iPad also tells of the keyboard of another app that shows beside this one,
+but not always that it has gone. Slint leaves that keyboard out. Here it counts
+only while a text is edited. After a change of apps iPadOS 26 can also tell of
+this app's own keyboard when nothing in the window has it any more, and then
+shows none. UIKit leaves the guide up in both cases. So a keyboard counts from
+when iOS tells of it for a view of the window until iOS tells that it has gone.
+While a text is edited this isn't asked, as iOS tells the same when the device
+turns and the keyboard stays.
+
+A window there can also be smaller than the screen and be moved. On iPadOS 27
+the guide then stays as it was for the window's old place, even one that is made
+after the move, until the window gets another size. So such a window goes by the
+second view, and looks up its own place on the screen in each frame that it
+draws. On iPadOS 18 the first place told after a move can be wrong, and the
+right one follows.
+
+A smaller window goes by the guide only as the device turns, while its size is
+animated and until iOS tells where the keyboard is on the turned screen. Before
+that iOS tells that the keyboard has gone. iOS 27 can also name the new place
+while the screen itself has yet to turn, which is left out. iPadOS 26 names only
+the window's own part of the keyboard there. iPadOS 27 can tell at the end that
+the keyboard has gone although it still shows, and its guide says the same. The
+window is then whole behind it, as with UIKit's own text fields.
+
+Slint moves a view of its own between the two places that iOS names. For nearly
+every keyboard that comes iOS 27 names an empty frame at the screen's origin as
+the first one. For a moment the keyboard then seemed to cover the whole window,
+and a page scrolled although its text field was in view. Slint's main branch
+still does this. Here only the second place counts.
+
 `0038-windows-frame-a-window-made-hidden.patch` gives the size that patch 0007 sets
 to a window that the event loop made while the application kept it hidden, as at a
 start into the tray, too. It came up taller by a title bar.
@@ -559,8 +606,8 @@ patched module directly too. Patch 0018 goes with Slint 1.20, whose
 `tests/fades.rs` uses the patched module as well, and so does the test of
 patch 0020, `tests/control_click.rs`. That patch stays until a Slint release
 treats a Control-click as a right click. Patch 0021 goes with the core's 0018
-at Slint 1.20. Patch 0022 stays until a Slint release forgets a closed
-keyboard's place, and patch 0023 until one runs these handlers before it waits.
+at Slint 1.20. Patch 0023 stays until a Slint release runs these handlers before
+it waits.
 Patch 0024 stays until a Slint release takes the space key's text, and its test,
 `tests/accent_keys.rs`, uses the patched module too. So does
 `tests/kde_settings.rs` for patch 0025, which stays until a Slint release reads
@@ -575,6 +622,9 @@ patched module directly. Patch 0032 goes with the first Slint release that has
 #14852. Of patch 0033 the times go once a release has
 [slint#15678](https://github.com/slint-ui/slint/pull/15678) and its winit
 backend passes them, and the kind of glide goes with the core's 0032.
-Patch 0034 stays until a Slint release turns these reports off.
+Patch 0034 stays until a Slint release turns these reports off, and patch 0035
+until one tells the filter of these frames. Its test is
+`tests/redraws_on_a_mac.rs`, which has to be run on a Mac.
+Patch 0036 stays until a Slint release follows the keyboard by its layout guide.
 Patch 0038 goes with patch 0007.
 Remove the vendored crate when none is left.

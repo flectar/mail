@@ -399,6 +399,8 @@ default-features = false
 [target.'cfg(target_os = "ios")'.dependencies.objc2-ui-kit]
 version = "0.3.2"
 features = [
+    "NSLayoutAnchor",
+    "NSLayoutConstraint",
     "UIApplication",
     "UIScene",
     "UISceneDefinitions",
@@ -408,8 +410,6 @@ features = [
     "UIWindow",
     "UIWindowScene",
     "UIView",
-    "UIViewAnimating",
-    "UIViewPropertyAnimator",
     "UIResponder",
     "UIInterface",
     "UIPasteboard",
@@ -417,6 +417,9 @@ features = [
     "UITraitCollection",
     "UIFont",
     "UIFontDescriptor",
+    "UIKeyboardLayoutGuide",
+    "UILayoutGuide",
+    "UITrackingLayoutGuide",
     "objc2-core-foundation",
     "objc2-quartz-core",
     "block2",

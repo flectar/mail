@@ -299,7 +299,7 @@ shared by several has a card of its own in `ui/components/`:
 | --- | --- |
 | A form | `FormCard`, a `FormSurface` (below) that scrolls with its title and its buttons on a page too low for its fields |
 | Finding one of many, such as a folder, a label or a font | `PickerCard`, a search field over a list that arrows move through |
-| What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch |
+| What one account has, such as its folders or its calendars | `AccountListCard`, rows with a column for each switch, and an `AccountListName` where a name can be marked as shared or read-only |
 
 A list that scrolls by itself never stands in a card that scrolls, where a finger
 on it would move only the list. Where the card scrolls, the list shows all of its
@@ -415,7 +415,9 @@ On a computer the sidebar of Mail, Calendar, Files and Contacts is as wide as
 somebody drags its edge (`SidebarResizeHandle`), between the look's
 `sidebar-pane-min-width` and what the list and the message leave. Until then it
 has the look's `sidebar-width`. `SidebarPane.width` is the width it has now, so
-what stands beside the sidebar reads that.
+what stands beside the sidebar reads that. Where a list and a message wouldn't
+keep the least they need beside it, as on a small tablet in the Material look,
+it starts folded away (`SidebarPane.fits`).
 
 - The top holds the workspace's primary button, such as New email, and
   `SidebarSearch` when the sidebar can be searched. Settings has no primary
@@ -470,6 +472,13 @@ what stands beside the sidebar reads that.
   above Cancel. A narrow window or a long translation stacks the buttons in the
   same order, and Tab and screen readers reach them from top to bottom.
 - Tabs stack when their labels don't fit.
+- A name a little too wide for its place gets smaller, such as those in the bar at
+  the bottom. `FittingSize` says by how much. It measures the smaller name too,
+  since small letters can stand wider apart. Where a theme's card is still too
+  narrow (`fits`), the names of all three go on in a second line.
+- On a tablet, a name too long for the Material look's rail goes on in a second
+  line, and its destination gets taller (`second-line`). The rail gets wider
+  where a single word needs it, as one can with larger text (`RailNames`).
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
 - The app draws behind the system's own bars, as
@@ -944,7 +953,8 @@ Its scroll bars are WinUI's (`ScrollBarFace`). They show as a thin line while
 the pointer moves over the window, widen to a bar with arrow buttons once it
 rests on them, and go two seconds after it stopped, unless the user has Windows
 always show them. The mark beside the chosen folder slides from the last one to
-the next (`SidebarMetrics.mark-slides`, `selection-pill.slint`).
+the next (`SidebarMetrics.mark-slides`, `selection-pill.slint`), and that row's
+label keeps its weight.
 
 The content stands on a layer over the ground, as in a WinUI navigation view.
 The layer is the window's: `SwitcherSlot` draws it under the workspaces, so
@@ -1027,7 +1037,9 @@ list where a pointer is used, is filled with the accent under white text
 (`accent-selection` in `SettingsMetrics` and `MailListMetrics`, and `on-accent`
 on `SidebarRowFace`), and so is the row under the pointer in a menu
 (`MenuMetrics.accent-highlight`). The mail sidebar's chosen row stays
-gray, as a Mac's source list is. In a window that isn't in front all of that is
+gray, as a Mac's source list is. No page of Settings has an arrow to open it, so
+their icons stand under the search field's, as in System Settings
+(`SidebarMetrics.page-icon-left`). In a window that isn't in front all of that is
 gray, and so are the switches and the main button, as AppKit has them
 (`SystemColors.in-front`). A control 28 px tall or more is a capsule and an
 icon's button round, as both systems have them, and a smaller one has small

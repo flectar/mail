@@ -49,6 +49,11 @@ export component IconButtonFace inherits Rectangle {
     // How wide the button is with its name beside the icon: 16 px, the icon,
     // 8 px, the name and 20 px (ExtendedFabPrimaryTokens).
     out property <length> natural-width: root.extended ? 24px + 24px + name.preferred-width + 20px : root.height;
+    // What the name of a destination needs: the width of its widest word, with
+    // a little room beside it, and the height a second line adds. It breaks
+    // between words and never ends in "…" (NavigationRail's guidelines).
+    out property <length> least-width: root.destination ? name.min-width + 6px : 0px;
+    out property <length> second-line: root.destination ? max(0px, name.preferred-height - 16px) : 0px;
 
     private property <bool> floating: root.shadow-blur > 0px;
     private property <bool> extended: root.floating && root.label != "";
@@ -61,7 +66,7 @@ export component IconButtonFace inherits Rectangle {
     // the two are centered in the item.
     private property <length> shape-width: root.destination ? 56px : root.width;
     private property <length> shape-height: root.destination ? 32px : root.height;
-    private property <length> shape-y: root.destination ? (root.height - 52px) / 2 : 0px;
+    private property <length> shape-y: root.destination ? (root.height - 52px - root.second-line) / 2 : 0px;
 
     // The button hands its own corners to this box, which draws nothing: the
     // shape is in it. Filling the control by percentage is what makes Slint
@@ -121,14 +126,14 @@ export component IconButtonFace inherits Rectangle {
     }
 
     name := Text {
-        x: root.extended ? 48px : 4px;
+        x: root.extended ? 48px : 1px;
         y: root.extended ? 0px : shape.y + shape.height + 4px;
-        width: root.extended ? self.preferred-width : parent.width - 8px;
-        height: root.extended ? parent.height : 16px;
+        width: root.extended ? self.preferred-width : parent.width - 2px;
+        height: root.extended ? parent.height : 16px + root.second-line;
         text: root.label;
         // LabelLarge beside the icon, LabelMedium under it.
         font-size: root.extended ? TypeScale.body : TypeScale.caption;
-        font-weight: root.destination && root.active ? 700 : 500;
+        font-weight: 500;
         letter-spacing: root.extended ? 0.1px : 0.5px;
         // ItemActiveLabelText and ItemInactiveLabelText.
         color: !root.enabled ? M3.disabled-content
@@ -136,7 +141,7 @@ export component IconButtonFace inherits Rectangle {
             : root.active ? M3.secondary : M3.on-surface-variant;
         horizontal-alignment: root.extended ? left : center;
         vertical-alignment: center;
-        overflow: elide;
+        wrap: root.extended ? no-wrap : word-wrap;
         accessible-role: none;
     }
 }

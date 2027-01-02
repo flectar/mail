@@ -430,6 +430,31 @@ the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
 
+`0078-undo-behind-the-end-of-a-password.patch` puts the cursor where the text
+changed as an edit is undone or redone. It went to where it was before the edit,
+which is behind the end of the text after a selection was typed over, and a
+password field that counts its dots up to there failed. The places are those of
+[slint#15494](https://github.com/slint-ui/slint/pull/15494), merged on 12 December
+2026 and not in 1.19.1, whose new shortcuts aren't here. Drop it with the Slint
+release that has them.
+
+`0079-a-new-edit-ends-redo.patch` forgets what could be redone once the text is
+edited. The place of an undone edit could be gone by then, and Redo failed there.
+Slint's main branch doesn't have this on 1 January 2027.
+
+`0082-a-selection-behind-a-composed-word.patch` works out where a selection made
+backwards ends while a word is composed at its start. The word wasn't counted
+in, so the place was too far in front, and a password field that counts its dots
+up to there failed within a letter of the word. Slint's main branch counts like
+that on 1 January 2027.
+
+`0095-a-window-told-its-size-again.patch` leaves the content where it was
+scrolled to when a window is told the size that it has already. Each such event
+brought the focused item into view. winit sends one on iOS whenever a view is
+added to the window's or taken away again, which the application does for a menu
+of UIKit's. So a form went back to the field with the cursor as a menu further
+down opened. Slint's main branch still does so on 2 January 2027.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -457,12 +482,14 @@ rows the swipes across them and a list the quick drags over its scroll bar,
 keeps a touch when the mouse pointer leaves, lets the application ask for the
 keyboard, clicks nothing with two fingers, gives the hover to what is under the
 mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
-line of a tall text input in view, tells the backend when an input is pressed
+line of a tall text input in view, leaves the content alone in a window that
+keeps its size, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
 selection beside its own letter, pastes a line without its line break and a
-password without any, asks the
+password without any, keeps the cursor in the text as an edit is undone, ends
+Redo with a new edit, asks the
 font for emoji first for an emoji and glides after a touchpad as other apps do
 (the times of patch 0032 can go before that, once a release has slint#15678 and
 its winit backend passes the time, which master doesn't yet, and GTK's measure
