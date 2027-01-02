@@ -340,6 +340,13 @@ fn may_be_mail(name: &str) -> bool {
     !name.starts_with('.') && !NOT_MAIL.iter().any(|ext| has_extension(name, ext))
 }
 
+/// Whether one of the `files` next to it is the index Thunderbird keeps for a
+/// mail folder, `<name>.msf`. The folder can be called "Report.doc", so with an
+/// index its content tells whether it is mail, not its name.
+fn has_index(name: &str, files: &HashSet<&str>) -> bool {
+    !name.starts_with('.') && files.contains(format!("{name}.msf").as_str())
+}
+
 /// Whether a hidden folder's name is one KDE's maildirs use: the subfolders of
 /// `inbox` are in `.inbox.directory` next to it. Such a folder has no messages
 /// itself. One with a `cur` or `new` is Dovecot's, called "directory".
@@ -689,6 +696,11 @@ fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, scan: Scan) -> Lev
         .filter(|node| matches!(node.kind, NodeKind::Folder(_)))
         .map(|node| (node.name.as_str(), *node))
         .collect::<HashMap<_, _>>();
+    let files = nodes
+        .iter()
+        .filter(|node| matches!(node.kind, NodeKind::File { .. }))
+        .map(|node| node.name.as_str())
+        .collect::<HashSet<_>>();
     let mut claimed = HashSet::new();
     // Resolve cur and new before their siblings. Only a Maildir owns
     // tmp, which can contain unfinished deliveries at any depth.
@@ -720,7 +732,7 @@ fn find(tree: &mut Tree, mut nodes: Vec<&Node>, depth: usize, scan: Scan) -> Lev
             continue;
         };
         if scan != Scan::Mboxes {
-            if !may_be_mail(&node.name) {
+            if !may_be_mail(&node.name) && !has_index(&node.name, &files) {
                 continue;
             }
             if has_extension(&node.name, "eml") || has_extension(&node.name, "msg") {

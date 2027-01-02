@@ -91,6 +91,39 @@ fn thunderbird_stores_are_listed_with_their_subfolders() {
 }
 
 #[test]
+fn mail_folders_named_like_other_files_are_listed_when_they_have_an_index() {
+    let store = tempfile::tempdir().unwrap();
+    let mail = || mbox(&[message("a", "One", "")]);
+    let files = [
+        ("Report.doc", mail()),
+        ("Report.doc.msf", Vec::new()),
+        ("Report.doc.sbd/node.js", mail()),
+        ("Report.doc.sbd/node.js.msf", Vec::new()),
+        // Without messages, but with a subfolder.
+        ("2026.log", Vec::new()),
+        ("2026.log.msf", Vec::new()),
+        ("2026.log.sbd/June", mail()),
+        // An index makes no mail of a file, and a file without one is left out.
+        ("notes.txt", b"From me, a note".to_vec()),
+        ("photo.jpg", vec![0xFF, 0xD8]),
+        ("photo.jpg.msf", Vec::new()),
+    ];
+
+    for source in scanned_both_ways(store.path(), &files) {
+        assert_eq!(
+            paths(&source),
+            [
+                "2026.log",
+                "2026.log/June",
+                "Report.doc",
+                "Report.doc/node.js"
+            ]
+        );
+        assert!(!source.incomplete);
+    }
+}
+
+#[test]
 fn exports_bundles_and_loose_messages_are_listed() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().join("Saved");
