@@ -11,9 +11,12 @@ use flectar_mail_core::models::{DraftAttachmentIn, SaveDraftArgs};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 const NOTE_EXTENSION: &str = "taken";
+/// An editor that stays open may make a folder anew long after it went. Its
+/// note knows the account, so it stays this long.
+const NOTE_TIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// What the app took last from the folder of an edit.
 #[derive(Default, Serialize, Deserialize)]
@@ -122,7 +125,7 @@ fn look(folder: &Path, taken: Option<&Taken>) -> Left {
 }
 
 /// The folders of edits below `temp_dir` from before `start`, and removes the
-/// notes that have no folder any more.
+/// old notes of those that are gone.
 fn left_folders(temp_dir: &Path, start: SystemTime) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(temp_dir) else {
         return Vec::new();
@@ -138,12 +141,19 @@ fn left_folders(temp_dir: &Path, start: SystemTime) -> Vec<PathBuf> {
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if !is_ours || !meta.modified().is_ok_and(|changed| changed < start) {
+        let Ok(age) = meta
+            .modified()
+            .map(|changed| start.duration_since(changed).unwrap_or_default())
+        else {
+            continue;
+        };
+        if !is_ours || age.is_zero() {
             continue;
         }
         if meta.is_dir() {
             folders.push(path);
-        } else if path.extension().is_some_and(|it| it == NOTE_EXTENSION)
+        } else if age > NOTE_TIME
+            && path.extension().is_some_and(|it| it == NOTE_EXTENSION)
             && !path.with_extension("").exists()
         {
             let _ = std::fs::remove_file(&path);
@@ -214,7 +224,7 @@ async fn put_into_drafts(core: &CoreMailSource, folder: &Path) -> Result<Option<
 fn remove(folder: &Path, taken: &Taken) -> std::io::Result<()> {
     if matches!(look(folder, Some(taken)), Left::Nothing) {
         std::fs::remove_dir_all(folder)?;
-        let _ = std::fs::remove_file(folder.with_extension(NOTE_EXTENSION));
+        taken.note(folder);
     }
     Ok(())
 }
@@ -256,7 +266,6 @@ async fn save(
 mod tests {
     use super::*;
     use crate::composer::kept_drafts_tests::{drafts, html_of, setup_with_core};
-    use std::time::Duration;
 
     fn folder(temp_dir: &Path, name: &str, content: &[u8]) -> PathBuf {
         let folder = temp_dir.join(format!("{EDIT_FOLDER_PREFIX}{name}"));
@@ -287,8 +296,14 @@ mod tests {
         Taken::open(1, "Hello").note(&saved);
         let anew = folder(temp, "anew", b"Written later\n");
         std::fs::write(temp.join("email-1.html"), "<p></p>").unwrap();
-        let old_note = temp.join(format!("{EDIT_FOLDER_PREFIX}gone.taken"));
-        std::fs::write(&old_note, "{}").unwrap();
+        let note_from = |name: &str, days: u64| {
+            let note = temp.join(format!("{EDIT_FOLDER_PREFIX}{name}.taken"));
+            let written = std::fs::File::create(&note).unwrap();
+            let ago = Duration::from_secs(days * 24 * 60 * 60);
+            written.set_modified(SystemTime::now() - ago).unwrap();
+            note
+        };
+        let (old_note, newer_note) = (note_from("old", 31), note_from("newer", 29));
 
         // It may look late, when a message is in an editor already.
         assert!(!start(SystemTime::UNIX_EPOCH));
@@ -297,9 +312,10 @@ mod tests {
         assert!(start(later));
         for folder in [kept, sent, blank, saved, anew] {
             assert!(!folder.exists());
-            assert!(!folder.with_extension(NOTE_EXTENSION).exists());
+            // Without the message's text.
+            assert_eq!(Taken::of(&folder).unwrap().text, "");
         }
-        assert!(!old_note.exists());
+        assert!(!old_note.exists() && newer_note.exists());
         assert!(temp.join("email-1.html").exists());
         let found = drafts(&setup, &core);
         let mut texts: Vec<String> = found
@@ -320,6 +336,26 @@ mod tests {
 
         assert!(!start(later));
         assert_eq!(drafts(&setup, &core).len(), 2);
+    }
+
+    #[test]
+    fn an_editor_that_saves_after_two_starts_has_the_messages_account() {
+        let (setup, core) = setup_with_core();
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let start = || {
+            let taken = take(&core, temp.to_path_buf(), later);
+            setup._runtime.block_on(taken)
+        };
+        let left = folder(temp, "left", b"Hello\n");
+        Taken::closed(7, "Hello").note(&left);
+        assert!(!start() && !start());
+        assert!(!left.exists());
+        folder(temp, "left", b"Written later\n");
+        assert_eq!(Taken::of(&left).unwrap().account_id, 7);
+        assert!(start());
+        assert_eq!(drafts(&setup, &core).len(), 1);
     }
 
     #[test]
