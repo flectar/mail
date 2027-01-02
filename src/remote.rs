@@ -82,6 +82,16 @@ pub fn resource_key(id: usize, url: &str) -> (usize, u64) {
     url.hash(&mut hash);
     (id, hash.finish())
 }
+
+/// An embedded picture's address that the URL parser would write the same, so
+/// that its megabytes needn't be parsed again for its key. After a slash the
+/// parser reads a path or a host, and may tidy it up.
+pub(crate) fn plain_data_address(src: &str) -> Option<&str> {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"+/=;,:-._".contains(&byte);
+    let data = src.strip_prefix("data:")?;
+    (!data.starts_with('/') && data.bytes().all(plain)).then_some(src)
+}
+
 fn record(ledger: &ResourceLedger, id: usize, url: &str, state: ResourceState) {
     let mut map = ledger
         .lock()
@@ -758,6 +768,33 @@ mod tests {
         assert!(!safe_remote_url_shape(&url));
     }
     const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    #[test]
+    fn a_plain_data_address_keeps_its_key() {
+        let base = url::Url::parse("https://example.com/mail/").unwrap();
+        let parsed = |src: &str| base.join(src).unwrap().to_string();
+        for src in [PIXEL, "data:image/svg+xml;charset=utf-8;base64,PHN2Zy8+", "data:,"] {
+            assert_eq!(plain_data_address(src), Some(src));
+            assert_eq!(resource_key(1, src), resource_key(1, &parsed(src)));
+        }
+        // What the parser may write differently is left to it.
+        for src in [
+            "data:image/png;base64,iVBO\r\n Rw0K",
+            "data:image/png;base64,iVBO Rw0K",
+            " data:image/png;base64,iVBORw0K",
+            "data:image/png;base64,iVBORw0K#part",
+            "data:image/png;base64,iVBORw0K?part",
+            "data:image/svg+xml,<svg/>",
+            "data:image/png;base64,iVBORw0Ké",
+            "DATA:image/png;base64,iVBORw0K",
+            "data:/a/../b",
+            "data://Host/a",
+            "https://example.com/picture.png",
+        ] {
+            assert_eq!(plain_data_address(src), None, "{src:?}");
+        }
+    }
+
     struct Counter(Arc<std::sync::atomic::AtomicUsize>);
     impl NetHandler for Counter {
         fn bytes(self: Box<Self>, _: String, _: Bytes) {

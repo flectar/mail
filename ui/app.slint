@@ -1797,12 +1797,15 @@ export component AppWindow inherits Window {
     private property <bool> mail-heading-hidden: false;
     // Mail shows with nothing in it that a new mail view couldn't bring back:
     // nothing over it, no message being written or Undo, the reader and the list as they
-    // open, and no images that would be downloaded again.
+    // open, no images that would be downloaded again, and no large pictures, as
+    // reading them again holds up the window.
     private property <bool> mail-at-rest;
+    // The window has been hidden for so long that large pictures go as well.
+    in property <bool> large-pictures-may-go: false;
     out property <bool> view-releasable: root.has-mail && root.startup_ready && root.active_view == "mail"
         && root.mail-at-rest && !root.dialog-open && !root.view-covered && !ComposerUi.open && !root.calendar_editor_open
         && !TabsUi.overview-open && !root.mail-folders-open && !ReaderUi.remote-images-shown
-        && !Notice.shown && !root.view-released;
+        && (!ReaderUi.large-pictures || root.large-pictures-may-go) && !Notice.shown && !root.view-released;
     // What kept it can end while the window is hidden, as a translation that
     // comes in or an Undo that runs out.
     changed view-releasable => { if root.view-releasable { root.view-at-rest(); } }
