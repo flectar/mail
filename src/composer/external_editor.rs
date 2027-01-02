@@ -1001,6 +1001,8 @@ impl ComposeSession {
         self.leave_external_editor();
         if let Some(text) = text {
             self.apply_external_editor_text(text);
+            // The editor's file is gone.
+            self.keep_now(kept::Upload::No);
         }
         if is_changed {
             self.show_empty_save(is_empty);
@@ -1618,6 +1620,23 @@ mod tests {
         assert!(!is_left());
         std::fs::write(&file, "Later\n").unwrap();
         assert!(is_left());
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn the_last_save_is_kept_at_once() {
+        use super::super::kept_drafts_tests::{drafts, html_of, setup_with_core};
+        let (setup, core) = setup_with_core();
+        let (session, file) = in_editor(&setup.app, &setup.composers);
+        std::fs::write(&file, "Last save\n").unwrap();
+        session.finish_external_editor();
+        assert!(!file.exists());
+        // No pause in writing was waited for.
+        session.settle_kept();
+        let [draft] = drafts(&setup, &core)[..] else {
+            panic!("one draft");
+        };
+        assert_eq!(html_of(&setup, &core, draft).0, "Last save");
     }
 
     #[cfg(all(desktop, unix))]
