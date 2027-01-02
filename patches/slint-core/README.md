@@ -448,6 +448,13 @@ in, so the place was too far in front, and a password field that counts its dots
 up to there failed within a letter of the word. Slint's main branch counts like
 that on 1 January 2027.
 
+`0095-a-window-told-its-size-again.patch` leaves the content where it was
+scrolled to when a window is told the size that it has already. Each such event
+brought the focused item into view. winit sends one on iOS whenever a view is
+added to the window's or taken away again, which the application does for a menu
+of UIKit's. So a form went back to the field with the cursor as a menu further
+down opened. Slint's main branch still does so on 2 January 2027.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -475,7 +482,8 @@ rows the swipes across them and a list the quick drags over its scroll bar,
 keeps a touch when the mouse pointer leaves, lets the application ask for the
 keyboard, clicks nothing with two fingers, gives the hover to what is under the
 mouse after scrolling, keeps a step of the wheel in view, keeps the cursor's
-line of a tall text input in view, tells the backend when an input is pressed
+line of a tall text input in view, leaves the content alone in a window that
+keeps its size, tells the backend when an input is pressed
 and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a

@@ -2899,14 +2899,20 @@ impl WindowInner {
     }
 
     /// Sets the size of the window item. This method is typically called in response to receiving a
-    /// window resize event from the windowing system.
-    pub(crate) fn set_window_item_geometry(&self, size: crate::lengths::LogicalSize) {
+    /// window resize event from the windowing system. Returns whether the window had another size.
+    pub(crate) fn set_window_item_geometry(&self, size: crate::lengths::LogicalSize) -> bool {
+        let is_new = self.window_item().is_none_or(|window_item| {
+            let window_item = window_item.as_pin_ref();
+            window_item.width() != size.width_length()
+                || window_item.height() != size.height_length()
+        });
         if let Some(component_rc) = self.try_component() {
             Self::set_item_tree_window_geometry(&component_rc, size);
         }
         for overlay in self.overlays.borrow().iter() {
             Self::set_item_tree_window_geometry(overlay, size);
         }
+        is_new
     }
 
     fn set_item_tree_window_geometry(component: &ItemTreeRc, size: crate::lengths::LogicalSize) {
