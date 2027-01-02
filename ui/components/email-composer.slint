@@ -894,6 +894,8 @@ export component EmailComposer inherits Rectangle {
         if root.open && !root.external-editor-open && !TextInputInterface.text-input-focused {
             body-input.focus();
         }
+        // The question was about the message without what the editor saved.
+        root.confirm-discard = false;
     }
     // Each message that opens, also one opened in place of another with
     // `open` true all along. A question about that one is over.
@@ -2228,7 +2230,12 @@ export component EmailComposer inherits Rectangle {
         title-color: root.title-color;
         body-color: root.body-color;
         muted-color: root.muted-color;
-        confirmed => { root.close(); }
+        confirmed => {
+            // The editor may have saved since the question came.
+            if !root.external-editor-open || !root.close-external-editor() {
+                root.close();
+            }
+        }
         // An alert of the system leaves the cursor in its field.
         cancelled => { if !self.system-alerts || !root.cursor-stays { body-input.focus(); } }
     }

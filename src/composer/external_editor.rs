@@ -1822,6 +1822,57 @@ mod tests {
         );
     }
 
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn a_save_while_closing_asks_is_not_discarded() {
+        use super::super::tests::{click_button, settle};
+        let (setup, core) = super::super::kept_drafts_tests::setup_with_core();
+        let app = &setup.app;
+        notices(&setup);
+        app.set_compose_in_window(true);
+        let (session, file) = in_editor(app, &setup.composers);
+        let host = session.host().unwrap();
+        let window = host.window();
+        window.set_size(slint::PhysicalSize::new(1400, 900));
+        settle(window);
+        let close = || {
+            window.dispatch_event(slint::platform::WindowEvent::CloseRequested);
+            settle(window);
+        };
+        let asks = || {
+            use i_slint_core::accessibility::AccessibleStringProperty;
+            super::super::tests::find_item(window, |item| {
+                item.accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|label| label == "Discard")
+            })
+            .is_some()
+        };
+        // The editor saves and closes, and the question is over.
+        close();
+        assert!(asks());
+        session.external_editor_closed(Some("First".into()), true);
+        settle(window);
+        assert!(!asks() && !session.disposed.get());
+
+        host.ui().invoke_open_external_editor();
+        let file = {
+            assert!(!file.exists());
+            file_of(&session)
+        };
+        settle(window);
+        close();
+        assert!(asks());
+        std::fs::write(&file, "Second\n").unwrap();
+        click_button(window, "Discard");
+        assert!(session.disposed.get());
+        let drafts = super::super::kept_drafts_tests::drafts(&setup, &core);
+        let [draft] = drafts[..] else {
+            panic!("{drafts:?}");
+        };
+        let (text, _) = super::super::kept_drafts_tests::html_of(&setup, &core, draft);
+        assert_eq!(text, "Second");
+    }
+
     /// Shows the notices of the main window.
     #[cfg(all(desktop, unix))]
     fn notices(setup: &super::super::tests::Setup) {
