@@ -225,7 +225,7 @@ fn configure_writer_connection(conn: &mut Connection, kind: StoreKind) -> Result
     // lock for a moment (SQLite's `walIndexReadHdr`). SQLite waits for a lock
     // only where a transaction begins. Taken after its first read, the lock
     // would fail at once, however long the busy timeout is.
-    conn.set_transaction_behavior(TransactionBehavior::Immediate);
+    conn.set_transaction_behavior(TransactionBehavior::Deferred);
     if matches!(kind, StoreKind::Mail) {
         conn.set_prepared_statement_cache_capacity(MAIL_WRITER_STATEMENTS);
         // SQLite may plan a statement by the values it is given, and prepares
