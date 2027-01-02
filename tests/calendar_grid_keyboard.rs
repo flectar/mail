@@ -58,7 +58,7 @@ slint::slint! {
             view-mode: root.view-mode;
             sidebar-collapsed: true;
             month-title: "December 2026";
-            period-title: "Dec 14 – 20, 2026";
+            period-title: root.view-mode == "month" ? "December 2026" : "Dec 14 – 20, 2026";
             selected-date-label: root.selected;
             selected-date: root.selected;
             week-days: root.week;
@@ -516,6 +516,12 @@ impl Page {
         self.draw(None);
     }
 
+    /// How many things a screen reader is told the list with this name has.
+    fn count(&self, name: &str) -> Option<usize> {
+        let list = self.find(AccessibleRole::List, name).unwrap();
+        text(&list, Property::ItemCount)?.parse().ok()
+    }
+
     fn take_asked(&self) -> Vec<String> {
         self.asked.take()
     }
@@ -539,6 +545,7 @@ fn text(item: &ItemRc, what: Property) -> Option<String> {
 fn up_and_down_go_through_the_events_of_a_day() {
     let page = Page::by_tab("week", false);
     assert_eq!(page.at(), "Fair");
+    assert_eq!(page.count("Dec 14"), None);
     page.draw_both("week-all-day");
     let in_view = page.sides("View details for Stand-up");
     page.key(Key::DownArrow);
@@ -752,6 +759,7 @@ fn more_events_than_fit_open_in_their_list() {
 fn the_month_goes_by_days_and_weeks() {
     let page = Page::by_tab("month", false);
     assert_eq!(page.at(), "December 14");
+    assert_eq!(page.count("December 2026"), Some(42));
     page.draw_both("month-day");
     for (key, there) in [
         (Key::RightArrow, "December 15"),

@@ -41,8 +41,9 @@ export component CalendarGridKeys inherits FocusVisibleScope {
     focus-on-click: false;
     focus-on-tab-navigation: true;
     accessible-role: list;
-    accessible-item-count: root.month ? root.month-days.length
-        : 2 * root.grid.days.length + root.grid.bars.length + root.grid.blocks.length;
+    // The places in a day or week aren't in the order of its events, so no
+    // count goes with them there. What isn't a count is left out.
+    accessible-item-count: root.month ? root.month-days.length : -1;
     accessible-delegate-focus: self.has-focus ? root.item : -1;
 
     // A key moved it, and not the mouse.
