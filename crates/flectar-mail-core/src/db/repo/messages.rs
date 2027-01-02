@@ -1068,6 +1068,41 @@ pub fn of_server_message(
         .optional()?)
 }
 
+/// The stored message that a server's message in `folder_id` is, given one
+/// with its Message-ID. An IMAP server has mail the user sent to themselves
+/// twice, filed in Sent and delivered to the Inbox, and each folder shows its
+/// own (#1945). So neither copy stands for the other: the folder's own does,
+/// and without one the server's message is new here.
+pub fn in_sent_or_inbox(
+    conn: &Connection,
+    stored: MessageRow,
+    folder_id: i64,
+) -> Result<Option<MessageRow>> {
+    let other_copy: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (
+               SELECT 1 FROM messages m
+               JOIN folders home ON home.id = m.folder_id
+               JOIN folders f ON f.id = ?2
+               WHERE m.id = ?1 AND m.is_draft = 0
+                 AND (home.role, f.role) IN (VALUES ('sent', 'inbox'), ('inbox', 'sent')))",
+        )?
+        .query_row(params![stored.id, folder_id], |row| row.get(0))?;
+    if !other_copy {
+        return Ok(Some(stored));
+    }
+    let mut stmt = conn.prepare_cached(basic_message_select!(
+        "WHERE account_id = ?1 AND message_id = ?2 AND folder_id = ?3 AND is_draft = 0
+         ORDER BY relink_pending DESC, uid IS NULL DESC, id LIMIT 1"
+    ))?;
+    Ok(stmt
+        .query_row(
+            params![stored.account_id, stored.message_id, folder_id],
+            row_basic,
+        )
+        .optional()?)
+}
+
 pub fn set_uid_and_folder(
     conn: &Connection,
     id: i64,

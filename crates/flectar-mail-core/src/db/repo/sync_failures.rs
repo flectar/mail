@@ -8,6 +8,13 @@ use std::collections::HashSet;
 const NOT_WANTED: i64 = i64::MAX;
 /// The `next_retry_at` of another copy to fetch with this check or the next.
 const WANTED: i64 = 0;
+/// Whether message `m` can stand for the copy `sync_failures` notes. Mail the
+/// user sent to themselves shows both in Sent and in the Inbox (see
+/// [`super::messages::in_sent_or_inbox`]).
+const STANDS_FOR_COPY: &str = "NOT EXISTS (
+    SELECT 1 FROM folders home JOIN folders f ON f.id = sync_failures.folder_id
+    WHERE home.id = m.folder_id
+      AND (home.role, f.role) IN (VALUES ('sent', 'inbox'), ('inbox', 'sent')))";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncFailure {
@@ -244,15 +251,15 @@ pub fn due_new_mail(
 /// compared: those whose headers the ledger tries again by itself, and the
 /// other copies of messages the app has with their place on the server.
 pub fn header_uids(conn: &Connection, folder_id: i64) -> Result<HashSet<i64>> {
-    let mut stmt = conn.prepare(
-        "SELECT uid FROM sync_failures sf
+    let mut stmt = conn.prepare(&format!(
+        "SELECT uid FROM sync_failures
          WHERE stage = 'header' AND folder_id = ?1 AND uid IS NOT NULL
            AND (attempts > 0
                 OR EXISTS (SELECT 1 FROM messages m
-                           WHERE m.account_id = sf.account_id
-                             AND m.message_id = sf.last_error
-                             AND m.uid IS NOT NULL))",
-    )?;
+                           WHERE m.account_id = sync_failures.account_id
+                             AND m.message_id = sync_failures.last_error
+                             AND m.uid IS NOT NULL AND {STANDS_FOR_COPY}))"
+    ))?;
     let uids = stmt
         .query_map(params![folder_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
@@ -314,13 +321,13 @@ pub fn wanted_copies(conn: &Connection, account_id: i64) -> Result<Vec<(i64, i64
 
 /// The wanted copies of messages the app has again need no fetching.
 pub fn settle_copies(conn: &Connection, account_id: i64) -> Result<()> {
-    conn.prepare_cached(
+    conn.prepare_cached(&format!(
         "UPDATE sync_failures SET next_retry_at = ?3
          WHERE account_id = ?1 AND stage = 'header' AND next_retry_at = ?2 AND attempts = 0
            AND EXISTS (SELECT 1 FROM messages m
                        WHERE m.account_id = ?1 AND m.message_id = sync_failures.last_error
-                         AND m.is_draft = 0)",
-    )?
+                         AND m.is_draft = 0 AND {STANDS_FOR_COPY})"
+    ))?
     .execute(params![account_id, WANTED, NOT_WANTED])?;
     Ok(())
 }
