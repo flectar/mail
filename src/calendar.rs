@@ -2197,6 +2197,64 @@ mod tests {
         );
     }
 
+    /// A new event that opens with times of its own is saved with them, and
+    /// keeps their length when its start moves.
+    #[test]
+    fn a_new_event_lasts_as_long_as_it_opened() {
+        use crate::calendar_editor::{EditorFields, EditorTiming};
+        let mut shown = EditorFields {
+            start_date: "2026-10-09".into(),
+            start_minutes: 14 * 60,
+            end_date: "2026-10-09".into(),
+            end_minutes: 16 * 60,
+            all_day: false,
+        };
+        let timing = EditorTiming::of_fields(&shown);
+        let (start, end) = (shown.start().unwrap(), shown.end().unwrap());
+        let saved = timing.new_event_times(start, end).unwrap();
+        assert_eq!(saved.1 - saved.0, 2 * 3_600_000);
+        assert!(!timing.end_edited());
+        shown.start_minutes = 9 * 60;
+        assert_eq!(
+            timing.start_changed(&shown),
+            Some(("2026-10-09".into(), 11 * 60))
+        );
+        // Days last as many days, from midnight to midnight.
+        shown.all_day = true;
+        shown.end_date = "2026-10-11".into();
+        let timing = EditorTiming::of_fields(&shown);
+        let (start, end) = (shown.start().unwrap(), shown.end().unwrap());
+        let saved = timing.new_event_times(start, end).unwrap();
+        assert_eq!(saved.1 - saved.0, 3 * 86_400_000);
+        assert_eq!(saved.0 % 86_400_000, 0);
+    }
+
+    /// Also over the hour the clocks change: it is saved as if its times were
+    /// typed, or not at all with one that the clocks skip.
+    #[test]
+    fn a_new_event_opens_on_a_day_the_clocks_change() {
+        use crate::calendar_editor::{EditorFields, EditorTiming, new_event_times};
+        for day in ["2026-03-08", "2026-03-29", "2026-10-25", "2026-11-01"] {
+            for start_minutes in (0..240).step_by(15) {
+                for end_minutes in (start_minutes + 15..=300).step_by(15) {
+                    let fields = EditorFields {
+                        start_date: day.into(),
+                        start_minutes,
+                        end_date: day.into(),
+                        end_minutes,
+                        all_day: false,
+                    };
+                    let (start, end) = (fields.start().unwrap(), fields.end().unwrap());
+                    assert_eq!(
+                        EditorTiming::of_fields(&fields).new_event_times(start, end),
+                        new_event_times(start, end),
+                        "{fields:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn followed_ends_keep_elapsed_time_across_both_dst_transitions() {
         use crate::calendar_editor::EditorTiming;
