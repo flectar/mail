@@ -5,7 +5,7 @@ use i_slint_common::unicode_utils::utf16_offset_to_byte_offset_clamped;
 use i_slint_core::SharedString;
 use i_slint_core::api::Window;
 use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType};
-use i_slint_core::items::TextInput;
+use i_slint_core::items::{InputType, TextInput};
 use i_slint_core::platform::WindowEvent;
 use i_slint_core::window::WindowInner;
 
@@ -30,9 +30,8 @@ impl ImeEditState {
     /// Android composes a range of the editable text, independently of the selection.
     /// Keep that text in the field so a key sees the same cursor as the input method.
     pub(crate) fn apply(&self, window: &Window, text_changed: bool) {
-        let cursor = utf16_offset_to_byte_offset_clamped(&self.text, self.cursor as usize);
-        let anchor = utf16_offset_to_byte_offset_clamped(&self.text, self.anchor as usize);
-        let selection = Some((cursor, anchor));
+        let mut cursor = utf16_offset_to_byte_offset_clamped(&self.text, self.cursor as usize);
+        let mut anchor = utf16_offset_to_byte_offset_clamped(&self.text, self.anchor as usize);
         let edit = |text: SharedString, replacement_range, selection: Option<(usize, usize)>| {
             let mut key_event = KeyEvent::default();
             key_event.text = text;
@@ -56,7 +55,7 @@ impl ImeEditState {
                 edit(
                     self.text.as_str().into(),
                     Some(i32::MIN..i32::MAX),
-                    selection,
+                    Some((cursor, anchor)),
                 );
             }
             return;
@@ -87,14 +86,25 @@ impl ImeEditState {
         let old_cursor = input.cursor_position(&current);
         let relative = |pos: usize| (pos as i64 - old_cursor as i64) as i32;
         let range = Some(relative(start)..relative(current_end));
-        if start == new_end {
+        let mut inserted = self.text[start..new_end].to_string();
+        if input.input_type() == InputType::Number {
+            inserted.retain(|character| character.is_ascii_digit());
+        }
+        // Like Android's own fields for numbers, this leaves out what isn't a digit. The input
+        // method still has it, until the cursor is placed and the text goes back to it.
+        let refused = start + inserted.len() != new_end;
+        if refused {
+            cursor = start + inserted.len();
+            anchor = cursor;
+        }
+        if inserted.is_empty() {
             // A deletion only reports `edited` when it places the cursor itself.
             edit(SharedString::default(), range, None);
-            if (cursor, anchor) != (start, start) {
-                edit(SharedString::default(), None, selection);
+            if refused || (cursor, anchor) != (start, start) {
+                edit(SharedString::default(), None, Some((cursor, anchor)));
             }
         } else {
-            edit(self.text[start..new_end].into(), range, selection);
+            edit(inserted.into(), range, Some((cursor, anchor)));
         }
     }
 }
