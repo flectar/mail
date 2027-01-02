@@ -59,6 +59,9 @@ export global MotionSettings {
     // system has it. Zero when it isn't to blink.
     pure callback cursor-blink-time() -> duration;
     cursor-blink-time => { 500ms }
+    // Whether it stays in sight, while a phone's magnifier shows it.
+    pure callback cursor-is-held() -> bool;
+    cursor-is-held => { false }
     callback choose(string);
 }
 

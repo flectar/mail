@@ -33,6 +33,10 @@ fn resource_id(icon: AppIcon) -> u16 {
     }
 }
 
+/// The executable's icon resource for a new email in the jump list
+/// (src/jump_list.rs), after those of the app's icons.
+pub(crate) const NEW_EMAIL_ICON: u16 = 7;
+
 /// How a shortcut names `icon` of the executable: the default icon by its
 /// position, first, as a shortcut without an icon of its own shows it, and
 /// the others by their resource id, which a negative index stands for.
@@ -66,6 +70,8 @@ pub(crate) fn notification_picture(icon: AppIcon) -> &'static [u8] {
     ))
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) use system::set_string;
 #[cfg(target_os = "windows")]
 pub(super) use system::{describe_window, forget_window, offered, show};
 
@@ -371,20 +377,35 @@ mod system {
         // SAFETY: a live window, as the caller ensures.
         let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(HWND(window)) }?;
         for (key, value) in properties {
-            let mut variant = match value {
-                // SAFETY: COM is initialized; the string is freed with the
-                // variant.
-                Some(text) => unsafe { string_variant(text) }?,
-                None => PROPVARIANT::default(),
-            };
-            // SAFETY: a valid key and value.
-            let result = unsafe { store.SetValue(*key, &variant) };
-            // SAFETY: the value made above, cleared once.
-            let _ = unsafe { PropVariantClear(&mut variant) };
-            result?;
+            // SAFETY: COM is initialized, as the caller ensures.
+            unsafe { set_string(&store, key, value.as_deref()) }?;
         }
         // SAFETY: the store read above.
         unsafe { store.Commit() }
+    }
+
+    /// Set the property `key` of a window or shortcut to a string, or clear
+    /// it. The caller commits its store afterwards.
+    ///
+    /// # Safety
+    ///
+    /// COM must be initialized on the calling thread.
+    pub(crate) unsafe fn set_string(
+        store: &IPropertyStore,
+        key: &PROPERTYKEY,
+        value: Option<&str>,
+    ) -> windows::core::Result<()> {
+        let mut variant = match value {
+            // SAFETY: COM is initialized; the string is freed with the
+            // variant.
+            Some(text) => unsafe { string_variant(text) }?,
+            None => PROPVARIANT::default(),
+        };
+        // SAFETY: a valid key and value.
+        let result = unsafe { store.SetValue(key, &variant) };
+        // SAFETY: the value made above, cleared once.
+        let _ = unsafe { PropVariantClear(&mut variant) };
+        result
     }
 
     /// A string value as the shell's properties take it: VT_LPWSTR, in
@@ -432,6 +453,9 @@ mod tests {
                 resource_id(icon)
             );
         }
+        assert!(build.contains(&format!(
+            r#".set_icon_with_id("platform/windows/new-email.ico", "{NEW_EMAIL_ICON}")"#
+        )));
     }
 
     #[test]

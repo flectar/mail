@@ -321,12 +321,14 @@ export global SidebarMetrics {
     // Where a row's icon starts, and its label after the icon.
     out property <length> icon-left: 12px;
     out property <length> label-offset: 32px;
+    // Where the icon of a page of Settings starts.
+    out property <length> page-icon-left: root.icon-left;
     out property <length> row-height: 36px;
     out property <length> row-gap: 4px;
     // The weight of a row's label while the row isn't the selected one.
     out property <int> label-weight: 400;
-    // The chosen row's label is semibold.
-    out property <int> selected-label-weight: 600;
+    // The chosen row keeps it. Its ground and the pill mark it alone.
+    out property <int> selected-label-weight: 400;
     // The accent's pill slides from the last chosen row to the next
     // (selection-pill.slint), over the rows between them.
     out property <bool> mark-slides: true;
@@ -509,9 +511,11 @@ export global TabStripMetrics {
     out property <length> new-tab-corner-inset: 0px;
     out property <length> new-tab-gap: 3px;
     // The tabs start after the profile switcher. A look whose sidebar reaches
-    // the window's top has them start beside it, and says where it ends.
+    // the window's top has them start beside it, and says where it ends and
+    // how wide it is once it has opened.
     out property <bool> beside-sidebar: false;
     out property <length> sidebar-end: 0px;
+    out property <length> sidebar-full-width: 0px;
     // The profile switcher before the tabs is a dense row's control, which
     // is as tall as a button with a title bar's caption in it.
     out property <length> profile-height: LayoutMetrics.small-control-height;

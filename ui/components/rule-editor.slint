@@ -104,6 +104,7 @@ component RuleValue inherits HorizontalLayout {
         height: LayoutMetrics.medium-control-height;
         horizontal-stretch: 1;
         text <=> root.value;
+        text-kind: verbatim;
         input-type: root.size ? InputType.number : InputType.text;
         placeholder-text: root.size ? @tr("Size in KB") : root.pattern ? @tr("Regular expression") : "";
         input-label: @tr("Value of condition {}", root.index + 1);
@@ -203,6 +204,7 @@ component RuleCondition inherits Rectangle {
                 height: LayoutMetrics.medium-control-height;
                 horizontal-stretch: 1;
                 text <=> root.header;
+                text-kind: verbatim;
                 placeholder-text: @tr("Header, such as X-Spam-Flag");
                 input-label: @tr("Header of condition {}", root.index + 1);
             }
@@ -416,6 +418,7 @@ export component RuleEditor inherits FormSurface {
             name-field := FormField {
                 label: @tr("Name");
                 value <=> MailRules.name;
+                text-kind: title;
                 placeholder: @tr("Newsletters or Receipts");
                 label-color: AppTheme.secondary;
             }
@@ -599,7 +602,7 @@ export component RuleEditor inherits FormSurface {
                 spacing: 8px;
                 padding-top: 2px;
                 Button {
-                    height: max(root.button-height, self.label-height);
+                    height: max(root.button-height, self.label-height + 8px);
                     wrap-label: true;
                     text: @tr("Save rule");
                     primary: true;
@@ -607,14 +610,14 @@ export component RuleEditor inherits FormSurface {
                     clicked => { MailRules.save(); }
                 }
                 Button {
-                    height: max(root.button-height, self.label-height);
+                    height: max(root.button-height, self.label-height + 8px);
                     wrap-label: true;
                     text: @tr("Run on Inbox…");
                     enabled: !MailRules.busy;
                     clicked => { MailRules.run(); }
                 }
                 if MailRules.editing-id != 0 : Button {
-                    height: max(root.button-height, self.label-height);
+                    height: max(root.button-height, self.label-height + 8px);
                     wrap-label: true;
                     text: @tr("Delete rule");
                     destructive: true;
@@ -622,7 +625,7 @@ export component RuleEditor inherits FormSurface {
                     clicked => { MailRules.delete(); }
                 }
                 Button {
-                    height: max(root.button-height, self.label-height);
+                    height: max(root.button-height, self.label-height + 8px);
                     wrap-label: true;
                     text: @tr("Cancel");
                     clicked => { root.close(); }

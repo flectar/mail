@@ -1,8 +1,11 @@
 use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::input::TouchPhase;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::{
     AccessibleRole, BasicBorderRectangle, BorderRectangle, ComplexText, Rectangle, SimpleText,
 };
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -20,9 +23,10 @@ slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
     import { EmailRow, ListAttachment, MailLabelRow, MailListEntry } from "../ui/models.slint";
-    export { MailAttachments, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
+    export { MailAttachments, MailDragApi, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
     export { MailLimits } from "../ui/mail-limits.slint";
     export { ListColumn, ListColumnsUi } from "../ui/list-columns.slint";
+    export { ReaderWindows } from "../ui/reader-ui.slint";
     export { TabsUi } from "../ui/components/workspace-navigation.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
@@ -32,6 +36,7 @@ slint::slint! {
         preferred-height: 260px;
         in-out property <[EmailRow]> emails: [];
         in-out property <[MailListEntry]> entries: [];
+        in property <bool> compact;
         in-out property <bool> dense-rows: false;
         in-out property <bool> compact-rows: false;
         in-out property <int> preview-lines: 1;
@@ -44,6 +49,7 @@ slint::slint! {
         in-out property <string> scope: "Unified Inbox";
         out property <length> offset: -pane.scroll-y;
         callback selected(int);
+        callback checked(int, bool);
         callback row-action(int, string);
         public function follow-layout() { pane.follow-layout(); }
         init => { MotionSettings.enabled = false; }
@@ -54,6 +60,7 @@ slint::slint! {
             selected_scope: root.scope;
             emails: root.emails;
             list_entries: root.entries;
+            compact: root.compact;
             dense: root.dense-rows;
             compact-rows: root.compact-rows;
             preview-lines: root.preview-lines;
@@ -70,6 +77,7 @@ slint::slint! {
             border-subtle: #303030;
             accent: #5ca3ff;
             select_email(id) => { root.selected(id); }
+            set_email_checked(id, checked) => { root.checked(id, checked); }
             message_action_for_email(id, action) => { root.row-action(id, action); }
         }
     }
@@ -598,6 +606,224 @@ fn a_phones_list_replaced_twice_goes_back_to_its_first_row() {
     wait();
     assert_eq!(first_header(ui.window()), Some(top));
     assert_eq!(ui.get_offset(), 0.0);
+}
+
+/// A list that a finger touches. It checks messages as the app does, and keeps
+/// what came of each touch.
+struct TouchedList {
+    ui: DesktopListHarness,
+    window: Rc<MinimalSoftwareWindow>,
+    done: Rc<RefCell<Vec<String>>>,
+}
+
+impl TouchedList {
+    fn new() -> Self {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+        slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+        let ui = DesktopListHarness::new().unwrap();
+        ui.window().set_size(slint::PhysicalSize::new(397, 480));
+        ui.set_entries(dated_entries());
+        let done = Rc::new(RefCell::new(Vec::new()));
+        let log = done.clone();
+        ui.on_selected(move |id| log.borrow_mut().push(format!("open {id}")));
+        let (log, weak) = (done.clone(), ui.as_weak());
+        ui.on_checked(move |id, checked| {
+            let ui = weak.unwrap();
+            let entries = ui.get_entries();
+            for index in 0..entries.row_count() {
+                let mut entry = entries.row_data(index).unwrap();
+                if entry.email.id == id {
+                    entry.email.checked = checked;
+                    entries.set_row_data(index, entry);
+                }
+            }
+            let change = if checked { 1 } else { -1 };
+            ui.set_selection_count(ui.get_selection_count() + change);
+            let what = if checked { "check" } else { "uncheck" };
+            log.borrow_mut().push(format!("{what} {id}"));
+        });
+        let log = done.clone();
+        let windows = ui.global::<ReaderWindows>();
+        windows.set_available(true);
+        windows.on_open(move |id| log.borrow_mut().push(format!("window {id}")));
+        let log = done.clone();
+        let drags = ui.global::<MailDragApi>();
+        drags.on_make_transfer(|_, _| {
+            let mut transfer = slint::DataTransfer::default();
+            transfer.set_user_data(Rc::new(()));
+            transfer
+        });
+        drags.on_drag_started(move || log.borrow_mut().push("drag".into()));
+        ui.show().unwrap();
+        let list = Self { ui, window, done };
+        list.wait(500);
+        list
+    }
+
+    fn wait(&self, ms: u64) {
+        for _ in 0..ms / 10 {
+            settle(&self.window, Duration::from_millis(10));
+        }
+    }
+
+    fn touch(&self, (x, y): (f32, f32), phase: TouchPhase) {
+        self.ui
+            .window()
+            .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                id: 0,
+                position: LogicalPoint::new(x, y),
+                phase,
+                event_time: None,
+                history: Default::default(),
+            }));
+        self.wait(10);
+    }
+
+    /// A tap of 50 ms, and as long again after it.
+    fn tap(&self, at: (f32, f32)) {
+        self.touch(at, TouchPhase::Started);
+        self.wait(40);
+        self.touch(at, TouchPhase::Ended);
+        self.wait(40);
+    }
+
+    /// Where the message is on the screen now.
+    fn place(&self, id: i32) -> (f32, f32) {
+        let sender = shown_text(self.ui.window(), &format!("Sender {id}")).unwrap();
+        let (_, y, _, height) = bounds(&sender);
+        (200.0, y + height / 2.0)
+    }
+
+    fn done(&self) -> Vec<String> {
+        self.done.take()
+    }
+}
+
+/// A finger that scrolls opens nothing, however long it rests first, next to an
+/// open message as on a phone.
+#[test]
+fn a_finger_opens_a_message_as_it_lifts() {
+    let list = TouchedList::new();
+    for compact in [false, true] {
+        list.ui.set_compact(compact);
+        list.wait(500);
+        for rest in [0, 150, 300] {
+            let case = format!("compact {compact}, after {rest} ms");
+            let start = list.ui.get_offset();
+            list.touch((200.0, 400.0), TouchPhase::Started);
+            list.wait(rest);
+            for step in 1..=20 {
+                list.touch((200.0, 400.0 - 10.0 * step as f32), TouchPhase::Moved);
+            }
+            list.touch((200.0, 200.0), TouchPhase::Ended);
+            list.wait(2000);
+            assert!(list.ui.get_offset() > start + 150.0, "it scrolls, {case}");
+            assert_eq!(list.done(), [""; 0], "{case}");
+
+            list.touch((200.0, 300.0), TouchPhase::Started);
+            list.wait(rest);
+            assert_eq!(list.done(), [""; 0], "not before it lifts, {case}");
+            list.touch((200.0, 300.0), TouchPhase::Ended);
+            list.wait(600);
+            let done = list.done();
+            assert!(
+                done.len() == 1 && done[0].starts_with("open "),
+                "{case}: {done:?}"
+            );
+        }
+    }
+}
+
+/// In a wide window the toolbar that comes with the first checked message moves
+/// the rows, and one that slides away under a finger would be dragged. So that
+/// message is checked as the finger lifts there, and dragged if it moves.
+#[test]
+fn a_held_message_stays_under_the_finger() {
+    let list = TouchedList::new();
+    let (x, y) = list.place(2);
+    let top = first_header(list.ui.window()).unwrap();
+    let hold = || {
+        list.touch((x, y), TouchPhase::Started);
+        list.wait(700);
+        // A finger never holds quite still.
+        for by in [1.0, 3.0, 2.0] {
+            list.touch((x + by, y - by), TouchPhase::Moved);
+        }
+        list.wait(300);
+    };
+    hold();
+    assert_eq!(list.done(), [""; 0]);
+    assert_eq!(first_header(list.ui.window()), Some(top));
+    list.touch((x, y), TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), ["check 2"]);
+    assert!(first_header(list.ui.window()).unwrap() > top);
+    list.tap(list.place(2));
+    list.wait(600);
+    assert_eq!(list.done(), ["uncheck 2"]);
+
+    hold();
+    for by in [10.0, 20.0, 40.0] {
+        list.touch((x + by, y), TouchPhase::Moved);
+    }
+    list.touch((x + 40.0, y), TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), ["drag"]);
+
+    // On a phone, where nothing drags a message, it is checked right away.
+    list.ui.set_compact(true);
+    list.wait(500);
+    let (x, y) = list.place(2);
+    list.touch((x, y), TouchPhase::Started);
+    list.wait(700);
+    assert_eq!(list.done(), ["check 2"]);
+    list.touch((x, y), TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), [""; 0]);
+}
+
+/// While messages are checked, a finger's taps check and uncheck more of them, in
+/// a wide window too, and two quick ones don't open a window. A hold checks one
+/// right away, as the toolbar is there already, and a drag can go on from it.
+#[test]
+fn a_finger_checks_more_messages() {
+    let list = TouchedList::new();
+    let top = first_header(list.ui.window()).unwrap();
+    let at = list.place(1);
+    list.touch(at, TouchPhase::Started);
+    list.wait(700);
+    list.touch(at, TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), ["check 1"]);
+    let below = first_header(list.ui.window()).unwrap();
+    assert!(below > top);
+
+    let at = list.place(3);
+    list.tap(at);
+    assert_eq!(list.done(), ["check 3"]);
+    list.tap(at);
+    list.wait(600);
+    assert_eq!(list.done(), ["uncheck 3"]);
+
+    let (x, y) = at;
+    list.touch((x, y), TouchPhase::Started);
+    list.wait(700);
+    assert_eq!(list.done(), ["check 3"]);
+    assert_eq!(first_header(list.ui.window()), Some(below));
+    for by in [1.0, 10.0, 20.0, 40.0] {
+        list.touch((x + by, y), TouchPhase::Moved);
+    }
+    list.touch((x + 40.0, y), TouchPhase::Ended);
+    list.wait(600);
+    assert_eq!(list.done(), ["drag"]);
+
+    for id in [3, 1] {
+        list.tap(list.place(id));
+        assert_eq!(list.done(), [format!("uncheck {id}")]);
+    }
+    assert_eq!(first_header(list.ui.window()), Some(top));
+    list.wait(1000);
+    assert_eq!(list.done(), [""; 0]);
 }
 
 fn label(id: i32, name: &str) -> MailLabelRow {

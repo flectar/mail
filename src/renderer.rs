@@ -354,9 +354,9 @@ pub struct GpuEmailRenderer {
     /// document loads or a `<details>` section toggles), so handle sorting and
     /// word drags don't walk the DOM on every repaint or pointer move.
     pub(crate) unit_order: Vec<NodeId>,
-    /// Where a long press landed, so small finger jitter before lifting
-    /// doesn't grow the selection until the pointer moves past touch slop.
-    pub(crate) long_press_origin: Option<(f32, f32)>,
+    /// Where a finger landed, so small jitter before lifting doesn't select, or
+    /// grow a selection, until the pointer moves past touch slop.
+    pub(crate) touch_origin: Option<(f32, f32)>,
     /// Which selection endpoint an active touch handle drag moves (`Some(true)`
     /// for `selection_anchor`, `Some(false)` for `selection_focus`), chosen in
     /// text order when the drag starts so `anchor` and `focus` keep their
@@ -441,7 +441,7 @@ impl GpuEmailRenderer {
             focus_affinity: parley::layout::Affinity::Downstream,
             selection_unit: None,
             unit_order: Vec::new(),
-            long_press_origin: None,
+            touch_origin: None,
             handle_drags_anchor: None,
             overlay_selection: false,
             click_count: 0,
@@ -690,7 +690,7 @@ impl GpuEmailRenderer {
         self.selection_anchor = None;
         self.selection_focus = None;
         self.selection_unit = None;
-        self.long_press_origin = None;
+        self.touch_origin = None;
         self.handle_drags_anchor = None;
         self.painted_marks = PaintedMarks::default();
         self.find_matches.clear();
@@ -806,7 +806,7 @@ impl GpuEmailRenderer {
         self.selection_focus = None;
         self.selection_unit = None;
         self.unit_order.clear();
-        self.long_press_origin = None;
+        self.touch_origin = None;
         self.handle_drags_anchor = None;
         self.metadata_revision += 1;
         self.resource_poll_ticks.store(0, Ordering::Release);

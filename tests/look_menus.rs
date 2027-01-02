@@ -1,7 +1,7 @@
 //! Where the looks open a menu, and how the Windows look opens an entry's own
 //! menu beside the first one, as WinUI does: once the pointer has rested on the
 //! entry, at once by a click or a key, and on the entry's other side where there
-//! is no room for it.
+//! is no room for it. A menu opens in its place from within a popup too.
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
 use i_slint_core::items::AccessibleRole;
@@ -13,15 +13,19 @@ use slint::platform::{
 };
 use std::{cell::Cell, ops::ControlFlow, rc::Rc, time::Duration};
 
+#[path = "../src/popup_place.rs"]
+mod popup_place;
+
 /// The window of `look_menus.slint` in one look.
 macro_rules! look {
     // A `literal` would reach Slint's macro as a group, which it can't read.
-    ($look:ident, $folder:tt) => {
+    ($look:ident, $folder:tt $(, $global:ident from $file:tt)?) => {
         mod $look {
             slint::slint! {
                 #[edition = "1.19"]
                 #[library_path(look) = $folder]
-                export { Menus } from "look_menus.slint";
+                export { Menus, PopupMenuSpace } from "look_menus.slint";
+                $(export { $global } from $file;)?
             }
         }
     };
@@ -29,6 +33,7 @@ macro_rules! look {
 
 look!(flectar, "ui/looks/flectar");
 look!(windows, "ui/looks/windows");
+look!(apple, "ui/looks/apple", SystemMenus from "@look/system-menu.slint");
 look!(material, "ui/looks/material");
 
 const FIRST: [&str; 5] = ["Reply", "Move to", "Archive", "Copy to", "Star"];
@@ -158,11 +163,14 @@ fn point(window: &slint::Window, label: &str) -> slint::LogicalPosition {
     position
 }
 
-fn click(window: &slint::Window, label: &str) {
-    let position = point(window, label);
-    let button = PointerEventButton::Left;
+fn click_at(window: &slint::Window, position: slint::LogicalPosition, button: PointerEventButton) {
+    send(window, WindowEvent::PointerMoved { position });
     send(window, WindowEvent::PointerPressed { position, button });
     send(window, WindowEvent::PointerReleased { position, button });
+}
+
+fn click(window: &slint::Window, label: &str) {
+    click_at(window, point(window, label), PointerEventButton::Left);
 }
 
 /// Shows a look's window at a size.
@@ -424,24 +432,25 @@ fn a_menu_moves_into_the_window() {
     assert_eq!(card(window, "Message").right, 390.0);
 }
 
+/// Opens the popup in a look's window, which tells the menus in it where that is.
+macro_rules! open_in_popup {
+    ($look:ident) => {{
+        let ui = show!($look, 800, 600);
+        ui.global::<$look::PopupMenuSpace>()
+            .on_popup_place(popup_place::on_top(&ui));
+        ui.invoke_open_in_popup();
+        ui
+    }};
+}
+
 /// A menu's button in a popup says where it is in that popup.
 #[test]
 fn a_menu_in_a_popup_opens_under_its_button() {
     macro_rules! opens {
         ($look:ident) => {{
-            let ui = show!($look, 800, 600);
-            ui.invoke_open_in_popup();
+            let ui = open_in_popup!($look);
             let position = slint::LogicalPosition::new(230.0, 190.0);
-            let button = PointerEventButton::Left;
-            send(ui.window(), WindowEvent::PointerMoved { position });
-            send(
-                ui.window(),
-                WindowEvent::PointerPressed { position, button },
-            );
-            send(
-                ui.window(),
-                WindowEvent::PointerReleased { position, button },
-            );
+            click_at(ui.window(), position, PointerEventButton::Left);
             let card = card(ui.window(), "In a popup");
             assert_eq!((card.left, card.top), (220.0, 208.0), stringify!($look));
         }};
@@ -449,4 +458,45 @@ fn a_menu_in_a_popup_opens_under_its_button() {
     std::thread::spawn(|| opens!(flectar)).join().unwrap();
     std::thread::spawn(|| opens!(windows)).join().unwrap();
     std::thread::spawn(|| opens!(material)).join().unwrap();
+}
+
+/// On the popup's text.
+const AT_THE_TEXT: slint::LogicalPosition = slint::LogicalPosition::new(270.0, 238.0);
+
+#[test]
+fn a_right_click_in_a_popup_opens_a_menu_at_the_pointer() {
+    macro_rules! opens {
+        ($look:ident) => {{
+            let ui = open_in_popup!($look);
+            click_at(ui.window(), AT_THE_TEXT, PointerEventButton::Right);
+            let copy = entry(ui.window(), "Copy");
+            let (right, down) = (copy.left - AT_THE_TEXT.x, copy.top - AT_THE_TEXT.y);
+            assert!(
+                (0.0..=24.0).contains(&right) && (0.0..=24.0).contains(&down),
+                "{}: {copy:?}",
+                stringify!($look)
+            );
+        }};
+    }
+    std::thread::spawn(|| opens!(flectar)).join().unwrap();
+    std::thread::spawn(|| opens!(windows)).join().unwrap();
+    std::thread::spawn(|| opens!(material)).join().unwrap();
+}
+
+/// The system's own menu goes by the window.
+#[test]
+fn a_menu_of_the_system_opens_at_the_pointer_in_a_popup() {
+    let ui = open_in_popup!(apple);
+    let menus = ui.global::<apple::SystemMenus>();
+    let asked = Rc::new(Cell::new((0.0, 0.0)));
+    menus.set_live(true);
+    menus.on_show({
+        let asked = asked.clone();
+        move |request| {
+            asked.set((request.x, request.y));
+            slint::ModelRc::default()
+        }
+    });
+    click_at(ui.window(), AT_THE_TEXT, PointerEventButton::Right);
+    assert_eq!(asked.get(), (AT_THE_TEXT.x, AT_THE_TEXT.y));
 }

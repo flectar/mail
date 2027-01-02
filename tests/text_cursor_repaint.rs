@@ -1,6 +1,7 @@
 //! Writing repaints what changed. The composer keeps an input that shows
 //! nothing over the text it draws itself, and each letter and each blink of
 //! the cursor used to repaint the window under all of it.
+use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -132,6 +133,41 @@ impl Screen {
         }
     }
 
+    /// How often the cursor changes in two seconds.
+    fn blinks(&self) -> usize {
+        (0..8).filter(|_| self.wait(250).is_some()).count()
+    }
+
+    /// Writes a letter, and holds the cursor once that has hidden.
+    fn holds_the_cursor(&self) {
+        let window = WindowInner::from_pub(self.window.window());
+        self.key("b");
+        self.wait(1);
+        let hides = (0..20).any(|_| self.wait(50).is_some());
+        assert!(hides, "it doesn't blink");
+        window.hold_text_cursor(true);
+        assert!(self.wait(1).is_some(), "it doesn't show at once");
+        assert_eq!(self.blinks(), 0, "it blinks in the magnifier");
+        window.hold_text_cursor(false);
+        assert_eq!(self.wait(250), None, "it goes with the magnifier");
+        assert_eq!(self.blinks(), 4);
+
+        // On a busy phone a finger is held for long enough just as the cursor
+        // is due to blink.
+        self.key("c");
+        for _ in 0..3 {
+            self.wait(1);
+        }
+        let shown = self.pixels.borrow().clone();
+        slint::Timer::single_shot(Duration::from_millis(400), {
+            let window = self.window.clone();
+            move || WindowInner::from_pub(window.window()).hold_text_cursor(true)
+        });
+        self.wait(600);
+        assert!(*self.pixels.borrow() == shown, "it hides in the magnifier");
+        assert_eq!(self.blinks(), 0);
+    }
+
     fn key(&self, text: impl Into<SharedString>) {
         let text = text.into();
         self.window
@@ -251,6 +287,35 @@ fn only_the_input_with_the_focus_blinks_and_not_for_ever() {
     for _ in 0..20 {
         assert_eq!(screen.wait(250), None, "the window still repaints");
     }
+}
+
+/// A phone's magnifier shows the letters at the cursor, and that too.
+#[test]
+fn a_cursor_in_a_magnifier_stays() {
+    let screen = Screen::new();
+    let ui = Inputs::new().unwrap();
+    ui.show().unwrap();
+    screen.key(Key::Tab);
+    screen.settle();
+    screen.holds_the_cursor();
+}
+
+#[test]
+fn a_caret_in_a_magnifier_stays() {
+    let screen = Screen::new();
+    let ui = Composer::new().unwrap();
+    let motion = ui.global::<MotionSettings>();
+    motion.set_enabled(false);
+    motion.on_cursor_is_held({
+        let window = screen.window.clone();
+        move || WindowInner::from_pub(window.window()).text_cursor_is_held()
+    });
+    ui.show().unwrap();
+    ui.invoke_write();
+    screen.settle();
+    screen.key("a");
+    screen.settle();
+    screen.holds_the_cursor();
 }
 
 #[test]

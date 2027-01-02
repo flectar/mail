@@ -10,7 +10,7 @@ export component SidebarCount inherits Text {
     // the weight of the row's label.
     in property <string> tone;
 
-    color: root.tone == "accent" ? M3.on-secondary-container : M3.on-surface-variant;
+    color: root.tone == "accent" ? M3.on-chosen : M3.on-surface-variant;
     font-size: TypeScale.body;
     font-weight: root.tone == "accent" ? 700 : 500;
     horizontal-alignment: right;

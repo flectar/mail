@@ -36,6 +36,10 @@ i-slint-renderer-software = { path = "../../../crates/i-slint-renderer-software"
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
 fontique = { path = "../../../crates/fontique" }
+# Parley 0.12 looks up the tracking of Apple's system font by the size in
+# physical pixels; see patches/parley/README.md.
+parley = { path = "../../../crates/parley" }
+parley_engine = { path = "../../../crates/parley_engine" }
 # Vello drops Calibri's letters on the GPU; see patches/vello/README.md.
 vello = { path = "../../../crates/vello" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy; see

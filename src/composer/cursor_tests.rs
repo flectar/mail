@@ -2,9 +2,12 @@
 use super::tests::{Setup, click_button, find_item, press_key, setup};
 use super::*;
 use i_slint_core::{
-    input::{FocusReason, InternalKeyEvent, KeyEventType},
+    animations::current_tick,
+    input::{FocusReason, InternalKeyEvent, KeyEventType, TouchPhase},
     item_tree::ItemRc,
     items::TextInput,
+    lengths::LogicalPoint,
+    platform::InternalEvent,
     window::WindowInner,
 };
 use slint::platform::{Key, WindowEvent};
@@ -112,6 +115,25 @@ impl Writing {
         self.top() + self.host.ui().get_editor_caret_y()
     }
 
+    /// A finger taps the line with the cursor, `x` from where its text starts. It did so `ago`.
+    fn tap(&self, x: f32, ago: Duration) {
+        let ui = self.host.ui();
+        let middle = ui.get_editor_caret_y() + ui.get_editor_caret_height() / 2.0;
+        // The page has a margin of 18 at the side of the text and of 14 above it.
+        let place = LogicalPoint::new(18.0 + x, 14.0 + middle);
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            self.host
+                .window()
+                .dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+                    id: 0,
+                    position: self.field.map_to_window(place),
+                    phase,
+                    event_time: Some(current_tick() - ago),
+                    history: Default::default(),
+                }));
+        }
+    }
+
     /// Drops as many pictures on the message as `count` says.
     fn drop_pictures(&self, count: usize) {
         let folder = self._setup._dir.path();
@@ -161,6 +183,18 @@ impl Writing {
     fn revision(&self) -> u64 {
         self.session.document.borrow().revision()
     }
+}
+
+/// The text counts a finger's taps by when they were made, which its window tells.
+#[test]
+fn two_taps_select_a_word() {
+    let writing = Writing::new("one two three");
+    let last_letter = writing.host.ui().get_editor_caret_x() - 4.0;
+    for ago in [200, 100] {
+        writing.tap(last_letter, Duration::from_millis(ago));
+    }
+    writing.settle();
+    assert_eq!(writing.cursor(), (8, 13));
 }
 
 #[test]

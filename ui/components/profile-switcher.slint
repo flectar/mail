@@ -1,7 +1,7 @@
 import { LayoutMetrics } from "../design-system.slint";
 import { MailProfileRow } from "../models.slint";
 import { ProfilePalette } from "profile-controls.slint";
-import { Icons } from "../look.slint";
+import { Icons, MenuButtonFace } from "../look.slint";
 import { MenuButton } from "menu-button.slint";
 import { PopupMenuEntry } from "popup-menu.slint";
 
@@ -39,6 +39,8 @@ export component ProfileSwitcher inherits Rectangle {
     in property <bool> fill-width: false;
     // Touch-sized rows in the menu, as on phones.
     in property <bool> compact: false;
+    // The width that shows "All accounts", also while a profile is chosen.
+    out property <length> all-width: all-face.content-width();
     callback choose(string);
     callback create-profile();
     callback manage-profiles();
@@ -48,6 +50,12 @@ export component ProfileSwitcher inherits Rectangle {
     // Only a profile's own name may be too long for it.
     width: root.fill-width ? root.widest : root.all ? button.content-width : min(root.widest, button.content-width);
     height: LayoutMetrics.medium-control-height;
+
+    all-face := MenuButtonFace {
+        visible: false;
+        text: @tr("All accounts");
+        on-bar: button.on-bar;
+    }
 
     button := MenuButton {
         width: parent.width;

@@ -883,6 +883,13 @@ pub struct Touch {
     pub force: Option<Force>,
     /// Unique identifier of a finger.
     pub id: u64,
+    /// When the finger did so. A busy application gets to that later.
+    ///
+    /// ## Platform-specific
+    ///
+    /// - Only exists on **iOS**.
+    #[cfg(ios_platform)]
+    pub time: Instant,
 }
 
 /// Describes the force of a touch event
