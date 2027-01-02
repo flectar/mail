@@ -1433,7 +1433,9 @@ fn downsampled_images_keep_intrinsic_layout_and_background_scale() {
         original.write_to(&mut bytes, format).unwrap();
         provider.deliver("large", bytes.get_ref().clone());
         provider.deliver("background", bytes.into_inner());
+        assert!(!r.has_large_pictures());
         let frame = r.render_cpu_if_needed(700, 700, 1.0).unwrap().unwrap();
+        assert!(r.has_large_pictures());
         let doc = &r.email.as_ref().unwrap().document;
         let node = doc
             .get_node(doc.get_element_by_id("natural").unwrap())

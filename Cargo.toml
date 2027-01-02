@@ -510,6 +510,11 @@ rmcp = { version = "3.10", default-features = false, features = ["server", "tran
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
 
+# Runs on the main thread, where a Mac makes its windows.
+[[test]]
+name = "redraws_on_a_mac"
+harness = false
+
 [build-dependencies]
 cc = "1"
 cfg_aliases = "0.2"

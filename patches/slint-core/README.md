@@ -443,6 +443,24 @@ the frame in one go, so a handler came too late to see what had the focus. A
 window that is resized from a change handler, or while its properties are
 evaluated, leaves the handlers for the next round, and none runs inside itself.
 
+`0078-undo-behind-the-end-of-a-password.patch` puts the cursor where the text
+changed as an edit is undone or redone. It went to where it was before the edit,
+which is behind the end of the text after a selection was typed over, and a
+password field that counts its dots up to there failed. The places are those of
+[slint#15494](https://github.com/slint-ui/slint/pull/15494), merged on 12 December
+2026 and not in 1.19.1, whose new shortcuts aren't here. Drop it with the Slint
+release that has them.
+
+`0079-a-new-edit-ends-redo.patch` forgets what could be redone once the text is
+edited. The place of an undone edit could be gone by then, and Redo failed there.
+Slint's main branch doesn't have this on 1 January 2027.
+
+`0082-a-selection-behind-a-composed-word.patch` works out where a selection made
+backwards ends while a word is composed at its start. The word wasn't counted
+in, so the place was too far in front, and a password field that counts its dots
+up to there failed within a letter of the word. Slint's main branch counts like
+that on 1 January 2027.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -475,7 +493,8 @@ and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, tells
 how long ago a press was and which input it is on, asks the application where
 the text is that it draws itself, places each end of a selection beside its own
-letter, pastes a line without its line break and a password without any, asks
+letter, pastes a line without its line break and a password without any, keeps
+the cursor in the text as an edit is undone, ends Redo with a new edit, asks
 the font for emoji first for an emoji and glides after a touchpad as other apps
 do (the times of patch 0032 can go before that, once a release has slint#15678
 and its winit backend passes the time, which master doesn't yet, and GTK's
