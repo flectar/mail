@@ -4318,3 +4318,89 @@ fn table_calc_survives_restyle() {
     doc.resolve(0.0);
     close(node(&doc, ".t").final_layout().margin.left, 108.0);
 }
+
+#[test]
+fn z_index_box_is_clipped_by_overflow_hidden_and_rounded_corners() {
+    // Issue #2233: a box with position: relative and z-index inside an
+    // overflow: hidden ancestor must be clipped to the ancestor's padding box
+    // and rounded corners.
+    let mut doc = document(
+        "<div style='overflow:hidden;width:200px;height:30px;background:rgb(221,221,221)'>
+           <div style='position:relative;z-index:1;width:150px;height:60px;background:rgb(204,51,51)'></div>
+         </div>",
+    );
+    let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, &mut doc, 1.0, 400, 300, 0, 0),
+        400,
+        300,
+    );
+    let red = [204, 51, 51, 255];
+    let (top, bottom) = rows_with(&pixels, red).expect("red box should be visible inside outer");
+    assert!(
+        bottom - top <= 31,
+        "z-indexed child overflowed its 30px overflow:hidden parent (red rows {top}..={bottom})"
+    );
+
+    // Rounded corners on the overflow: hidden ancestor must also clip the z-indexed child.
+    let mut rounded = document(
+        "<div style='overflow:hidden;width:100px;height:100px;border-radius:40px;background:rgb(255,255,255)'>
+           <div style='position:relative;z-index:1;width:100px;height:100px;background:rgb(204,51,51)'></div>
+         </div>",
+    );
+    let rounded_pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, &mut rounded, 1.0, 200, 200, 0, 0),
+        200,
+        200,
+    );
+    let outer_loc = node(&rounded, "div").final_layout().location;
+    let corner_x = outer_loc.x as usize + 2;
+    let corner_y = outer_loc.y as usize + 2;
+    let center_x = outer_loc.x as usize + 50;
+    let center_y = outer_loc.y as usize + 50;
+    let rows = rounded_pixels.as_chunks::<4>().0;
+    assert_eq!(rows[center_y * 200 + center_x], red, "center should be red");
+    assert_ne!(
+        rows[corner_y * 200 + corner_x],
+        red,
+        "rounded corner should clip the z-indexed child"
+    );
+
+    // A position: absolute; z-index: 1 box whose containing block is outside a
+    // non-positioned overflow: hidden ancestor must NOT be clipped by it.
+    let mut escaped = document(
+        "<div style='overflow:hidden;width:200px;height:30px;background:rgb(221,221,221)'>
+           <div style='position:absolute;top:0;left:0;z-index:1;width:150px;height:60px;background:rgb(204,51,51)'></div>
+         </div>",
+    );
+    let escaped_pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, &mut escaped, 1.0, 400, 300, 0, 0),
+        400,
+        300,
+    );
+    let (esc_top, esc_bottom) =
+        rows_with(&escaped_pixels, red).expect("absolute child should be visible");
+    assert!(
+        esc_bottom - esc_top >= 55,
+        "absolute child whose containing block is outside overflow:hidden should not be clipped (red rows {esc_top}..={esc_bottom})"
+    );
+
+    // Negative z-index inside an overflow: hidden box is also clipped.
+    let mut neg_z = document(
+        "<div style='position:relative;z-index:0'>
+           <div style='overflow:hidden;width:200px;height:30px'>
+             <div style='position:relative;z-index:-1;width:150px;height:60px;background:rgb(204,51,51)'></div>
+           </div>
+         </div>",
+    );
+    let neg_pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| blitz_paint::paint_scene(scene, &mut neg_z, 1.0, 400, 300, 0, 0),
+        400,
+        300,
+    );
+    let (neg_top, neg_bottom) =
+        rows_with(&neg_pixels, red).expect("negative z-index child should be visible");
+    assert!(
+        neg_bottom - neg_top <= 31,
+        "negative z-index child overflowed its 30px overflow:hidden parent (red rows {neg_top}..={neg_bottom})"
+    );
+}
