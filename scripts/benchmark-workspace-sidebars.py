@@ -19,6 +19,8 @@ def fixture(workspace, count):
     if workspace == "calendar":
         return [dict(
             id=i, account_id=i // 5, group_start=i % 5 == 0,
+            list_key="", list_others=False, list_start=False, list_closed=False,
+            heading_only=False,
             name=f"Calendar {i}", account_name=f"Account {i // 5}",
             email=f"account{i // 5}@example.com", owner_name="", owner_address="",
             whose=f"account{i // 5}@example.com", initials="AC", has_avatar=False, avatar_tone=0,

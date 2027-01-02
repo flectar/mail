@@ -37,6 +37,9 @@ pub struct GoogleCalendar {
     pub color: Option<String>,
     pub primary: bool,
     pub read_only: bool,
+    /// Someone else's: the user's role there isn't owner, even if they may
+    /// change its events.
+    pub shared_in: bool,
     /// Mirrors whether Google Calendar currently displays this calendar.
     pub selected: bool,
 }
@@ -164,6 +167,14 @@ pub fn reconcile_calendars(
             calendar.color.as_deref(),
             calendar.read_only,
             calendar.selected,
+        )?;
+        repo::caldav::set_calendar_rights(
+            conn,
+            id,
+            caldav::discovery::Rights {
+                writable: None,
+                shared_in: Some(calendar.shared_in),
+            },
         )?;
         if calendar.primary {
             primary_id.get_or_insert(id);
@@ -680,6 +691,7 @@ fn parse_calendar(value: &serde_json::Value) -> Option<GoogleCalendar> {
             .map(|color| calendar_colors::google_drawn(color).to_owned()),
         primary,
         read_only: !matches!(access_role, "owner" | "writer"),
+        shared_in: access_role != "owner",
         selected,
     })
 }
@@ -842,6 +854,7 @@ mod tests {
                 color: Some("#f6bf26".into()),
                 primary: false,
                 read_only: true,
+                shared_in: true,
                 selected: true,
             },
             GoogleCalendar {
@@ -850,6 +863,7 @@ mod tests {
                 color: Some("#4285f4".into()),
                 primary: true,
                 read_only: false,
+                shared_in: false,
                 selected: true,
             },
         ];
@@ -898,6 +912,7 @@ mod tests {
                 color: None,
                 primary: true,
                 read_only: false,
+                shared_in: false,
                 selected: true,
             },
             GoogleCalendar {
@@ -906,6 +921,7 @@ mod tests {
                 color: None,
                 primary: false,
                 read_only: false,
+                shared_in: false,
                 selected: true,
             },
         ];
@@ -921,6 +937,33 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(kept.connection_id, shared.id);
+    }
+
+    /// A calendar stored before the app kept whose it is learns that from the
+    /// next list, and follows when the user's role changes.
+    #[test]
+    fn a_calendar_is_the_users_own_only_as_its_owner() {
+        let conn = crate::db::testutil::calendar_conn();
+        let connection = repo::caldav::tests::add_connection(
+            &conn,
+            1,
+            crate::models::CalendarConnectionKind::Google,
+        );
+        let listed = |role: Option<&str>| {
+            let mut calendar = serde_json::json!({"id": "team@example.com"});
+            if let Some(role) = role {
+                calendar["accessRole"] = role.into();
+            }
+            let calendar = parse_calendar(&calendar).unwrap();
+            let stored = reconcile_calendars(&conn, &connection, &[calendar]).unwrap();
+            (stored[0].shared_in, stored[0].read_only)
+        };
+        assert_eq!(listed(Some("owner")), (false, false));
+        assert_eq!(listed(Some("writer")), (true, false));
+        assert_eq!(listed(Some("owner")), (false, false));
+        assert_eq!(listed(Some("reader")), (true, true));
+        assert_eq!(listed(Some("freeBusyReader")), (true, true));
+        assert_eq!(listed(None), (true, true));
     }
 
     /// Google's pages draw other colors than its API says, and a calendar

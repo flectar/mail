@@ -7149,6 +7149,14 @@ msgid "Subscriptions"
 msgstr ""
 
 #: ui/components/calendar.slint
+msgid "Other calendars"
+msgstr ""
+
+#: ui/components/calendar.slint
+msgid "My calendars"
+msgstr ""
+
+#: ui/components/calendar.slint
 msgid "Hide {}"
 msgstr ""
 

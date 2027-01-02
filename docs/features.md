@@ -1343,6 +1343,12 @@ Exchange calendars, and those whose server refuses the color, keep it on this
 device, whatever the server says later, until **Reset** there goes back to the
 server's color.
 
+In the calendar's sidebar, a Google account's calendars are in two lists: **My
+calendars** has those you own, and **Other calendars** the rest, such as holidays
+and those others share with you, even if you can edit them. Click a list's name
+to close or open it. A closed list hides no events, and stays closed the next
+time you start Flectar Mail.
+
 You can also subscribe to a calendar that is published on the web as a file,
 such as a team's games. Choose **Subscribe to a calendar…** in the calendar's
 **More calendar actions** menu, or in Settings → General → Reading → Calendar,
