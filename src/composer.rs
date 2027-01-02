@@ -309,6 +309,8 @@ pub(super) struct ComposeSession {
     /// An external editor process open for this message, while it runs.
     #[cfg(desktop)]
     external_editor: RefCell<Option<external_editor::Active>>,
+    /// It opens once the account's preferences are here.
+    external_editor_waits: Cell<bool>,
     /// A save of the external editor goes into the text right now.
     #[cfg(desktop)]
     takes_external_save: Cell<bool>,
@@ -1553,6 +1555,7 @@ impl Composers {
             plain_as_original: Cell::new(false),
             #[cfg(desktop)]
             external_editor: RefCell::default(),
+            external_editor_waits: Cell::default(),
             #[cfg(desktop)]
             takes_external_save: Cell::new(false),
             disposed: Cell::new(false),
@@ -6691,6 +6694,7 @@ impl ComposeSession {
             }
             session.preferences_loading.set(false);
             session.apply_preferences(account_id, result);
+            session.open_waiting_external_editor();
             session.take_reply_step();
             if session.is_under_message() {
                 crate::quick_reply::replies_changed();

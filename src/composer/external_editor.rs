@@ -703,6 +703,11 @@ impl ComposeSession {
         {
             return;
         }
+        // The account's signature would come too late for the file.
+        if self.preferences_loading.get() {
+            self.external_editor_waits.set(true);
+            return;
+        }
         let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
             return;
         };
@@ -815,6 +820,13 @@ impl ComposeSession {
                 active.last_text.clone(),
             ))
             .abort_handle();
+    }
+
+    /// The account's preferences are here, or couldn't be read.
+    pub(super) fn open_waiting_external_editor(self: &Rc<Self>) {
+        if self.external_editor_waits.take() {
+            self.open_external_editor();
+        }
     }
 
     #[cfg(mobile)]
@@ -1745,5 +1757,32 @@ mod tests {
         pump_until(&setup._runtime, &events, || !ui.get_external_editor_open());
         assert_eq!(ui.get_body().as_str(), "Again");
         assert!(!file.exists());
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn the_editor_waits_for_the_accounts_signature() {
+        let (setup, _events) = super::super::tests::setup_that_waits();
+        let app = &setup.app;
+        app.invoke_open_compose("".into());
+        let session = setup.composers.in_app().unwrap();
+        let ui = app.global::<ComposerUi>();
+        apply(app, "true %f");
+        session.preferences_loading.set(true);
+        ui.invoke_open_external_editor();
+        assert!(!ui.get_external_editor_open());
+
+        session.preferences_loading.set(false);
+        session
+            .signatures
+            .replace(vec![super::super::tests::signature("<div>Alex</div>")]);
+        session.choose_signature(1);
+        session.open_waiting_external_editor();
+        assert!(ui.get_external_editor_open());
+        let text = std::fs::read_to_string(file_of(&session)).unwrap();
+        assert!(text.contains("Alex"), "{text:?}");
+        ui.invoke_finish_external_editor();
+        session.open_waiting_external_editor();
+        assert!(!ui.get_external_editor_open());
     }
 }
