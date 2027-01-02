@@ -10,6 +10,8 @@ use slint::platform::{
 };
 use std::sync::mpsc;
 
+mod opened;
+
 pub(crate) struct Headless(pub(crate) Rc<MinimalSoftwareWindow>);
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {

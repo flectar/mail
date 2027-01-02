@@ -246,7 +246,8 @@ pub(super) fn close_all() {
 // ---- Opening and closing ----------------------------------------------------
 
 /// Open the list's conversation with row id `row_id` in a window of its own,
-/// or bring forward the window that shows it.
+/// or bring forward the window that shows it. An opened message's row opens
+/// its conversation at that message.
 fn open(row_id: i32) {
     let Some(windows) = registry() else {
         return;
@@ -258,14 +259,16 @@ fn open(row_id: i32) {
     if windows.state.borrow().core.is_none() {
         return;
     }
-    let (row, listed_in) = {
+    let (row, message, listed_in) = {
         let state = windows.state.borrow();
-        let Some(row) = state.messages.iter().find(|row| row.id == row_id).cloned() else {
+        let Some(row) = state.conversation_row(row_id).cloned() else {
             return;
         };
-        (row, state.listed_in())
+        let message = state.opened_threads.place(row_id);
+        let message = message.map(|(_, message)| i64::from(message));
+        (row, message, state.listed_in())
     };
-    open_row(&windows, row, listed_in, None, None);
+    open_row(&windows, row, listed_in, message, None);
 }
 
 /// A notification can name mail outside the list. Use its account's Inbox
@@ -291,8 +294,9 @@ pub(crate) fn open_notified(
     )
 }
 
-/// A second click in the list preserves the reader's selection. A notification
-/// selects its message, including a reply the reader hasn't loaded yet.
+/// A second click on a conversation preserves the reader's selection. An opened
+/// message in the list and a notification select theirs, including a reply the
+/// reader hasn't loaded yet.
 fn open_row(
     windows: &Rc<Windows>,
     row: MailMessage,
@@ -740,9 +744,10 @@ fn refresh_row(windows: &Windows, reader: &WindowReader) {
     if let Some(current) = current {
         let mut row = reader.row.borrow_mut();
         // The window stays with what it was opened from.
-        let (from_trash, archive_list) = (row.from_trash, row.archive_list);
+        let (from_trash, listed, archive_list) = (row.from_trash, row.listed, row.archive_list);
         row.update_from(current);
         row.from_trash = from_trash;
+        row.listed = listed;
         row.archive_list = archive_list;
     }
 }

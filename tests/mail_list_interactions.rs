@@ -45,6 +45,7 @@ slint::slint! {
         out property <length> offset: -pane.scroll-y;
         callback selected(int);
         callback row-action(int, string);
+        callback toggled(int);
         public function follow-layout() { pane.follow-layout(); }
         init => { MotionSettings.enabled = false; }
 
@@ -71,6 +72,7 @@ slint::slint! {
             accent: #5ca3ff;
             select_email(id) => { root.selected(id); }
             message_action_for_email(id, action) => { root.row-action(id, action); }
+            toggle_thread_expanded(id) => { root.toggled(id); }
         }
     }
 
@@ -80,12 +82,16 @@ slint::slint! {
         preferred-height: 480px;
         in-out property <[MailListEntry]> entries: [];
         out property <length> offset: -pane.scroll-y;
+        callback selected(int);
+        callback toggled(int);
         init => { MotionSettings.enabled = false; }
 
         pane := MailListPane {
             width: parent.width;
             height: parent.height;
             compact: true;
+            select_email(id) => { root.selected(id); }
+            toggle_thread_expanded(id) => { root.toggled(id); }
             list_entries: root.entries;
             surface: #18191a;
         }
@@ -2006,7 +2012,15 @@ fn a_rows_actions_work_in_a_table() {
         "the button acts on its row"
     );
     assert_eq!(list.opened.get(), -1);
-    click(window, x + width / 2.0, y + height / 2.0);
+    // The number beside the subject opens the conversation in the list.
+    let toggled = Rc::new(Cell::new(-1));
+    let target = toggled.clone();
+    list.ui.on_toggled(move |id| target.set(id));
+    let (number_x, number_y) = button_center(window, "Expand conversation");
+    click(window, number_x, number_y);
+    assert_eq!((toggled.get(), list.opened.get()), (7, -1));
+    let sender = bounds(&shown_text(window, "Ada Moss").expect("the sender"));
+    click(window, sender.0 + 4.0, sender.1 + sender.3 / 2.0);
     assert_eq!(list.opened.get(), 7, "a click on a cell opens the message");
 }
 
@@ -2363,4 +2377,91 @@ fn sent_mail_is_not_from_its_recipients() {
     choose(&list, "Columns");
     assert!(menu_entry(window, "Size").is_some());
     assert!(menu_entry(window, "Sender").is_none());
+}
+
+/// A row of a conversation of `count` messages, which came at ten.
+fn conversation(count: i32) -> EmailRow {
+    EmailRow {
+        id: 7,
+        sender: "Ana".into(),
+        subject: "Minutes".into(),
+        time: "10:00".into(),
+        message_count: count,
+        ..Default::default()
+    }
+}
+
+/// The number of messages stands before the time, which keeps its place. A
+/// click on it opens the conversation in the list and not in the reader.
+#[test]
+fn the_number_of_messages_opens_the_conversation_in_the_list() {
+    let list = desktop_list(conversation(1));
+    let window = list.ui.window();
+    let toggled = Rc::new(RefCell::new(Vec::new()));
+    let log = toggled.clone();
+    list.ui.on_toggled(move |id| log.borrow_mut().push(id));
+    let button = |label: &str| labelled(window, label, Some(AccessibleRole::Button));
+    assert!(button("Expand conversation").is_none());
+    let time = |case: &str| {
+        let time = shown_text(window, "10:00").unwrap_or_else(|| panic!("no time, {case}"));
+        let (x, _, width, _) = bounds(&time);
+        x + width
+    };
+    let alone = time("one message");
+
+    for count in [2, 48, 120] {
+        show_row(&list.ui, conversation(count));
+        settle(&list.window, Duration::ZERO);
+        assert_eq!(time("more messages"), alone, "{count} messages");
+        let (x, y, width, height) = bounds(&button("Expand conversation").unwrap());
+        assert!(x + width <= alone, "{count} messages");
+        list.opened.set(-1);
+        click(window, x + width / 2.0, y + height / 2.0);
+        assert_eq!(toggled.take(), [7], "{count} messages");
+        assert_eq!(list.opened.get(), -1, "{count} messages");
+        hover(window, 0.0, 0.0);
+    }
+
+    // The unsent messages that Drafts counts have no list to open.
+    let mut drafts = conversation(3);
+    drafts.counts_unsent = true;
+    show_row(&list.ui, drafts);
+    settle(&list.window, Duration::ZERO);
+    assert!(shown_text(window, "3").is_some());
+    assert!(button("Expand conversation").is_none());
+}
+
+/// A finger finds the small number, and opens the message beside it.
+#[test]
+fn a_finger_finds_the_number_of_messages() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+    let ui = PhoneListHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(397, 480));
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    ui.on_toggled(move |id| log.borrow_mut().push(("toggled", id)));
+    let log = calls.clone();
+    ui.on_selected(move |id| log.borrow_mut().push(("opened", id)));
+    ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
+        email: conversation(3),
+        ..Default::default()
+    }])));
+    ui.show().unwrap();
+    settle(&window, Duration::ZERO);
+    let number = labelled(
+        ui.window(),
+        "Expand conversation",
+        Some(AccessibleRole::Button),
+    );
+    let (x, y, width, height) = bounds(&number.unwrap());
+    assert!(width < 44.0 && height < 44.0);
+    let (row_x, row_y, _, row_height) = bounds(&with_id(ui.window(), "mail-row-7").unwrap());
+    let middle = (x + width / 2.0, y + height / 2.0);
+    for (by_x, by_y) in [(0.0, 0.0), (-20.0, 0.0), (20.0, 0.0), (0.0, 20.0)] {
+        click(ui.window(), middle.0 + by_x, middle.1 + by_y);
+        assert_eq!(calls.take(), [("toggled", 7)], "{by_x}, {by_y}");
+    }
+    click(ui.window(), row_x + 120.0, row_y + row_height - 8.0);
+    assert_eq!(calls.take(), [("opened", 7)]);
 }

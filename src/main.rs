@@ -166,6 +166,7 @@ pub use privacy_consent::PrivacyConsent;
 mod oauth_browser;
 mod older_encryption;
 mod open_messages;
+mod opened_threads;
 pub mod pdf_preview;
 mod photo_shrink;
 mod plain_text_view;
@@ -318,8 +319,8 @@ use mail::{
     MailTarget, MailboxEntry, SidebarBadges, display_preview, preview_document,
 };
 use mail_groups::{
-    MailGroupState, earlier_entry, mail_group_key, mail_list_entry_key, project_mail_list,
-    same_mail_list_entry, server_only_entry,
+    MailGroupState, add_opened_messages, earlier_entry, mail_group_key, mail_list_entry_key,
+    project_mail_list, same_mail_list_entry, server_only_entry,
 };
 use mail_render_projection::*;
 use mail_scope::{Scope, StandardMailbox, accounts_to_check, spans_accounts};
@@ -761,6 +762,8 @@ struct InboxState {
     email_rows: Rc<VecModel<EmailRow>>,
     mail_list_entries: Rc<VecModel<MailListEntry>>,
     mail_groups: MailGroupState,
+    opened_threads: opened_threads::OpenedThreads,
+    opened_reads: Option<opened_threads::Reads>,
     mailboxes: Vec<MailboxEntry>,
     unified_mailboxes: Vec<MailboxEntry>,
     sidebar_badges: SidebarBadges,
@@ -920,7 +923,7 @@ fn dragged_mail(state: &InboxState, message_id: i32, account_id: i32) -> MailDra
     let items = mail_operation_ids(&state.messages, &state.checked_ids, message_id)
         .into_iter()
         .map(|id| {
-            let message = state.messages.iter().find(|message| message.id == id);
+            let message = state.listed_row(id);
             leaves |= message.is_none_or(|message| message.rights.remove || message.rights.unsent);
             MailDragItem {
                 message_id: id,
@@ -947,10 +950,7 @@ fn dragged_rows(state: &InboxState, payload: &MailDragPayload) -> Vec<(MailTarge
         .items
         .iter()
         .filter_map(|item| {
-            let message = state
-                .messages
-                .iter()
-                .find(|message| message.id == item.message_id)?;
+            let message = state.listed_row(item.message_id)?;
             let folder = listed_folder(state, message.account_id, listed_in);
             Some((MailTarget::of(message)?, folder))
         })
@@ -1030,9 +1030,7 @@ fn action_targets(
     let mut messages = Vec::new();
     for id in mail_operation_ids(&state.messages, &state.checked_ids, trigger_id) {
         match state
-            .messages
-            .iter()
-            .find(|message| message.id == id)
+            .listed_row(id)
             .filter(|message| takes(message))
             .and_then(MailTarget::of)
         {
@@ -1482,10 +1480,7 @@ fn resolve_mail_drop(
     // Of a selection that reaches past the loaded rows, other mail may go.
     let mut any_goes = payload.past_loaded;
     let moves = payload.items.iter().map(|item| {
-        let row = state
-            .messages
-            .iter()
-            .find(|message| message.id == item.message_id);
+        let row = state.listed_row(item.message_id);
         let there = row.and_then(MailTarget::of).is_some_and(|mail| {
             let filed = payload.filed.get();
             filed.is_some_and(|filed| {
@@ -1602,10 +1597,10 @@ fn perform_mail_drop(
             target_account_id,
             target_folder_id,
         )?;
-        let dragged = state
-            .messages
+        let dragged = payload
+            .items
             .iter()
-            .filter(|row| payload.items.iter().any(|item| item.message_id == row.id));
+            .filter_map(|item| state.listed_row(item.message_id));
         let there = payload.filed.get().map(|filed| {
             let folder_id = i64::from(target_folder_id);
             filed.held(&state, dragged, target_scope, folder_id)
@@ -1659,6 +1654,7 @@ fn apply_mail_grouping(
         state.pending_selection_opens = false;
         state.restore_thread_message = None;
         state.mail_groups.clear();
+        state.opened_threads.clear();
         state.page = 1;
         state.next_cursor = None;
         state.selected_id = None;
@@ -1679,6 +1675,39 @@ fn apply_mail_grouping(
         app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
     }
     true
+}
+
+/// Opens the row that is clicked in the list or that its keys go to.
+fn handle_row_clicks(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let (weak, inbox, runtime) = (app.as_weak(), Rc::clone(state), runtime.clone());
+    app.on_select_email(move |id| {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        let opened = {
+            let mut state = inbox.borrow_mut();
+            state.reopen_id = None;
+            state.opened_threads.marked = None;
+            state.opened_threads.place(id)
+        };
+        // Opening another message ends the wait for the one before, which
+        // stays unread.
+        read_marking::cancel();
+        let result = match opened {
+            Some(place) => opened_threads::select(&app, &inbox, &runtime, place),
+            None => select_message(&app, &inbox, &runtime, id),
+        };
+        match result {
+            Ok(_) => app.invoke_mark_opened(id),
+            Err(error) => {
+                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
+            }
+        }
+    });
 }
 
 fn perform_mail_list_action(
@@ -1706,7 +1735,7 @@ fn perform_mail_list_action(
         let operations = ids
             .into_iter()
             .filter_map(|id| {
-                let Some(message) = state.messages.iter().find(|message| message.id == id) else {
+                let Some(message) = state.listed_row(id) else {
                     return Some(Err("message is no longer available".to_owned()));
                 };
                 if needs_roles && Some(message.account_id) == local_mail {
@@ -1872,6 +1901,8 @@ impl InboxState {
             email_rows: Rc::new(VecModel::default()),
             mail_list_entries: Rc::new(VecModel::default()),
             mail_groups: MailGroupState::default(),
+            opened_threads: opened_threads::OpenedThreads::default(),
+            opened_reads: None,
             scope: Scope::UNIFIED_INBOX,
             query: String::new(),
             search_filter: "All mail".to_owned(),
@@ -3264,6 +3295,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
     mail_work::register(&app, &state, &runtime);
+    opened_threads::register(&app, &state, &runtime);
     move_picker::register(&app, &state, &runtime);
     files_controller::register(
         &app,
@@ -3296,8 +3328,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_for_limits = app.as_weak();
     let state_for_limits = Rc::clone(&state);
     app.global::<MailLimitsUi>().on_refused(move |id, action| {
-        let lacks = |row: &MailMessage| row.id == id && row.drafts_lack(&action);
-        if state_for_limits.borrow().messages.iter().any(lacks) {
+        let lacks = |row: &MailMessage| row.drafts_lack(&action);
+        if state_for_limits.borrow().listed_row(id).is_some_and(lacks) {
             return;
         }
         if let Some(app) = app_for_limits.upgrade() {
@@ -5595,7 +5627,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && !mail_work::actions_pending(&mail_update_state.borrow())
             && !mail_work::loading(&mail_update_state.borrow())
         {
-            let (using_core, core, scope, query, start, limit, open) = {
+            let (using_core, core, scope, query, start, limit, open, opened) = {
                 let state = mail_update_state.borrow();
                 (
                     state.using_core,
@@ -5605,6 +5637,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     state.window_start,
                     mail_work::refresh_limit(mail_work::loaded_rows(&state), &state.query),
                     kept_conversation(&state),
+                    state.opened_threads.to_read(&state.messages),
                 )
             };
             if using_core && let Some(core) = core {
@@ -5613,7 +5646,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let view_generation = mail_work::generation(&mail_update_state.borrow());
                 let updates = mail_list_tx_for_core.clone();
                 mail_update_runtime.spawn(async move {
-                    let result = core.refresh_page(scope, &query, start, limit, open).await;
+                    let mut result = core.refresh_page(scope, &query, start, limit, open).await;
+                    if let Ok(page) = result.as_mut() {
+                        core.read_opened_along(page, opened).await;
+                    }
                     let _ = updates
                         .send(MailListUpdate {
                             view_generation,
@@ -8193,7 +8229,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let row = selected_row(&state_for_label.borrow()).cloned();
+        let row = state_for_label.borrow().marked_row().cloned();
         let result = label_operations(row.as_ref(), label_id, applied)
             .and_then(|operations| label_keys::enqueue(&state_for_label, operations));
         label_keys::show(&app, result);
@@ -8207,7 +8243,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            let row = selected_row(&state_for_save_label.borrow()).cloned();
+            let row = state_for_save_label.borrow().marked_row().cloned();
             save_mail_label(
                 &app,
                 &state_for_save_label,
@@ -9602,6 +9638,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.pending_selection_opens = false;
             state.restore_thread_message = None;
             state.mail_groups.clear();
+            state.opened_threads.clear();
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
@@ -9624,6 +9661,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let mut state = state_for_filter.borrow_mut();
             state.search_filter = filter.to_string();
             state.mail_groups.clear();
+            state.opened_threads.clear();
             state.page = 1;
             state.selected_id = None;
             state.clear_checks();
@@ -9670,6 +9708,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.pending_selection_opens = false;
             state.restore_thread_message = None;
             state.mail_groups.clear();
+            state.opened_threads.clear();
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
@@ -9756,6 +9795,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             state.pending_selection_opens = false;
             state.restore_thread_message = None;
             state.mail_groups.clear();
+            state.opened_threads.clear();
             state.page = 1;
             state.next_cursor = None;
             state.selected_id = None;
@@ -9925,24 +9965,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
-    let app_weak = app.as_weak();
-    let state_for_selection = Rc::clone(&state);
-    let runtime_for_selection = runtime.clone();
-    app.on_select_email(move |id| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        state_for_selection.borrow_mut().reopen_id = None;
-        // Opening another message ends the wait for the one before, which
-        // stays unread.
-        read_marking::cancel();
-        match select_message(&app, &state_for_selection, &runtime_for_selection, id) {
-            Ok(_) => app.invoke_mark_opened(id),
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Message load failed: {}", error));
-            }
-        }
-    });
+    handle_row_clicks(&app, &state, &runtime);
 
     let app_weak = app.as_weak();
     let state_for_marking = Rc::clone(&state);
@@ -9960,9 +9983,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .zip(state.core.clone())
                 .zip(
                     state
-                        .messages
-                        .iter()
-                        .find(|row| row.id == id && row.unread && row.rights.mark_read)
+                        .listed_row(id)
+                        .filter(|row| row.unread && row.rights.mark_read)
                         .and_then(MailTarget::of),
                 )
         };
@@ -9992,10 +10014,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         // Only a message still open when the wait ends counts as read.
         let state = Rc::downgrade(&state_for_marking);
         read_marking::after(delay, move || {
-            if state
-                .upgrade()
-                .is_some_and(|state| state.borrow().selected_id == Some(id))
-            {
+            if state.upgrade().is_some_and(|state| {
+                let state = state.borrow();
+                let open = state.marked_message().map(|message| message.id);
+                open.or(state.selected_id) == Some(id)
+            }) {
                 mark();
             }
         });

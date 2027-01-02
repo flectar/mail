@@ -167,7 +167,7 @@ impl Place {
 }
 
 /// List rows an inactive mail tab returns to, without message bodies, and
-/// the date groups it had collapsed.
+/// the date groups it had collapsed and the conversations it had opened.
 struct CachedRows {
     messages: Vec<MailMessage>,
     next_cursor: Option<MailCursor>,
@@ -176,6 +176,8 @@ struct CachedRows {
     /// Where `messages` start when the list's earlier rows aren't loaded.
     window_start: Option<MailCursor>,
     collapsed: HashSet<String>,
+    /// The conversations it had opened, and the message marked in one.
+    opened: crate::opened_threads::OpenedThreads,
 }
 
 struct Tab {
@@ -1025,14 +1027,16 @@ impl Tabs {
         id: i32,
     ) -> Option<(Place, MailTitle, CachedRows)> {
         let state = self.context.state.borrow();
-        let row = state.messages.iter().find(|row| row.id == id)?;
+        let row = state.conversation_row(id)?;
+        let message = state.opened_threads.place(id);
         let place = Place {
             location: Location::Mail {
                 scope: state.scope,
                 query: state.query.clone(),
                 filter: state.search_filter.clone(),
-                conversation: Some(id),
+                conversation: Some(row.id),
             },
+            thread_message: message.map(|(_, message)| message),
             account: Some(row.account_id),
             // The new tab's list starts where this one is.
             scroll: Scroll {
@@ -1047,7 +1051,9 @@ impl Tabs {
         } else {
             MailTitle::Text(row.subject.clone())
         };
-        Some((place, title, cached_rows(&state)))
+        let mut rows = cached_rows(&state);
+        rows.opened.marked = message;
+        Some((place, title, rows))
     }
 
     fn close(&self, id: i32) {
@@ -1449,6 +1455,7 @@ impl Tabs {
             };
             let rows = rows.filter(|rows| !lacks_details(rows));
             state.mail_groups.clear();
+            state.opened_threads.clear();
             state.page = 1;
             state.clear_checks();
             state.preview_closed = conversation.is_none();
@@ -1466,6 +1473,7 @@ impl Tabs {
                     state.list_order = rows.order;
                     state.window_start = rows.window_start;
                     state.mail_groups.collapsed = rows.collapsed;
+                    state.opened_threads = rows.opened;
                     state.selected_id = conversation;
                     state.pending_selection = None;
                     state.pending_selection_opens = false;
@@ -1503,7 +1511,10 @@ impl Tabs {
                 // it read like any opened conversation; returning to a tab does
                 // not.
                 Some(id) if shown && unseen => {
-                    app.invoke_select_email(id);
+                    // At the opened message the tab is for.
+                    let marked = context.state.borrow().opened_threads.marked;
+                    let message = marked.map(|(_, message)| crate::opened_threads::row_id(message));
+                    app.invoke_select_email(message.unwrap_or(id));
                     Ok(())
                 }
                 Some(id) if shown => select_message(app, &context.state, &context.runtime, id),
@@ -2052,6 +2063,7 @@ fn cached_rows(state: &InboxState) -> CachedRows {
         order: state.list_order,
         window_start: state.window_start,
         collapsed: state.mail_groups.collapsed.clone(),
+        opened: state.opened_threads.clone(),
     }
 }
 
@@ -3924,6 +3936,52 @@ mod tests {
             state.borrow().checked_ids.is_empty(),
             "the selection is cleared"
         );
+    }
+
+    /// A middle click on a message of a conversation opened in the list opens a
+    /// tab at that message, and only that one counts as opened there.
+    #[test]
+    fn a_message_opened_in_the_list_opens_in_a_tab_of_its_own() {
+        use crate::opened_threads::{OpenedThreads, row_id};
+        let (app, context, _dir, _) = headless();
+        let state = Rc::clone(&context.state);
+        let tabs = Tabs::new(&app, context);
+        let list = || {
+            let mut state = state.borrow_mut();
+            let mut row = mail::fixture_messages().remove(0);
+            row.id = 7;
+            row.message_count = 2;
+            let message = |id| MailMessage {
+                id: row_id(id),
+                message_id: Some(i64::from(id)),
+                ..MailMessage::default()
+            };
+            state.opened_threads = OpenedThreads::with(7, vec![message(69), message(70)]);
+            state.opened_threads.marked = Some((7, 70));
+            state.messages = vec![row];
+        };
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&opened);
+        app.on_select_email(move |id| log.borrow_mut().push(id));
+        for (row, message, selected) in [(row_id(69), Some(69), row_id(69)), (7, None, 7)] {
+            // Without a store of mail a tab that is left keeps no rows.
+            list();
+            tabs.open_conversation(row, false);
+            {
+                let strip = tabs.strip.borrow();
+                let tab = &strip.tabs[1];
+                assert_eq!(tab.place.thread_message, message);
+                let Location::Mail { conversation, .. } = tab.place.location else {
+                    panic!("no mail");
+                };
+                assert_eq!(conversation, Some(7));
+            }
+            tabs.activate(1);
+            assert_eq!(opened.take(), [selected]);
+            tabs.activate(0);
+            let first = tabs.strip.borrow().tabs[1].id;
+            tabs.close(first);
+        }
     }
 
     /// Ids of open conversations and of single messages are different ids:

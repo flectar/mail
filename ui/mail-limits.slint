@@ -21,8 +21,10 @@ export struct MailLimits {
 }
 
 export global MailLimitsUi {
-    // Of the conversation the reader shows.
+    // Of the conversation the reader shows, or of the message of it that is
+    // marked in the list.
     in property <MailLimits> selected;
+    in property <bool> selected-one-message;
     // Of the messages checked in the list: what none of them allows.
     in property <MailLimits> checked;
     // The Trash the list shows keeps its mail, so it can't be emptied.

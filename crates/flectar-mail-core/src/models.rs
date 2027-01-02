@@ -2350,7 +2350,37 @@ pub struct ThreadSummary {
     pub archivable: Archivable,
     /// Some of its mail is in Spam or from a blocked sender.
     pub unwanted: bool,
+    /// How many of its messages each kind of list is about.
+    #[serde(skip)]
+    pub listed: ShownCounts,
 }
+
+impl ThreadSummary {
+    /// How many messages the conversation has in a list about `mail`, or in
+    /// all where none of them is of that.
+    pub fn message_count_in(&self, mail: ShownMail) -> i64 {
+        match self.listed.0[mail as usize] {
+            0 => self.message_count,
+            count => count,
+        }
+    }
+}
+
+/// Which messages of a conversation a list is about: in Trash and the folders
+/// inside it those in Trash, in Spam alike, and everywhere else those in
+/// neither.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShownMail {
+    #[default]
+    Kept,
+    Trash,
+    Spam,
+}
+
+/// How many messages are of each [`ShownMail`], in its order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShownCounts(pub [i64; 3]);
 
 /// What the user may do with the mail of a list row, as the folders it is in
 /// and those it would go to say (see [`MailRights`]). A conversation allows

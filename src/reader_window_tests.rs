@@ -785,6 +785,34 @@ fn a_notification_selects_its_message_and_follows_the_lists_grouping() {
     }
 }
 
+/// A double click on a message of a conversation opened in the list shows that
+/// one in the conversation's window, which goes on to the next one clicked.
+#[test]
+fn a_message_opened_in_the_list_shows_in_the_conversation_s_window() {
+    let (inbox, events) = inbox_with_events();
+    add_answer(&inbox);
+    let row = list(&inbox, Scope::UNIFIED_INBOX);
+    let opened = crate::mail::OpenedRow::of(&row).unwrap();
+    let messages = inbox.runtime.block_on(inbox.core.read_opened(&opened));
+    {
+        let mut state = inbox.state.borrow_mut();
+        state.opened_threads = opened_threads::OpenedThreads::with(row.id, messages.unwrap());
+        state.messages = vec![row];
+    }
+    let windows = inbox.app.global::<ReaderWindows>();
+    for message in [1, 5] {
+        windows.invoke_open(opened_threads::row_id(message));
+        assert_eq!(reader_window::open_windows(), 1);
+        until(&inbox, &events, || {
+            reader_window::shown_conversation_message(1) == Some(i64::from(message))
+        });
+    }
+    // A double click on the conversation leaves it at the message it shows.
+    windows.invoke_open(1);
+    assert_eq!(reader_window::shown_conversation_message(1), Some(5));
+    window(1).invoke_request_close();
+}
+
 /// The star and the reminder above an open message are the conversation's as
 /// they are now. The reader loads a changed conversation again before the list
 /// has read the change, so its row is still the one from before (#1392).

@@ -4926,6 +4926,10 @@ msgid "Permanently delete the selected conversations from Trash?"
 msgstr ""
 
 #: ui/app.slint
+msgid "Permanently delete this message from Trash?"
+msgstr ""
+
+#: ui/app.slint
 #: ui/reader-window.slint
 msgid "Permanently delete this conversation from Trash?"
 msgstr ""
@@ -10465,6 +10469,14 @@ msgstr ""
 
 #: ui/components/theme-editor.slint
 msgid "Revert"
+msgstr ""
+
+#: ui/components/thread-count.slint
+msgid "Collapse conversation"
+msgstr ""
+
+#: ui/components/thread-count.slint
+msgid "Expand conversation"
 msgstr ""
 
 #: ui/components/time-field.slint
@@ -18687,6 +18699,10 @@ msgid "Profile: {}"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint
+msgid "Message {} of {}"
+msgstr ""
+
+#: ui/views/mail-list-pane.slint
 msgid "{} messages"
 msgstr ""
 
@@ -18706,10 +18722,6 @@ msgstr ""
 #: ui/views/mail-list-pane.slint
 msgctxt "conversation"
 msgid "Ignored"
-msgstr ""
-
-#: ui/views/mail-list-pane.slint
-msgid "{} messages in this conversation"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint

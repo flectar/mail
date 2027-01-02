@@ -342,7 +342,7 @@ impl Menus {
                 let app = front.main()?;
                 let windows = app.global::<ReaderWindows>();
                 let row = app.global::<MenuCommands>().get_cursor_row();
-                let row = if row >= 0 {
+                let row = if row != -1 {
                     row
                 } else {
                     front.reader()?;
@@ -351,7 +351,8 @@ impl Menus {
                         .upgrade()?
                         .try_borrow()
                         .ok()?
-                        .selected_id?
+                        .marked_row()?
+                        .id
                 };
                 when(windows.get_available(), move || {
                     app.global::<ReaderWindows>().invoke_open(row);
@@ -600,14 +601,14 @@ impl Menus {
             let mail = mail.try_borrow().ok()?;
             let cursor = app.global::<MenuCommands>().get_cursor_row();
             let checked = app.get_mail_selection_count() > 0;
-            let rows: Vec<_> = mail
-                .messages
-                .iter()
-                .filter(|row| match checked {
-                    true => mail.checked_ids.contains(&row.id),
-                    false => row.id == cursor,
-                })
-                .collect();
+            let rows: Vec<_> = match checked {
+                true => {
+                    let rows = mail.messages.iter();
+                    rows.filter(|row| mail.checked_ids.contains(&row.id))
+                        .collect()
+                }
+                false => mail.listed_row(cursor).into_iter().collect(),
+            };
             if let Some(first) = rows.first() {
                 let limits = match checked {
                     true => mail.selected_limits(),
@@ -671,7 +672,7 @@ impl Menus {
     }
 
     fn list_has_the_keys(&self, app: &AppWindow) -> bool {
-        app.global::<MenuCommands>().get_cursor_row() >= 0
+        app.global::<MenuCommands>().get_cursor_row() != -1
     }
 }
 

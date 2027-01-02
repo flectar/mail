@@ -449,7 +449,7 @@ pub(super) fn picker_rows_of(
     id: i32,
 ) -> Vec<MailMessage> {
     if source == "open" {
-        let Some(mut row) = crate::reader_host::row(state, reader) else {
+        let Some(mut row) = crate::reader_host::marked_row(state, reader) else {
             return Vec::new();
         };
         // A draft shown outside Drafts moves by itself, not with the mail
@@ -468,7 +468,7 @@ pub(super) fn picker_rows_of(
     let state = state.borrow();
     picker_ids(&state, source, id)
         .iter()
-        .filter_map(|id| state.messages.iter().find(|message| message.id == *id))
+        .filter_map(|id| state.listed_row(*id))
         .cloned()
         .collect()
 }

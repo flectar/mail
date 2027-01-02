@@ -255,6 +255,7 @@ export struct ListAttachment {
 }
 
 export struct EmailRow {
+    // An opened message's is below -1: see `opened_threads::row_id`.
     id: int,
     account_id: int,
     account: string,
@@ -316,9 +317,9 @@ export struct EmailRow {
     checked: bool,
 }
 
-// Section controls and messages share a virtualized ListView. A closed
-// section's messages are not in the model, so the list builds only the rows
-// it shows.
+// Section controls, conversation rows, and expanded thread child messages share
+// a virtualized ListView. A closed section's messages and collapsed threads'
+// children are not in the model, so the list builds only the rows it shows.
 export struct MailListEntry {
     is_header: bool,
     group_key: string,
@@ -327,6 +328,17 @@ export struct MailListEntry {
     expanded: bool,
     email_index: int,
     email: EmailRow,
+    // True when this row is an individual message unrolled beneath an expanded
+    // conversation row.
+    is_thread_child: bool,
+    // Parent conversation row id (`EmailRow.id`) for a child row, or -1.
+    parent_thread_id: int,
+    // A child row's place among the messages of its conversation as the list
+    // shows them, from 1, and how many they are.
+    thread_message_index: int,
+    thread_message_count: int,
+    // True on a multi-message conversation row while its messages are unrolled.
+    thread_expanded: bool,
 }
 
 // Resolve keyboard movement against the entire model, including messages
@@ -338,6 +350,8 @@ export struct MailNavigationTarget {
 }
 
 export global MailListNavigation {
+    // How many messages of opened conversations the list has.
+    in property <int> opened-messages;
     pure callback target([MailListEntry], int, string, int) -> MailNavigationTarget;
 }
 
