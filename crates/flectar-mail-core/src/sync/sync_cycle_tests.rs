@@ -4372,7 +4372,7 @@ async fn history_backfill_goes_on_past_a_refused_folder() {
     let worker = tokio::spawn(run_history_backfill(
         ctx.clone(),
         config.clone(),
-        rx,
+        (rx, FolderChecks::default()),
         pool_tx,
         settings_rx,
     ));
@@ -4433,7 +4433,7 @@ async fn history_backfill_uses_the_stored_mail_history() {
     let worker = tokio::spawn(run_history_backfill(
         ctx.clone(),
         config.clone(),
-        rx,
+        (rx, FolderChecks::default()),
         pool_tx,
         settings_rx,
     ));
@@ -5492,7 +5492,7 @@ fn spawn_actor_asked(
         config.clone(),
         rx,
         pool_tx,
-        hist_tx,
+        (hist_tx, FolderChecks::default()),
         settings_rx,
         FolderChecks::default(),
         folder_list_asked,

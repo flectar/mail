@@ -605,8 +605,9 @@ An IMAP or JMAP account can also leave folders out of what this device syncs,
 such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and
 its mail stops downloading in the background, while the mail already here
 stays. Opening the folder checks it then, and so does checking for new mail
-while it's open. Mail that's in a synced folder too keeps syncing. The Inbox,
-Sent, Drafts and Scheduled always sync, and each device keeps its own choice.
+while it's open. That also brings its older mail, as far as **Mail history**
+goes. Mail that's in a synced folder too keeps syncing. The Inbox, Sent, Drafts
+and Scheduled always sync, and each device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
