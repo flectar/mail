@@ -1577,6 +1577,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
         crate::documents::download_directory_label(&settings.download_directory).into(),
     );
     app.set_download_directory_available(cfg!(desktop));
+    crate::composer::apply_external_editor(app, &settings.external_editor);
     app.set_notifications_enabled(settings.notifications_enabled);
     #[cfg(any(mobile, test))]
     crate::notifications::ui::settings_applied(app);

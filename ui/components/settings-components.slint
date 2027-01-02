@@ -868,7 +868,10 @@ export component SettingsTextRow inherits Rectangle {
     in property <bool> enabled: true;
     in property <color> title-color;
     in property <color> description-color;
+    callback edited(string);
     callback committed(string);
+    // Fired on Enter or focus loss even when `value` already reflects live edits.
+    callback finished();
 
     function commit(text: string) {
         if text != root.value {
@@ -954,10 +957,15 @@ export component SettingsTextRow inherits Rectangle {
         text: root.value;
         placeholder-text: root.placeholder;
         input-label: root.title;
-        accepted(text) => { root.commit(text); }
+        edited(text) => { root.edited(text); }
+        accepted(text) => {
+            root.commit(text);
+            root.finished();
+        }
         changed has-focus => {
             if !self.has-focus {
                 root.commit(self.text);
+                root.finished();
             }
         }
     }

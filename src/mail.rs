@@ -3710,6 +3710,15 @@ impl CoreMailSource {
             .await
     }
 
+    /// Stores the desktop command template for editing a message in an external
+    /// editor. An empty value turns it off until configured.
+    #[cfg(desktop)]
+    pub async fn set_external_editor(&self, command: &str) -> Result<(), String> {
+        let command = command.trim().to_owned();
+        self.update_settings(move |settings| settings.external_editor = command)
+            .await
+    }
+
     pub async fn set_message_appearance(&self, preference: &str) -> Result<(), String> {
         let preference = flectar_mail_core::models::MessageAppearance::parse(preference)
             .ok_or("Unknown message appearance")?;

@@ -49,6 +49,7 @@ actions! {
     "message-source" => get_message_source set_message_source,
     "undo" => get_undo set_undo,
     "send-and-archive" => get_send_and_archive set_send_and_archive,
+    "external-editor" => get_external_editor set_external_editor,
     "check-mail" => get_check_mail set_check_mail,
     "check-all-mail" => get_check_all_mail set_check_all_mail,
     "search" => get_search set_search,
@@ -105,6 +106,23 @@ const RUST_HANDLED: &[&str] = &[
 
 /// It works while a message is written, where a character is text.
 const SEND_AND_ARCHIVE: &str = "send-and-archive";
+const EXTERNAL_EDITOR: &str = "external-editor";
+
+fn composer_action(action: &str) -> bool {
+    matches!(action, SEND_AND_ARCHIVE | EXTERNAL_EDITOR)
+}
+
+/// Whether two actions can run in the same context and therefore cannot share
+/// a key. `external-editor` runs only inside the composer, so it may keep
+/// Ctrl+E alongside `edit-as-new` in the message list while still avoiding
+/// collisions with other composer actions and global keys.
+fn conflicts_with(a: &str, b: &str) -> bool {
+    if a == EXTERNAL_EDITOR || b == EXTERNAL_EDITOR {
+        let other = if a == EXTERNAL_EDITOR { b } else { a };
+        return other == SEND_AND_ARCHIVE || RUST_HANDLED.contains(&other);
+    }
+    true
+}
 
 /// The most keys an action has, as `most-keys` in ui/shortcuts.slint:
 /// menus, the rows in Settings and what screen readers say of them show
@@ -116,6 +134,9 @@ const MOST_KEYS: usize = 4;
 fn available(action: &str) -> bool {
     if action == "quit" {
         return cfg!(linux_desktop);
+    }
+    if action == EXTERNAL_EDITOR {
+        return cfg!(desktop);
     }
     cfg!(desktop)
         || !matches!(
@@ -442,10 +463,10 @@ fn refusal(action: &str, chord: &Chord, defaults: &[Chord]) -> Option<&'static s
     if NAVIGATION.contains(&key) && !chord.has_command_modifier() {
         return Some("navigation");
     }
-    if action == SEND_AND_ARCHIVE && writing_key(chord) {
+    if composer_action(action) && writing_key(chord) {
         return Some("writing");
     }
-    if (RUST_HANDLED.contains(&action) || action == SEND_AND_ARCHIVE)
+    if (RUST_HANDLED.contains(&action) || composer_action(action))
         && !chord.has_command_modifier()
         && !function_key(key)
     {
@@ -555,7 +576,10 @@ fn resolve(defaults: &[Vec<Keys>], saved: &Saved) -> Vec<Vec<Keys>> {
         keys.retain(|key| {
             let chord = Chord::of(key);
             !claimed.iter().any(|(owner, claim)| {
-                *owner != index && claim.overlaps(&chord) && (!*changed || *owner < index)
+                *owner != index
+                    && conflicts_with(ACTIONS[index], ACTIONS[*owner])
+                    && claim.overlaps(&chord)
+                    && (!*changed || *owner < index)
             })
         });
     }
@@ -734,7 +758,7 @@ fn check(action: &str, press: &Press) -> Outcome {
         if let Some(reason) = refusal(action, &chord, &defaults) {
             return Outcome::Refused(reason);
         }
-        if action == SEND_AND_ARCHIVE
+        if composer_action(action)
             && list_key(press.control, press.alt, press.shift, press.meta)
             && on_list_digit()
         {
@@ -750,10 +774,12 @@ fn check(action: &str, press: &Press) -> Outcome {
             return Outcome::Refused("full");
         }
         match state.keys.iter().enumerate().find(|(other, keys)| {
-            *other != index && keys.iter().any(|key| Chord::of(key).overlaps(&chord))
+            *other != index
+                && conflicts_with(action, ACTIONS[*other])
+                && keys.iter().any(|key| Chord::of(key).overlaps(&chord))
         }) {
             Some((other, _)) => Outcome::Taken(ACTIONS[other], keys),
-            None if action == SEND_AND_ARCHIVE && sends(&chord) => Outcome::Taken("send", keys),
+            None if composer_action(action) && sends(&chord) => Outcome::Taken("send", keys),
             None => Outcome::Add(keys),
         }
     })
@@ -795,6 +821,7 @@ fn changes(state: &State, edit: &Edit) -> Vec<(String, Option<Vec<Vec<String>>>)
         |index: usize, taken: &[Chord], lists: &mut BTreeMap<usize, Vec<Keys>>| {
             for (other, keys) in state.keys.iter().enumerate() {
                 if other != index
+                    && conflicts_with(ACTIONS[index], ACTIONS[other])
                     && keys
                         .iter()
                         .any(|key| taken.iter().any(|chord| Chord::of(key).overlaps(chord)))
@@ -1696,5 +1723,56 @@ mod tests {
         let trimmed = state(defaults, saved(&[("archive", five.as_slice())]));
         assert_eq!(keys_of(&trimmed.keys, "archive").len(), MOST_KEYS);
         assert!(!keys_of(&trimmed.keys, "archive").contains(&keys(&["F3"])));
+    }
+
+    #[test]
+    fn external_editor_shares_keys_with_mail_list_actions_but_not_composer_or_global_ones() {
+        let defaults = defaults(&[
+            ("edit-as-new", &[&["Control", "E"]]),
+            ("reply", &[&["Control", "R"]]),
+            ("send-and-archive", &[&["Alt", "Return"]]),
+            ("external-editor", &[&["Control", "E"]]),
+            ("new-tab", &[&["Control", "T"]]),
+        ]);
+        let current = state(defaults, Saved::new());
+        // Both keep Ctrl+E in their own contexts.
+        assert_eq!(keys_of(&current.keys, "edit-as-new"), [keys(&["Control", "E"])]);
+        assert_eq!(
+            keys_of(&current.keys, EXTERNAL_EDITOR),
+            [keys(&["Control", "E"])]
+        );
+
+        STATE.set(Some(current));
+        // Plain letters and composer formatting keys are refused.
+        assert_eq!(check(EXTERNAL_EDITOR, &press("e")), Outcome::Refused("typing"));
+        assert_eq!(
+            check(EXTERNAL_EDITOR, &control("b")),
+            Outcome::Refused("writing")
+        );
+        // Mail-list keys do not conflict, while Send, Send-and-archive and tab keys do.
+        assert_eq!(
+            check(EXTERNAL_EDITOR, &control("r")),
+            Outcome::Add(keys(&["Control", "R"]))
+        );
+        assert_eq!(
+            check(EXTERNAL_EDITOR, &control("\n")),
+            Outcome::Taken("send", keys(&["Control", "\n"]))
+        );
+        assert_eq!(
+            check(EXTERNAL_EDITOR, &control("t")),
+            Outcome::Taken("new-tab", keys(&["Control", "T"]))
+        );
+        assert_eq!(
+            check(
+                EXTERNAL_EDITOR,
+                &Press {
+                    text: "\n".into(),
+                    alt: true,
+                    ..Press::default()
+                }
+            ),
+            Outcome::Taken(SEND_AND_ARCHIVE, keys(&["Alt", "\n"]))
+        );
+        STATE.set(None);
     }
 }

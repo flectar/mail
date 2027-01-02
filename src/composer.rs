@@ -26,6 +26,7 @@ mod cursor_reopened_tests;
 #[cfg(all(test, desktop))]
 mod cursor_tests;
 mod draft_text;
+mod external_editor;
 mod find;
 #[cfg(all(test, desktop))]
 mod foreign_draft_tests;
@@ -58,6 +59,9 @@ pub(crate) use answered::{
     Archived, answer_keys, is_offered, not_archived, offer as offer_archive, open_answer_archives,
     sent, takes,
 };
+pub(crate) use external_editor::apply as apply_external_editor;
+#[cfg(desktop)]
+pub(crate) use external_editor::winit_key_in_app as external_editor_key_in_app;
 pub(crate) use kept::{OwnSave, tell_what_came_back};
 #[cfg(mobile)]
 pub(crate) use kept::{app_came_back, app_left_the_front, app_was_hidden};
@@ -295,6 +299,9 @@ pub(super) struct ComposeSession {
     format_pending: Cell<Option<bool>>,
     /// The message is plain text only because the one it answers is.
     plain_as_original: Cell<bool>,
+    /// An external editor process open for this message, while it runs.
+    #[cfg(desktop)]
+    external_editor: RefCell<Option<external_editor::Active>>,
     /// Closed, and waiting for the event loop to let its window go.
     disposed: Cell<bool>,
     /// What sending asks, while its question is open.
@@ -505,6 +512,7 @@ pub(super) fn install(
     });
     COMPOSERS.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&composers)));
     answered::install(app, state, runtime);
+    external_editor::install(app, state, runtime);
     #[cfg(desktop)]
     crate::agents::on_send_review(|draft_id, agent| {
         let posted = slint::invoke_from_event_loop(move || {
@@ -1285,6 +1293,8 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_quote_height(from.get_quote_height());
     to.set_remind_time(from.get_remind_time());
     to.set_offers_archive(from.get_offers_archive());
+    to.set_external_editor_open(from.get_external_editor_open());
+    to.set_external_editor_detached(from.get_external_editor_detached());
 }
 
 /// The sender and signature a message chose, for it moving to another window.
@@ -1508,6 +1518,8 @@ impl Composers {
             opened_draft: RefCell::default(),
             format_pending: Cell::new(Some(false)),
             plain_as_original: Cell::new(false),
+            #[cfg(desktop)]
+            external_editor: RefCell::default(),
             disposed: Cell::new(false),
             send_question: RefCell::default(),
             sent_without: RefCell::default(),
@@ -3057,6 +3069,8 @@ impl ComposeSession {
         ui.set_quote_height(0.0);
         ui.set_remind_time("".into());
         ui.set_offers_archive(false);
+        ui.set_external_editor_open(false);
+        ui.set_external_editor_detached(false);
         ui.set_notice(UiMessage::EMPTY, false);
         ui.set_review_note("".into());
         apply_rich_compose_state(&ui, &self.document.borrow(), ComposeSelection::default());
@@ -3260,7 +3274,6 @@ impl ComposeSession {
     fn watch_window(self: &Rc<Self>, window: &ComposerWindow) {
         let session = self.reference();
         let help = window.as_weak();
-        #[cfg(linux_desktop)]
         let modifiers = std::cell::Cell::new(winit::keyboard::ModifiersState::empty());
         window.window().on_winit_window_event(move |native, event| {
             use winit::event::WindowEvent;
@@ -3274,7 +3287,6 @@ impl ComposeSession {
                 crate::label_keys::note_digit(event);
                 window.global::<crate::ActionTooltip>().set_keyboard(true);
             }
-            #[cfg(linux_desktop)]
             match event {
                 WindowEvent::ModifiersChanged(state) => modifiers.set(state.state()),
                 WindowEvent::KeyboardInput { event, .. } => {
@@ -3282,10 +3294,22 @@ impl ComposeSession {
                         .upgrade()
                         .and_then(|session| session.composers())
                         .and_then(|composers| composers.app.upgrade());
-                    if let Some(app) = app
-                        && crate::window_chrome::quit_key(&app, event, modifiers.get())
-                    {
-                        return EventResult::PreventDefault;
+                    if let Some(app) = &app {
+                        #[cfg(linux_desktop)]
+                        if crate::window_chrome::quit_key(app, event, modifiers.get()) {
+                            return EventResult::PreventDefault;
+                        }
+                        if let (Some(session), Some(window)) = (session.upgrade(), help.upgrade())
+                            && external_editor::winit_key_in_window(
+                                &session,
+                                &window,
+                                app,
+                                event,
+                                modifiers.get(),
+                            )
+                        {
+                            return EventResult::PreventDefault;
+                        }
                     }
                 }
                 _ => {}
@@ -3369,6 +3393,7 @@ impl ComposeSession {
             crate::agents::review_ended(draft_id);
         }
         self.stop_keeping();
+        self.cancel_external_editor();
         self.end_translation();
         self.waiting_changes.borrow_mut().clear();
         *self.foreign_draft.borrow_mut() = None;
@@ -3667,7 +3692,26 @@ impl ComposeSession {
         });
         if let Some(composers) = self.composers() {
             answer_keys(&host.global(), &composers.app);
+            external_editor::answer_keys(&host.global(), &composers.app);
         }
+        let weak = self.reference();
+        ui.on_open_external_editor(move || {
+            if let Some(session) = weak.upgrade() {
+                session.open_external_editor();
+            }
+        });
+        let weak = self.reference();
+        ui.on_finish_external_editor(move || {
+            if let Some(session) = weak.upgrade() {
+                session.finish_detached_external_editor();
+            }
+        });
+        let weak = self.reference();
+        ui.on_cancel_external_editor(move || {
+            if let Some(session) = weak.upgrade() {
+                session.cancel_external_editor();
+            }
+        });
         let weak = self.reference();
         ui.on_schedule_send(move || {
             if let Some(session) = weak.upgrade() {

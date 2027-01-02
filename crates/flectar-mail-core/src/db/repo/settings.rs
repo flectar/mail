@@ -70,6 +70,7 @@ mod tests {
         assert!(d.active_mail_profile.is_none());
         assert!(!d.show_account_badges);
         assert!(d.download_directory.is_empty());
+        assert!(d.external_editor.is_empty());
         assert_eq!(d.swipe_left_action, crate::models::SwipeAction::Archive);
         assert_eq!(d.swipe_right_action, crate::models::SwipeAction::ToggleRead);
 
@@ -88,6 +89,7 @@ mod tests {
         s.contact_suggest_all_accounts = true;
         s.theme_preset = "teal".into();
         s.download_directory = "/srv/downloads".into();
+        s.external_editor = "alacritty -e vim %f".into();
         s.swipe_left_action = crate::models::SwipeAction::Trash;
         s.swipe_right_action = crate::models::SwipeAction::ToggleStar;
         s.custom_theme.light_primary = "#006B7A".into();
@@ -156,6 +158,7 @@ mod tests {
         assert_eq!(back.workspace_layout, "minimal");
         assert_eq!(back.theme_preset, "teal");
         assert_eq!(back.download_directory, "/srv/downloads");
+        assert_eq!(back.external_editor, "alacritty -e vim %f");
         assert_eq!(back.custom_theme.light_primary, "#006B7A");
         assert_eq!(back.signature_list.len(), 1);
         assert_eq!(back.signature_list[0].html, "<b>Dean</b>");
@@ -220,6 +223,7 @@ mod tests {
         assert!(s.active_mail_profile.is_none());
         assert!(!s.show_account_badges);
         assert!(s.download_directory.is_empty());
+        assert!(s.external_editor.is_empty());
         assert!(!s.ai.ready());
     }
 
