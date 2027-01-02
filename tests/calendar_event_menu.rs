@@ -27,6 +27,7 @@ slint::slint! {
     import { FunctionalCalendarView } from "../ui/components/calendar.slint";
     import { AppTheme } from "../ui/design-system.slint";
     export { CalendarAgendaNavigation } from "../ui/components/calendar-agenda.slint";
+    export { EventDeletion } from "../ui/event-deletion.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { TouchFeedback } from "../ui/touch-feedback.slint";
     export component EventMenuHarness inherits Window {
@@ -418,10 +419,21 @@ fn the_menu_does_what_the_details_do() {
         assert!(!page.details_open());
     }
     page.press(page.middle(EVENT), PointerEventButton::Right);
+    // The question names the event, as others can be beside it.
+    page.ui
+        .global::<EventDeletion>()
+        .on_short_title(|title| format!("{title} in one line").into());
+    let named = || {
+        page.find(AccessibleRole::Text, "Planning in one line")
+            .is_some()
+    };
+    assert!(!named());
     page.choose("Delete…");
     page.draw(Some("delete-question"));
+    assert!(named());
     assert!(page.take_asked().is_empty());
     page.choose("Keep event");
+    assert!(!named());
     assert!(page.take_asked().is_empty());
     page.press(page.middle(EVENT), PointerEventButton::Right);
     page.choose("Delete…");

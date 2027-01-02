@@ -727,6 +727,19 @@ pub(crate) fn choose_editor_place(app: &AppWindow, place: EventPlace) {
     form.set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
+/// An event's title in one short line, for the question that names it. The
+/// question of a system look is one text, which can't cut a line itself.
+pub(crate) fn short_title(title: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation as _;
+    const MOST: usize = 40;
+    let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.graphemes(true).count() <= MOST {
+        return line;
+    }
+    let start: String = line.graphemes(true).take(MOST - 1).collect();
+    format!("{}…", start.trim_end())
+}
+
 /// Whether the guests hear of a deletion, as the question before it shows it.
 pub(crate) fn notice_row(
     notice: flectar_mail_core::models::CancellationNotice,
@@ -2311,6 +2324,31 @@ mod tests {
         assert_eq!(found(EventPlace::Account(2)), None);
         assert!(found(EventPlace::Calendar(13)).is_some());
         assert_eq!(found(EventPlace::ThisDevice).as_deref(), Some("Local"));
+    }
+
+    /// The question before an event goes names it in one line.
+    #[test]
+    fn a_question_names_an_event_in_one_line() {
+        for (title, name) in [
+            ("Planning", "Planning"),
+            ("Planning\nof the\tyear ", "Planning of the year"),
+            (
+                "The quarterly planning with everyone from the design team",
+                "The quarterly planning with everyone fr…",
+            ),
+            // No space before the mark.
+            (
+                "The quarterly planning with everyone a week earlier",
+                "The quarterly planning with everyone a…",
+            ),
+            // Letters that are made of several characters stay whole.
+            (
+                "👩‍👩‍👧‍👦👩‍👩‍👧‍👦 Dinner with the whole big family at noon",
+                "👩‍👩‍👧‍👦👩‍👩‍👧‍👦 Dinner with the whole big family at…",
+            ),
+        ] {
+            assert_eq!(short_title(title), name);
+        }
     }
 
     /// A copy says what its event says and is a new event: it doesn't repeat,

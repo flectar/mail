@@ -4713,6 +4713,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let runtime_for_notice = runtime.clone();
     let inbox_for_notice = Rc::clone(&state);
     app.global::<EventDeletion>()
+        .on_short_title(|title| calendar::short_title(&title).into());
+    app.global::<EventDeletion>()
         .on_notice(move |event_id, occurrence| {
             let core = inbox_for_notice.borrow().core.clone();
             let Some(core) = core else {

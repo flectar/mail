@@ -1832,6 +1832,9 @@ export component FunctionalCalendarView inherits Rectangle {
         open <=> root.delete-confirmation-open;
         // One event of a repeating series goes alone, or with all the others.
         title: root.detail-repeats || root.detail-only-whole ? @tr("Delete a repeating event?") : @tr("Delete this event?");
+        // Behind it there may be only the calendar, with other events beside
+        // the one that was meant.
+        subject: EventDeletion.short-title(root.detail-title);
         description: (root.detail-repeats
             ? @tr("Delete only this event, or every event in the series?")
             : root.detail-in-shared-calendar ? @tr("This event will be removed from the shared calendar.")

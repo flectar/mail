@@ -14,6 +14,10 @@ export global EventDeletion {
     // For an event, or for the question that offers one occurrence of it (its
     // RECURRENCE-ID, else empty) and the whole series (src/main.rs).
     callback notice(int, string) -> CancellationNotice;
+    // An event's title in one short line, with which the question names it
+    // (src/calendar.rs).
+    pure callback short-title(title: string) -> string;
+    short-title(title) => { return title; }
 
     public pure function words(notice: CancellationNotice) -> string {
         if notice == CancellationNotice.told {
