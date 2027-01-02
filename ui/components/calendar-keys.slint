@@ -175,6 +175,11 @@ export component CalendarGridKeys inherits FocusVisibleScope {
         self.focus();
         if !root.by-key { self.pointer-activated(); }
     }
+    // The events below give it back, for a key or not.
+    public function come-back(by-key: bool) {
+        root.by-key = by-key;
+        root.take-back();
+    }
 
     // The same keys as in the mail list. What takes the place of the event that
     // went isn't meant by a key that is still held, nor are the events of a
@@ -253,7 +258,15 @@ export component EventListKeys inherits FocusVisibleScope {
     callback end(CalendarEventRow);
     // Escape.
     callback leave();
+    // Its last event went while the keyboard was there.
+    callback emptied(by-key: bool);
     private property <bool> by-key: false;
+    private property <bool> empty: root.events.length == 0;
+    changed empty => { if root.empty && self.has-focus { root.emptied(root.by-key); } }
+    // The day of the events. A new one starts at its first event, or at the one
+    // that had the keyboard if it is there as well.
+    in property <string> date;
+    changed date => { root.place = 0; }
 
     enabled: root.events.length > 0;
     focus-on-click: false;

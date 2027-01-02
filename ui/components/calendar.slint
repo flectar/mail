@@ -1780,12 +1780,14 @@ export component FunctionalCalendarView inherits Rectangle {
             width: agenda-scroll.visible-width;
             height: events.preferred-height;
             events: root.selected-day-events;
+            date: root.selected-date;
             accessible-label: root.selected-date-label;
             focus-asked: root.day-events-asked;
             open(event) => { root.show-event(event); }
             open-menu(event) => { event-menu.open-for(event, self.absolute-position.x + 16px, self.absolute-position.y + self.marked-end, true); }
             end(event) => { root.end(event); }
             leave => { month-keys.take-back(); }
+            emptied(by-key) => { month-keys.come-back(by-key); }
             changed has-focus => { if self.has-focus { root.in-day-events = true; } }
             // The row with the keyboard, which comes into view.
             property <length> marked-top;

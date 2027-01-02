@@ -1033,3 +1033,30 @@ fn a_key_after_a_held_arrow_is_not_lost() {
     page.key(Key::DownArrow);
     assert_eq!(page.at(), "Travel");
 }
+
+/// The events below a phone's month start with the day's first. Once the last
+/// one has gone, the keyboard is on the day.
+#[test]
+fn a_phones_list_starts_with_its_first_event() {
+    let page = Page::by_tab("month", true);
+    page.key(Key::Return);
+    page.key(Key::DownArrow);
+    page.key(Key::DownArrow);
+    assert_eq!(page.at(), "Wrap-up");
+    page.key(Key::Escape);
+    page.key(Key::RightArrow);
+    page.key(Key::RightArrow);
+    page.key(Key::Tab);
+    assert_eq!(page.at(), "Review");
+    page.key(Key::Escape);
+    *page.events.borrow_mut() = vec![cancelled(21, "Call", 16, 9 * 60)];
+    page.goes_at_once();
+    page.sync();
+    page.key(Key::Tab);
+    assert_eq!(page.at(), "Call");
+    page.take_asked();
+    page.key(Key::Delete);
+    page.wait(20);
+    assert_eq!(page.take_asked(), ["delete 21"]);
+    assert_eq!(page.at(), "December 16");
+}
