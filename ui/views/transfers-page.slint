@@ -1,9 +1,9 @@
-import { ScrollView } from "../scroll-view.slint";
 import { AppTheme, LayoutMetrics, SettingsMetrics, ToolbarMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
 import { InputShield } from "../components/input-shield.slint";
+import { PageScroll } from "../components/back-to-top.slint";
 import { WorkspaceTitleRow } from "../components/workspace-layout.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { CardSurface, Icons } from "../look.slint";
@@ -224,7 +224,8 @@ export component TransfersPage inherits Rectangle {
                 Text { text: @tr("No transfers yet"); color: AppTheme.heading; font-weight: 600; font-size: TypeScale.body; horizontal-alignment: center; wrap: word-wrap; }
             }
 
-            if root.operations.length > 0 : ScrollView {
+            if root.operations.length > 0 : PageScroll {
+                page: "files-transfers";
                 mouse-drag-pan-enabled: root.compact;
                 content-width: self.visible-width;
                 VerticalLayout {

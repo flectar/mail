@@ -6,6 +6,7 @@ mod color_scheme;
 mod font_size;
 mod keyboard_animator;
 mod scene;
+mod text_input;
 mod trait_observer;
 mod virtual_keyboard;
 
@@ -16,12 +17,22 @@ pub(crate) use keyboard_animator::KeyboardCurveSampler;
 pub(crate) use scene::{
     SceneLifecycle, attach_window_to_scene, content_view, install_scene_lifecycle,
 };
+pub(crate) use text_input::InputMethod;
 pub(crate) use trait_observer::TraitChangeObserver;
 pub(crate) use virtual_keyboard::{KeyboardNotifications, register_keyboard_notifications};
 
 /// Metal rejects GPU work from an app in the background, see #14086.
 pub(crate) fn is_in_background() -> bool {
+    application_state() == objc2_ui_kit::UIApplicationState::Background
+}
+
+/// Whether the application gets what the user does. It doesn't while somebody switches between
+/// applications, for one.
+pub(crate) fn is_active() -> bool {
+    application_state() == objc2_ui_kit::UIApplicationState::Active
+}
+
+fn application_state() -> objc2_ui_kit::UIApplicationState {
     let mtm = objc2::MainThreadMarker::new().expect("UIKit is only accessible on the main thread");
     objc2_ui_kit::UIApplication::sharedApplication(mtm).applicationState()
-        == objc2_ui_kit::UIApplicationState::Background
 }

@@ -96,7 +96,7 @@ impl Screen {
 
     fn wheel(&self, delta_y: f32, phase: TouchPhase) {
         self.window
-            .dispatch_event(WindowEvent::internal(InternalEvent::Mouse(
+            .dispatch_event(WindowEvent::internal(InternalEvent::from(
                 BackendMouseEvent::Wheel {
                     position: LogicalPoint::new(X, Y),
                     delta_x: 0.0,
