@@ -134,6 +134,11 @@ hdc shell "aa start -a EntryAbility -b com.flectar.mail"
 # OpenHarmony, which finds QR codes in a photo or a picture.
 SCAN_KIT=openharmony APP=mail PROFILE=release CARGO_BUILD_JOBS=4 \
     sh platform/ohos/scripts/build-hap.sh
+
+# API 22 test build with a debug profile that has no READ_PASTEBOARD ACL.
+OHOS_MIN_API=60000022 OHOS_OMIT_PASTEBOARD=1 \
+SCAN_KIT=openharmony APP=mail PROFILE=release CARGO_BUILD_JOBS=4 \
+    sh platform/ohos/scripts/build-hap.sh
 ```
 
 The HarmonyOS mail hap keeps its established name and the OpenHarmony one is
@@ -571,8 +576,12 @@ OpenHarmony 6.0.2.130 (API 22), foldable phone (HUAWEI Mate X7):
 
 ## Tests
 
-The backend has no automated device-side harness: `cargo test` covers the
+The backend has no automated device-side UI harness: `cargo test` covers the
 shared crates at the repository root, and `APP=demo` (installed with
 `scripts/run-device.sh`) is the manual smoke target for backend changes.
+`platform/ohos/TESTING.md` is the API 22/23 device checklist;
+`scripts/profile-info.py` checks signed profiles and
+`scripts/device-smoke.sh` installs, launches and verifies the manifest on a
+connected device.
 The non-Latin font fallback policy lives in `backend/src/fonts.rs`; the host
 hands it to the mail renderer and the composer with `configure_email_fonts`.
