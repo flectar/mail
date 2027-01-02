@@ -14,8 +14,9 @@ pub(super) const LIMIT: usize = 4 * 1024 * 1024;
 /// Whether the organization limits what people may do with the mailbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Limits {
-    /// Which field of the answer says so isn't known yet, so nothing gives
-    /// this.
+    /// Nothing limits what this app does. That needs all three fields of
+    /// [`Said`] to be there and to leave the way open, never a missing one.
+    /// What the service calls them isn't known yet, so no answer gives this.
     Free,
     Limited,
     CantTell,
@@ -191,29 +192,93 @@ fn each<'a>(value: &'a Value, path: &mut Vec<&'a str>, with: &mut impl FnMut(&[&
     }
 }
 
-/// Microsoft names the rule for computers that the organization doesn't
-/// manage `ConditionalAccessPolicy`, with `Off` as its value without one
-/// (Set-OwaMailboxPolicy). What the service calls it isn't documented, so any
-/// such field counts that says anything else.
-fn limits(answer: &Value) -> Limits {
-    let mut limits = Limits::CantTell;
+/// What an answer says of the three limits that Microsoft documents for what
+/// this app does, in Set-OwaMailboxPolicy. Each is whether it leaves the way
+/// open, or none when nothing tells.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Said {
+    /// `ConditionalAccessPolicy`, the rule for computers that the organization
+    /// doesn't manage, with `Off` as its value without one.
+    pub(super) any_computer: Option<bool>,
+    /// `OfflineEnabledWeb`. Without it "no items are saved to the user's
+    /// device", and saving them is what this app does.
+    pub(super) offline: Option<bool>,
+    /// `DirectFileAccessOnPrivateComputersEnabled`. Without it attachments
+    /// can't be opened.
+    pub(super) files: Option<bool>,
+}
+
+impl Said {
+    /// Free only when each is there and leaves the way open.
+    pub(super) fn limits(self) -> Limits {
+        let all = [self.any_computer, self.offline, self.files];
+        if all.contains(&Some(false)) {
+            Limits::Limited
+        } else if all.contains(&None) {
+            Limits::CantTell
+        } else {
+            Limits::Free
+        }
+    }
+}
+
+/// What the service calls the three isn't documented, so any field counts that
+/// has such a name.
+fn said(answer: &Value) -> Said {
+    let mut said = Said::default();
+    // One that closes the way counts more than any that leaves it open.
+    let note = |known: &mut Option<bool>, open: bool| *known = Some(known.unwrap_or(true) && open);
     each(answer, &mut Vec::new(), &mut |path, value| {
-        let about = |name: &&str| name.to_ascii_lowercase().contains("conditionalaccess");
-        let off = match value {
-            Value::Null | Value::Bool(false) => true,
-            Value::Number(number) => number.as_f64() == Some(0.0),
-            Value::String(text) => {
-                ["", "off", "none", "false"].contains(&text.to_ascii_lowercase().as_str())
-            }
-            // Its members come on their own.
-            Value::Array(_) => true,
-            _ => false,
+        let about = |words: &str| {
+            path.iter().any(|name| {
+                let letters = name.chars().filter(char::is_ascii_alphabetic);
+                let name: String = letters.map(|c| c.to_ascii_lowercase()).collect();
+                // The files of another program, and computers that nobody is on
+                // by default.
+                let other = name.starts_with("attachments") || name.contains("public");
+                name.contains(words) && !other
+            })
         };
-        if !off && path.iter().any(about) {
-            limits = Limits::Limited;
+        let word = match value {
+            Value::Bool(value) => value.to_string(),
+            Value::Number(number) => match number.as_f64() == Some(0.0) {
+                true => "false".into(),
+                false => "another number".into(),
+            },
+            Value::String(text) => text.to_ascii_lowercase(),
+            // The members of a list come on their own.
+            Value::Null | Value::Array(_) | Value::Object(_) => String::new(),
+        };
+        if word.is_empty() {
+            return;
+        }
+        let off = ["off", "none", "false", "disabled"].contains(&word.as_str());
+        if about("conditionalaccess") {
+            note(&mut said.any_computer, off);
+        }
+        for (words, known) in [
+            ("offlineenabled", &mut said.offline),
+            ("directfileaccess", &mut said.files),
+        ] {
+            if about(words) {
+                if off {
+                    note(known, false);
+                } else if ["on", "true", "enabled"].contains(&word.as_str()) {
+                    note(known, true);
+                }
+            }
         }
     });
-    limits
+    said
+}
+
+/// The limits in an answer. That a mailbox is free isn't said yet, as the
+/// names in [`said`] are a guess until a trial has shown them.
+fn limits(answer: &Value) -> Limits {
+    match said(answer).limits() {
+        Limits::Free => Limits::CantTell,
+        limits => limits,
+    }
 }
 
 /// The fields of an answer that speak of limits, with their values, for a
@@ -221,16 +286,18 @@ fn limits(answer: &Value) -> Limits {
 /// a number and a text can each tell of someone, so they are given only when
 /// they are plain settings.
 pub(super) fn about_limits(answer: &[u8]) -> Vec<String> {
-    const ABOUT: [&str; 14] = [
+    const ABOUT: [&str; 16] = [
         "access",
         "allow",
         "attach",
         "block",
         "complian",
         "conditional",
+        "directfile",
         "download",
         "limit",
         "manage",
+        "offline",
         "polic",
         "print",
         "readonly",
