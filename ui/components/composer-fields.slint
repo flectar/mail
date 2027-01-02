@@ -7,6 +7,7 @@ import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { FindInText } from "composer-find.slint";
 import { MenuPlace } from "menu-entry.slint";
 import { PopupMenuSpace } from "popup-menu.slint";
+import { TextMenu } from "text-menu.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, ControlMetrics, MenuMetrics, MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
@@ -1073,7 +1074,7 @@ export component ComposerSubject inherits Rectangle {
                 width: max(46px, self.preferred-width);
                 height: parent.height;
                 text: root.naming-signature ? @tr("signature" => "Name") : @tr("Subject");
-                color: subject-input.has-focus ? AppTheme.accent-text : root.muted-color;
+                color: subject-input.has-focus || text-menu.is-open ? AppTheme.accent-text : root.muted-color;
                 font-size: TypeScale.caption;
                 font-weight: 600;
                 vertical-alignment: center;
@@ -1097,8 +1098,23 @@ export component ComposerSubject inherits Rectangle {
                 height: parent.height;
                 clip: true;
 
+                text-menu := TextMenu {
+                    has-text: root.subject != "";
+                    has-selection: subject-input.has-selection;
+                    text-origin: subject-input.absolute-position;
+                    cursor: subject-input.caret;
+                    line-height: subject-input.font-metrics.ascent - subject-input.font-metrics.descent;
+                    look-for-cursor => { subject-input.follow-caret(); }
+                    take-focus => { subject-input.focus(); }
+                    cut => { subject-input.cut(); }
+                    copy => { subject-input.copy(); }
+                    paste => { subject-input.paste(); }
+                    select-all => { subject-input.select-all(); }
+                }
+
                 subject-input := LineInput {
                     view-width: parent.width;
+                    menu-is-open: text-menu.is-open;
                     height: parent.height;
                     text <=> root.subject;
                     accessible-label: subject-label.text;
@@ -1120,7 +1136,7 @@ export component ComposerSubject inherits Rectangle {
                             root.finished();
                             return accept;
                         }
-                        reject
+                        text-menu.takes-key(event) ? accept : reject
                     }
                 }
             }
