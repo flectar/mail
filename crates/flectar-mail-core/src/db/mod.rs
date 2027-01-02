@@ -21,7 +21,7 @@ use crate::{
 use rusqlite::config::DbConfig;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot};
 
@@ -220,7 +220,12 @@ fn configure_query_connection(conn: &Connection, kind: StoreKind) -> Result<()> 
     Ok(())
 }
 
-fn configure_writer_connection(conn: &Connection, kind: StoreKind) -> Result<()> {
+fn configure_writer_connection(conn: &mut Connection, kind: StoreKind) -> Result<()> {
+    // A reader that meets the log's header while it is written takes the write
+    // lock for a moment (SQLite's `walIndexReadHdr`). SQLite waits for a lock
+    // only where a transaction begins. Taken after its first read, the lock
+    // would fail at once, however long the busy timeout is.
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
     if matches!(kind, StoreKind::Mail) {
         conn.set_prepared_statement_cache_capacity(MAIL_WRITER_STATEMENTS);
         // SQLite may plan a statement by the values it is given, and prepares
@@ -397,11 +402,11 @@ fn spawn_conn_thread(
     let (tx, mut rx) = mpsc::channel::<Command>(JOB_QUEUE_CAPACITY);
     let query_only = matches!(role, Role::Reader);
     let open = move |path: &Path| -> Result<Connection> {
-        let conn = open_connection(path, kind)?;
+        let mut conn = open_connection(path, kind)?;
         if query_only {
             configure_query_connection(&conn, kind)?;
         } else {
-            configure_writer_connection(&conn, kind)?;
+            configure_writer_connection(&mut conn, kind)?;
         }
         Ok(conn)
     };
@@ -1536,6 +1541,38 @@ mod connection_profile_tests {
     use rusqlite::config::DbConfig;
     use rusqlite::{Connection, StatementStatus};
     use std::time::Duration;
+
+    /// A reader can hold the write lock for a moment. Here another connection
+    /// does, from before the write until after its first read.
+    #[tokio::test]
+    async fn a_write_that_reads_first_waits_for_the_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let db = Db::open(&path).unwrap();
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let (begins, write_begins) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let other = Connection::open(path).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            locked.send(()).unwrap();
+            write_begins.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        is_locked.recv().unwrap();
+        let write = db.write(move |conn| {
+            begins.send(()).unwrap();
+            let tx = conn.transaction()?;
+            let count = "SELECT COUNT(*) FROM app_settings";
+            let there: i64 = tx.query_row(count, [], |row| row.get(0))?;
+            let add = "INSERT INTO app_settings (key, value) VALUES ('test', ?1)";
+            tx.execute(add, [there.to_string()])?;
+            tx.commit()?;
+            Ok(())
+        });
+        write.await.unwrap();
+        holder.join().unwrap();
+    }
 
     #[tokio::test]
     async fn cache_diagnostic_tracks_live_connections_without_reopening_them() {
