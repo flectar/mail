@@ -288,8 +288,9 @@ fn a_trial_notes_the_fields_about_limits_and_no_one() {
         "SessionSettings": { "UserEmailAddress": "ana@example.com", "UserDisplayName": "Ana" },
         "AttachmentPolicy": {
             "DownloadEnabled": false, "Mode": "ReadOnly", "PolicyName": "Ana's rule",
-            "AllowedTypes": [".ana"], "ana@example.com": 3, "Empty": "",
+            "AllowedTypes": [".ana"], "ana@example.com": 3, "Empty": "", "Level": 99,
         },
+        "SharedAccess": { "Ana": { "Enabled": true }, "ManagerNumber": 4930123456u64, "Mode": -1 },
     });
     let mut fields = settings::about_limits(answer.to_string().as_bytes());
     fields.sort();
@@ -297,12 +298,16 @@ fn a_trial_notes_the_fields_about_limits_and_no_one() {
         fields,
         [
             "AttachmentPolicy.? = 3",
+            "AttachmentPolicy.? = an empty text",
             "AttachmentPolicy.AllowedTypes = a list of 1",
             "AttachmentPolicy.AllowedTypes = another text",
             "AttachmentPolicy.DownloadEnabled = false",
-            "AttachmentPolicy.Empty = an empty text",
+            "AttachmentPolicy.Level = 99",
             "AttachmentPolicy.Mode = ReadOnly",
             "AttachmentPolicy.PolicyName = another text",
+            "SharedAccess.?.Enabled = true",
+            "SharedAccess.ManagerNumber = another number",
+            "SharedAccess.Mode = another number",
         ]
     );
 }

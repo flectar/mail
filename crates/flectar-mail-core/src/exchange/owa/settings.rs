@@ -217,8 +217,9 @@ fn limits(answer: &Value) -> Limits {
 }
 
 /// The fields of an answer that speak of limits, with their values, for a
-/// trial to show which one the rule has to follow. Of a text only a word that
-/// is known to be a setting's is given, as any other can name someone.
+/// trial to show which one the rule has to follow. A name that nobody knows,
+/// a number and a text can each tell of someone, so they are given only when
+/// they are plain settings.
 pub(super) fn about_limits(answer: &[u8]) -> Vec<String> {
     const ABOUT: [&str; 14] = [
         "access",
@@ -235,6 +236,23 @@ pub(super) fn about_limits(answer: &[u8]) -> Vec<String> {
         "readonly",
         "restrict",
         "unmanaged",
+    ];
+    /// Names that say nothing of limits and nothing of anyone.
+    const PLAIN: [&str; 14] = [
+        "body",
+        "enabled",
+        "isenabled",
+        "level",
+        "mode",
+        "name",
+        "options",
+        "segmentationsettings",
+        "sessionsettings",
+        "settings",
+        "state",
+        "type",
+        "useroptions",
+        "value",
     ];
     const WORDS: [&str; 15] = [
         "allow",
@@ -262,11 +280,17 @@ pub(super) fn about_limits(answer: &[u8]) -> Vec<String> {
             let name = name.to_ascii_lowercase();
             ABOUT.iter().any(|word| name.contains(word))
         };
+        let small = |number: usize| match number {
+            0..100 => number.to_string(),
+            _ => "another number".into(),
+        };
         if !path.iter().any(about) {
             return;
         }
         let names = path.iter().map(|name| {
-            let plain = name.len() <= 60 && name.bytes().all(|b| b.is_ascii_alphabetic());
+            let letters = name.len() <= 60 && name.bytes().all(|b| b.is_ascii_alphabetic());
+            let known = about(name) || PLAIN.contains(&name.to_ascii_lowercase().as_str());
+            let plain = letters && known;
             if plain { *name } else { "?" }
         });
         let said = match value {
@@ -275,7 +299,11 @@ pub(super) fn about_limits(answer: &[u8]) -> Vec<String> {
             }
             Value::String(text) if text.is_empty() => "an empty text".into(),
             Value::String(_) => "another text".into(),
-            Value::Array(values) => format!("a list of {}", values.len()),
+            Value::Array(values) => format!("a list of {}", small(values.len())),
+            Value::Number(number) => {
+                let number = number.as_u64().and_then(|number| number.try_into().ok());
+                small(number.unwrap_or(usize::MAX))
+            }
             plain => plain.to_string(),
         };
         fields.push(format!("{} = {said}", names.collect::<Vec<_>>().join(".")));
