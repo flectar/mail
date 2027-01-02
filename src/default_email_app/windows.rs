@@ -118,9 +118,10 @@ pub(super) fn state() -> io::Result<State> {
 }
 
 /// Point a portable copy's registration at this executable when it moved, so
-/// its links keep arriving, and add the links to a message to one that an
-/// earlier version made. Runs once at startup, like the sign-in entry's
-/// repair: with several portable copies, the one last started gets them.
+/// its links keep arriving, and add the links to a message where an earlier
+/// version left them out or something removed their key. Runs once at startup,
+/// like the sign-in entry's repair: with several portable copies, the one last
+/// started gets them.
 pub(super) fn repair() -> io::Result<()> {
     if !matches!(copy()?, Copy::Portable) {
         return Ok(());
@@ -129,7 +130,8 @@ pub(super) fn repair() -> io::Result<()> {
         Some(registered)
             if !same_file(&registered, &std::env::current_exe()?)
                 || get_value(HKEY_CURRENT_USER, &PORTABLE.associations(), Some("mid"))?
-                    .is_none() =>
+                    .is_none()
+                || !mid_is_known()? =>
         {
             register(&PORTABLE)
         }
@@ -218,10 +220,9 @@ fn register(registration: &Registration) -> io::Result<()> {
             OsStr::new(registration.prog_id),
         )?;
     }
-    // Windows looks for an app only when the kind of link has a key with this
-    // empty value. Windows brings the one for mailto. The key names no app and
-    // other apps may use it, so `remove` leaves it.
-    if get_value(HKEY_CLASSES_ROOT, "mid", Some(URL_PROTOCOL))?.is_none() {
+    // Windows brings the key for mailto. This one names no app and other apps
+    // may use it, so `remove` leaves it.
+    if !mid_is_known()? {
         set_value(r"Software\Classes\mid", None, OsStr::new("URL:mid"))?;
         set_value(r"Software\Classes\mid", Some(URL_PROTOCOL), OsStr::new(""))?;
     }
@@ -232,6 +233,12 @@ fn register(registration: &Registration) -> io::Result<()> {
     )?;
     associations_changed();
     Ok(())
+}
+
+/// Windows looks for an app only when the kind of link has a key with this
+/// empty value.
+fn mid_is_known() -> io::Result<bool> {
+    Ok(get_value(HKEY_CLASSES_ROOT, "mid", Some(URL_PROTOCOL))?.is_some())
 }
 
 /// The executable a registration's command starts.
