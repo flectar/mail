@@ -15,7 +15,8 @@ import { DetailEmptyState } from "../components/detail-empty-state.slint";
 import { AccountRow } from "../models.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
 import { DrawerSettingsItem, SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
-import { SidebarStyle } from "../components/sidebar-row.slint";
+import { SidebarRowSurface, SidebarStyle } from "../components/sidebar-row.slint";
+import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { CollapsibleWorkspaceSidebar, SidebarResizeHandle, DrawerMetrics, WorkspaceMiniHeading, WorkspacePaneResizeHandle, WorkspaceTitleRow, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { PopupMenu, PopupMenuEntry } from "../components/popup-menu.slint";
 import { WorkspaceListLoadingRow } from "../components/workspace-list.slint";
@@ -140,6 +141,109 @@ component FilesSidebarItem inherits SidebarItem {
     body-color: AppTheme.body;
     muted-color: AppTheme.muted;
     icon-color: SidebarStyle.icon-color(root.own-color, root.selected);
+}
+
+// An account whose storage can be connected, as a sidebar row.
+component StorageAccountRow inherits FocusVisibleScope {
+    in property <string> label;
+    in property <bool> selected;
+    callback chosen;
+
+    height: SidebarStyle.row-height;
+    focus-on-click: true;
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-label: root.label;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.chosen(); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == Key.Space { root.chosen(); return accept; }
+        reject
+    }
+    SidebarRowSurface {
+        width: parent.width;
+        idle-background: AppTheme.sidebar-bg;
+        active-background: AppTheme.accent-soft;
+        hovered: hit.has-hover;
+        pressed: hit.pressed;
+        press-x: hit.pressed-x;
+        press-y: hit.pressed-y;
+        active: root.selected;
+        on-accent: ControlMetrics.contrast && root.selected;
+        cursor: root.focus-visible;
+        Text {
+            x: SidebarStyle.icon-left + SidebarStyle.label-offset;
+            width: max(0px, parent.width - self.x - SidebarMetrics.label-end);
+            height: parent.height;
+            text: root.label;
+            color: ControlMetrics.contrast && root.selected ? ControlMetrics.contrast-ink : AppTheme.body;
+            font-size: SidebarStyle.label-size;
+            font-weight: root.selected ? SidebarMetrics.selected-label-weight : SidebarStyle.normal-weight;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: ControlMetrics.press-cursor;
+        clicked => { root.focus(); root.pointer-activated(); root.chosen(); }
+    }
+}
+
+// The accounts to choose from. Tab stops at the chosen one, and the arrow keys
+// go on from there and round, without choosing, as that loads the account.
+component StorageAccounts inherits Rectangle {
+    in property <[AccountRow]> accounts;
+    in property <int> current;
+    callback chosen(int);
+
+    private property <length> pitch: SidebarStyle.row-height + 10px;
+    // The account with the focus, or -1.
+    private property <int> reached: -1;
+    // The chosen account, or else the first.
+    private property <int> marked: 0;
+    // Where Tab stops.
+    private property <int> stop: root.reached >= 0 && root.reached < root.accounts.length ? root.reached : root.marked;
+
+    function go(index: int) {
+        root.reached = mod(index + root.accounts.length, root.accounts.length);
+    }
+
+    height: max(0px, root.accounts.length * root.pitch - 10px);
+    accessible-role: radio-group;
+    accessible-label: @tr("Account");
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+            if event.text == Key.UpArrow || event.text == Key.LeftArrow { root.go(root.stop - 1); return accept; }
+            if event.text == Key.DownArrow || event.text == Key.RightArrow { root.go(root.stop + 1); return accept; }
+            if event.text == Key.Home { root.go(0); return accept; }
+            if event.text == Key.End { root.go(root.accounts.length - 1); return accept; }
+            reject
+        }
+
+        for account[index] in root.accounts : StorageAccountRow {
+            private property <bool> is-reached: root.reached == index;
+            changed is-reached => { if self.is-reached && !self.has-focus { self.focus(); } }
+            init => { if self.selected { root.marked = index; } }
+            changed selected => { if self.selected { root.marked = index; } }
+            // A click moves the stop here too.
+            focus-changed-event => { if self.has-focus { root.reached = index; } }
+            // Not in the event above, or the Tab that leaves the accounts would
+            // stop at the chosen one on its way.
+            private property <bool> focused: self.has-focus;
+            changed focused => { if !self.focused && root.reached == index { root.reached = -1; } }
+            y: index * root.pitch;
+            width: root.width;
+            focus-on-tab-navigation: index == root.stop;
+            label: account.email;
+            selected: root.current == account.id;
+            chosen => { root.chosen(account.id); }
+        }
+    }
 }
 
 component FilesNavigation inherits Rectangle {
@@ -464,6 +568,26 @@ export component FilesView inherits Rectangle {
     // Rust says how far a transfer has come on this one.
     Timer { interval: 100ms; running: FilesUi.busy; triggered => { FilesUi.command("progress", "", ""); } }
     in-out property <bool> setup <=> FilesUi.setup-open;
+    // The storage to connect as the form has it, which is the chosen account's.
+    // One filled in before stays with the account that is chosen then. But a
+    // change to the address an account has saved goes with that account, so no
+    // other account's password is sent there.
+    private property <string> storage-url;
+    private property <bool> storage-webdav;
+    private property <bool> storage-filled;
+    private property <string> account-url: FilesUi.endpoint;
+    private property <bool> account-webdav: FilesUi.webdav;
+    private property <int> storage-owner: FilesUi.selected-account-id;
+    // Two accounts can have the same address.
+    changed storage-owner => { root.take-account-storage(); }
+    changed account-url => { root.take-account-storage(); }
+    changed account-webdav => { root.take-account-storage(); }
+    function take-account-storage() {
+        if !root.storage-filled {
+            root.storage-url = FilesUi.endpoint;
+            root.storage-webdav = FilesUi.webdav;
+        }
+    }
     // The dialogs below cover the whole view above the navigation and the
     // on-screen keyboard. The window dims around it while one is open.
     private property <length> dialogs-height: root.height - max(root.navigation-cover, WindowChrome.keyboard-inset);
@@ -488,7 +612,13 @@ export component FilesView inherits Rectangle {
         accessible-role: none;
     }
     private property <bool> connection-attempted: false;
-    changed setup => { root.connection-attempted = false; root.disconnecting = false; }
+    changed setup => {
+        root.connection-attempted = false;
+        root.disconnecting = false;
+        root.storage-filled = false;
+        root.take-account-storage();
+    }
+    init => { root.take-account-storage(); }
     private property <int> connection-revision: FilesUi.connection-revision;
     changed connection-revision => { root.setup = false; }
     // "Disconnect" was pressed in the storage form, and not called off.
@@ -1180,9 +1310,10 @@ export component FilesView inherits Rectangle {
                 width: parent.visible-width; height: self.preferred-height;
                 alignment: start; padding: 0px; spacing: 10px;
                 Text { text: @tr("Account"); color: AppTheme.secondary; }
-                for account in root.account-model : FilesSidebarItem {
-                    label: account.email; selected: FilesUi.selected-account-id == account.id;
-                    clicked(scope) => { root.disconnecting = false; root.navigate("account-id", "" + account.id, "attachments"); }
+                StorageAccounts {
+                    accounts: root.account-model;
+                    current: FilesUi.selected-account-id;
+                    chosen(id) => { root.disconnecting = false; root.navigate("account-id", "" + id, "attachments"); }
                 }
                 if !FilesUi.onedrive : Text { text: FilesUi.account-is-microsoft ? @tr("Connect OneDrive to browse and manage your files.") : @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; }
                 if FilesUi.account-is-microsoft : VerticalBox {
@@ -1202,15 +1333,15 @@ export component FilesView inherits Rectangle {
                         height: LayoutMetrics.medium-control-height; vertical-stretch: 0;
                         accessible-label: @tr("Server storage");
                         model: ["JMAP", "WebDAV"];
-                        current-index: FilesUi.webdav ? 1 : 0;
+                        current-index: root.storage-webdav ? 1 : 0;
                         enabled: !FilesUi.busy;
                         // A choice ends the binding above, and another account
                         // can have another storage.
-                        property <bool> webdav: FilesUi.webdav;
+                        property <bool> webdav: root.storage-webdav;
                         changed webdav => { self.current-index = self.webdav ? 1 : 0; }
-                        selected(value) => { FilesUi.webdav = self.current-index == 1; }
+                        selected(value) => { root.storage-webdav = self.current-index == 1; root.storage-filled = FilesUi.endpoint == ""; }
                     }
-                    LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
+                    LineEdit { text <=> root.storage-url; edited(url) => { root.storage-filled = url != "" && FilesUi.endpoint == ""; } input-label: @tr("Storage URL"); placeholder-text: root.storage-webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
                 }
             }
                 }
@@ -1232,7 +1363,7 @@ export component FilesView inherits Rectangle {
                         if FilesUi.account-is-microsoft {
                             FilesUi.command("connect", "", "onedrive");
                         } else {
-                            FilesUi.command("connect", FilesUi.endpoint, FilesUi.webdav ? "dav" : "jmap");
+                            FilesUi.command("connect", root.storage-url, root.storage-webdav ? "dav" : "jmap");
                         }
                     }
                 }

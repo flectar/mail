@@ -648,6 +648,9 @@ fn failure_message(why: &ChangeFailure) -> UiMessage {
         ChangeFailure::TrashGrew => UiMessage::plain(
             "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.",
         ),
+        ChangeFailure::NotSingly => UiMessage::plain(
+            "The mail wasn't deleted, because the mail server can't delete single messages. Empty Trash to delete everything in it.",
+        ),
     }
 }
 

@@ -261,6 +261,10 @@ fn a_change_that_was_not_made_is_told_in_plain_words() {
             ChangeFailure::TrashGrew,
             "Trash wasn't emptied, because mail was moved there in the meantime. Empty Trash again to delete everything in it.",
         ),
+        (
+            ChangeFailure::NotSingly,
+            "The mail wasn't deleted, because the mail server can't delete single messages. Empty Trash to delete everything in it.",
+        ),
     ] {
         assert_eq!(told(why), words);
     }

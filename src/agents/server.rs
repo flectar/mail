@@ -4,6 +4,7 @@
 //! so a change applies to the next one.
 
 mod attachments;
+mod event_times;
 mod rules;
 mod save_attachment;
 mod sync;
@@ -42,6 +43,7 @@ use std::{io, path::Path, sync::Arc};
 use tokio::{runtime::Handle, task::JoinHandle};
 
 pub(crate) use attachments::remove_left_copies;
+use event_times::Asked;
 use sync::SyncReport;
 
 /// How long a connected bridge gets to send its request.
@@ -2008,28 +2010,21 @@ async fn list_events(
     scope: &Scope,
     arguments: Arguments<'_>,
 ) -> Result<Answer, Failure> {
-    let start = match arguments.string("start")? {
-        Some(text) => parse_time(text)?,
-        None => start_of_today(),
-    };
-    let end = match arguments.string("end")? {
-        Some(text) => parse_time(text)?,
-        None => start + 7 * 24 * 60 * 60 * 1000,
-    };
-    if end <= start {
-        return Err(Failure::Failed("end must come after start.".into()));
-    }
-    if end - start > 366 * 24 * 60 * 60 * 1000 {
-        return Err(Failure::Failed("Ask for a year of events at most.".into()));
-    }
+    let asked = Asked::new(
+        arguments.string("start")?,
+        arguments.string("end")?,
+        &chrono::Local,
+        chrono::Utc::now(),
+    )?;
     let limit = usize::try_from(arguments.limit(50)?).unwrap_or(50);
+    let (start, end) = asked.range_to_read();
     let mut events = core
         .list_events(start, end)
         .await?
         .into_iter()
-        .filter(|event| scope.shows_events_of(event.account_id))
+        .filter(|event| scope.shows_events_of(event.account_id) && asked.holds(event))
         .collect::<Vec<_>>();
-    events.sort_by_key(|event| (event.starts_at, event.id));
+    events.sort_by_key(|event| event_times::order(event, &chrono::Local));
     let more = events.len().saturating_sub(limit);
     events.truncate(limit);
     // The name of each calendar, and whether it is read-only.
@@ -2067,13 +2062,7 @@ async fn list_events(
                 event.id,
                 clean_untrusted(event.summary.as_deref().unwrap_or(no_title))
             )];
-            lines.push(match (event.all_day, event.ends_at) {
-                (true, _) => format!("When: {}, all day", date(event.starts_at)),
-                (false, Some(ends_at)) => {
-                    format!("When: {} to {}", date(event.starts_at), date(ends_at))
-                }
-                (false, None) => format!("When: {}", date(event.starts_at)),
-            });
+            lines.push(event_times::when(event));
             if let Some((name, read_only)) = calendar_of(event) {
                 let read_only = if *read_only { ", read-only" } else { "" };
                 lines.push(format!("Calendar: {name}{read_only}"));
@@ -2136,6 +2125,7 @@ async fn list_events(
 /// The event as agents get it, with its `calendar` by name and whether that is
 /// read-only.
 fn event_json(event: &CalendarEvent, calendar: Option<&(String, bool)>, scope: &Scope) -> Value {
+    let (start, end) = event_times::start_and_end(event);
     json!({
         "id": event.id,
         "account_id": (event.account_id != 0).then_some(event.account_id),
@@ -2146,8 +2136,8 @@ fn event_json(event: &CalendarEvent, calendar: Option<&(String, bool)>, scope: &
         "read_only": calendar.is_some_and(|(_, read_only)| *read_only),
         "title": event.summary.as_deref().map(clean_untrusted),
         "private": event.private,
-        "start": date(event.starts_at),
-        "end": event.ends_at.map(date),
+        "start": start,
+        "end": end,
         "all_day": event.all_day,
         "location": event.location.as_deref().map(clean_untrusted),
         "organizer": event.organizer.as_deref().map(clean_untrusted),
@@ -2249,35 +2239,6 @@ fn size_label(bytes: i64) -> String {
         bytes if bytes >= 1024 => format!("{} KB", bytes / 1024),
         bytes => format!("{bytes} bytes"),
     }
-}
-
-/// Midnight today in the user's time zone.
-fn start_of_today() -> i64 {
-    chrono::Local::now()
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .and_then(|midnight| midnight.and_local_timezone(chrono::Local).earliest())
-        .map(|midnight| midnight.timestamp_millis())
-        .unwrap_or_else(now_ms)
-}
-
-/// A date, which means its midnight in the user's time zone, or a date and
-/// time with its offset.
-fn parse_time(text: &str) -> Result<i64, Failure> {
-    let text = text.trim();
-    if let Ok(time) = chrono::DateTime::parse_from_rfc3339(text) {
-        return Ok(time.timestamp_millis());
-    }
-    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .ok()
-        .and_then(|day| day.and_hms_opt(0, 0, 0))
-        .and_then(|midnight| midnight.and_local_timezone(chrono::Local).earliest())
-        .map(|midnight| midnight.timestamp_millis())
-        .ok_or_else(|| {
-            Failure::Failed(format!(
-                "{text} isn't a date like 2026-11-20 or a time like 2026-11-20T09:30:00+01:00."
-            ))
-        })
 }
 
 fn encode_list_cursor(cursor: MessageCursor) -> String {
@@ -2997,15 +2958,5 @@ mod tests {
                 .text
                 .contains("withheld")
         );
-    }
-
-    #[test]
-    fn dates_and_times_are_read_in_either_form() {
-        assert_eq!(
-            parse_time("2026-11-20T09:30:00+01:00").ok(),
-            Some(1_795_163_400_000)
-        );
-        assert!(parse_time("2026-11-20").is_ok());
-        assert!(parse_time("next tuesday").is_err());
     }
 }
