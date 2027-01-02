@@ -2,6 +2,7 @@
 set -euo pipefail
 
 project_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+[[ -z "${FLECTAR_OUTLOOK_WEB_TRIAL:-}" ]] || { echo "FLECTAR_OUTLOOK_WEB_TRIAL is set. A build for a trial never becomes a package." >&2; exit 1; }
 build_dir="$project_dir/target/deb"
 package_root="$build_dir/debian/flectar-mail"
 executable="$project_dir/target/release/flectar-mail"

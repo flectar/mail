@@ -44,6 +44,7 @@ if [[ "$archive_only" -eq 1 && ( -n "$archive" || -n "$look_dir" ) ]]; then
   exit 2
 fi
 project_dir="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+[[ -z "${FLECTAR_OUTLOOK_WEB_TRIAL:-}" ]] || { echo "FLECTAR_OUTLOOK_WEB_TRIAL is set. A build for a trial never becomes a package." >&2; exit 1; }
 mkdir -p "$output_dir"
 output_dir="$(CDPATH='' cd -- "$output_dir" && pwd)"
 

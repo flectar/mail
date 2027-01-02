@@ -50,6 +50,7 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 PLATFORM_DIR=$(dirname "$HERE")
 REPO_DIR=$(cd "$PLATFORM_DIR/../.." && pwd)
+[ -z "${FLECTAR_OUTLOOK_WEB_TRIAL:-}" ] || { echo "FLECTAR_OUTLOOK_WEB_TRIAL is set. A build for a trial never becomes a package." >&2; exit 1; }
 # shellcheck disable=SC1091
 . "$HERE/env.sh"
 

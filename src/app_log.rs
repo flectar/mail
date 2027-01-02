@@ -157,6 +157,9 @@ fn started() {
         architecture = std::env::consts::ARCH,
         "started"
     );
+    if flectar_mail_core::outlook_web_trial() {
+        tracing::info!("this build is for trying Outlook on the web");
+    }
 }
 
 /// The end of the log, for a report, or nothing if there is none.
