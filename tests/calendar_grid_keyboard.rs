@@ -1060,3 +1060,16 @@ fn a_phones_list_starts_with_its_first_event() {
     assert_eq!(page.take_asked(), ["delete 21"]);
     assert_eq!(page.at(), "December 16");
 }
+
+/// Escape brings the keyboard back to a day that was tapped, in sight.
+#[test]
+fn escape_shows_where_the_keyboard_went_on_a_phone() {
+    let page = Page::new("month", true);
+    page.click("December 14");
+    let tapped = page.draw(None);
+    page.key(Key::Tab);
+    assert_eq!(page.at(), "Fair");
+    page.key(Key::Escape);
+    assert_eq!(page.at(), "December 14");
+    assert!(page.draw(None) != tapped, "the ring shows");
+}
