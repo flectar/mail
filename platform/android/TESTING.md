@@ -104,15 +104,14 @@ default image.
 
 ## Refresh rate
 
-`RefreshRateTest` opens the app and reads from `dumpsys SurfaceFlinger` what
-its surface asks for: a high rate while a finger moves, and nothing at rest or
-after a key. `tests/android_frame_rate.rs` checks the moments without a device.
-Neither shows what the display does, so look at a phone with Android 11 or later
-and **Show refresh rate** in the developer options. Before signing in, open
-**Connect another provider** and scroll the form in both directions. The rate
-goes up with the first touch and falls again a few seconds after the page has
-come to rest. With Battery Saver on, or with the system limited to 60 Hz, it
-stays at 60.
+`RefreshRateTest` opens the app and reads from `dumpsys window` what its window
+asks for: a high rate while a finger moves, and nothing at rest or after a key.
+`tests/android_frame_rate.rs` checks the moments without a device. Neither shows
+what the display does, so look at a phone with Android 11 or later and **Show
+refresh rate** in the developer options. Before signing in, open **Connect
+another provider** and scroll the form in both directions. The rate goes up with
+the first touch and falls again a few seconds after the page has come to rest.
+With Battery Saver on, or with the system limited to 60 Hz, it stays at 60.
 
 ## Email links and sharing
 

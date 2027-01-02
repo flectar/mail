@@ -240,14 +240,15 @@ animation counts for three seconds after the last touch, the time for which
 Android's
 [`ViewRootImpl`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/core/java/android/view/ViewRootImpl.java)
 raises the rate (`FRAME_RATE_TOUCH_BOOST_TIME`), so a loading ring doesn't hold
-it. Keys ask for nothing, and at rest nothing runs. The surface asks, as the
+it. Keys ask for nothing, and at rest nothing runs. The window asks for 120 Hz
+with
+[`preferredRefreshRate`](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#preferredRefreshRate),
+and Android chooses among the rates that the display has. The
 [frame rate guide](https://developer.android.com/media/optimize/performance/frame-rate)
-advises, and each new surface again. It asks for 120 Hz, and Android chooses
-among the rates that the display has. Android 16 has
-[`FRAME_RATE_COMPATIBILITY_AT_LEAST`](https://developer.android.com/reference/android/view/Surface#FRAME_RATE_COMPATIBILITY_AT_LEAST)
-for scrolling, and a rate that it suggests, which counts only above 120. In
-Android's source it is always 90
-([`RefreshRateSelector.h`](https://android.googlesource.com/platform/frameworks/native/+/refs/heads/android16-release/services/surfaceflinger/Scheduler/RefreshRateSelector.h)).
+advises to ask with the surface, but a realme phone with Android 17 stayed at
+60 Hz that way. In Android's source a rate that the system sets for the window
+overrides the surface's, and the window's own preference goes before that
+([`RefreshRatePolicy`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android16-release/services/core/java/com/android/server/wm/RefreshRatePolicy.java)).
 Before Android 11 nothing is asked. The system's own limits still win, and a
 request that fails only goes to the log.
 

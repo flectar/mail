@@ -33,6 +33,7 @@ import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.WindowMetrics;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.CursorAnchorInfo;
@@ -1209,27 +1210,26 @@ public class SlintAndroidJavaHelper {
     }
 
     // Asks for a high refresh rate, or takes that back. Android raises the rate by itself for a
-    // touch and for views that draw, but Slint takes the touches and draws without views.
-    // Needs Android 11.
-    public void set_high_frame_rate(android.view.Surface surface, boolean high) {
-        if (surface == null) {
-            return;
-        }
-        try {
+    // touch and for views that draw, but Slint takes the touches and draws without views. The
+    // window asks and not its surface, as some phones only listen to the window.
+    public void set_high_frame_rate(boolean high) {
+        mActivity.runOnUiThread(() -> {
+            WindowManager.LayoutParams attributes = mActivity.getWindow().getAttributes();
+            float before = attributes.preferredRefreshRate;
             // Android chooses among the rates that the display has.
             float rate = high ? 120 : 0;
-            int compatibility = android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT;
-            if (high && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-                // The suggested rate is a fixed 90 in Android's own source, also where the
-                // display has 120, and one with an adaptive rate would then stay at 90.
-                rate = Math.max(rate, mActivity.getDisplay().getSuggestedFrameRate(
-                        android.view.Display.FRAME_RATE_CATEGORY_HIGH));
-                compatibility = android.view.Surface.FRAME_RATE_COMPATIBILITY_AT_LEAST;
+            if (rate == before) {
+                return;
             }
-            surface.setFrameRate(rate, compatibility);
-        } finally {
-            surface.release();
-        }
+            try {
+                attributes.preferredRefreshRate = rate;
+                mActivity.getWindow().setAttributes(attributes);
+            } catch (RuntimeException e) {
+                // Everything works at the normal rate too. What failed isn't taken back later.
+                attributes.preferredRefreshRate = before;
+                Log.w("slint", "The refresh rate can't be changed", e);
+            }
+        });
     }
 
     public int color_scheme() {

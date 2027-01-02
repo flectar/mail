@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.EnumSet;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -35,10 +36,12 @@ import java.util.regex.Pattern;
 /** The refresh rate that the app's window asks Android for, as Android has it. */
 @RunWith(AndroidJUnit4.class)
 public final class RefreshRateTest {
-    // A layer's name and, below it, its row, which ends with the rate and the focus.
-    private static final Pattern LAYER = Pattern.compile(
-            "^ .*com\\.flectar\\.mail\\.FlectarActivity.*\\R.*\\|([^|\\n]*)\\[.\\]$",
+    // The app's window, up to the next one. Android leaves a rate of 0 out.
+    private static final Pattern WINDOW = Pattern.compile(
+            "^  Window #\\d+ Window\\{[^}]*/com\\.flectar\\.mail\\.FlectarActivity\\}:"
+                    + "(?:(?!^  Window #)[\\s\\S])*",
             Pattern.MULTILINE);
+    private static final Pattern RATE = Pattern.compile("preferredRefreshRate=([0-9.]+)");
 
     private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
     private final Context context = instrumentation.getTargetContext();
@@ -62,19 +65,14 @@ public final class RefreshRateTest {
         }
     }
 
-    /** What the window's surface asks for, empty for nothing and null without a surface. */
+    /** The rate that the window asks for, empty for none and null without a window. */
     private String asked() throws IOException {
-        Matcher layer = LAYER.matcher(read(start("dumpsys SurfaceFlinger")));
-        String asked = null;
-        while (layer.find()) {
-            String rate = layer.group(1).trim();
-            // What Android's own views say, such as "Cat::NoPreference" at rest.
-            if (rate.startsWith("Cat::")) {
-                rate = "";
-            }
-            asked = asked == null || asked.isEmpty() ? rate : asked;
+        Matcher window = WINDOW.matcher(read(start("dumpsys window windows")));
+        if (!window.find()) {
+            return null;
         }
-        return asked;
+        Matcher rate = RATE.matcher(window.group());
+        return rate.find() ? rate.group(1) : "";
     }
 
     private void waitUntilNothingIsAsked(String when, long milliseconds) throws IOException {
@@ -83,6 +81,22 @@ public final class RefreshRateTest {
         while (!"".equals(asked = asked())) {
             assertTrue(when + ": " + asked, SystemClock.uptimeMillis() < end);
             SystemClock.sleep(200);
+        }
+    }
+
+    /** A finger that comes before the app is in front drags an icon of the home screen. */
+    private void waitUntilTheAppIsInFront() {
+        AtomicBoolean inFront = new AtomicBoolean();
+        long end = SystemClock.uptimeMillis() + 60_000;
+        while (!inFront.get()) {
+            assertTrue("the app isn't in front", SystemClock.uptimeMillis() < end);
+            SystemClock.sleep(200);
+            instrumentation.runOnMainSync(() -> {
+                for (Activity activity : ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(Stage.RESUMED)) {
+                    inFront.set(activity.hasWindowFocus());
+                }
+            });
         }
     }
 
@@ -118,8 +132,7 @@ public final class RefreshRateTest {
     }
 
     private static boolean high(String asked) {
-        return asked.contains(Build.VERSION.SDK_INT >= 36 ? "Gte" : "Default")
-                && Float.parseFloat(asked.split("[^0-9.]", 2)[0]) >= 120;
+        return Float.parseFloat(asked) == 120;
     }
 
     /** How long a fling holds the rate in milliseconds, and nothing if it got lost. */
@@ -157,19 +170,23 @@ public final class RefreshRateTest {
         read(start("wm density " + screen.heightPixels / 2));
         context.startActivity(new Intent(context, FlectarActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        waitUntilNothingIsAsked("a new window", 60_000);
+        waitUntilTheAppIsInFront();
+        waitUntilNothingIsAsked("a new window", 10_000);
 
         String swipe = String.format(Locale.ROOT, "input swipe %1$d %2$d %1$d %3$d 4000",
                 screen.widthPixels / 2, screen.heightPixels * 3 / 5, screen.heightPixels * 2 / 5);
         for (int round = 1; round <= 2; round++) {
-            InputStream finger = start(swipe);
             String asked = "";
-            long end = SystemClock.uptimeMillis() + 15_000;
-            while ((asked == null || asked.isEmpty()) && SystemClock.uptimeMillis() < end) {
-                SystemClock.sleep(100);
-                asked = asked();
+            // The app may still be starting, so the first finger can get lost.
+            for (int tries = round == 1 ? 5 : 1; tries > 0 && "".equals(asked); tries--) {
+                InputStream finger = start(swipe);
+                long end = SystemClock.uptimeMillis() + 10_000;
+                while ("".equals(asked) && SystemClock.uptimeMillis() < end) {
+                    SystemClock.sleep(100);
+                    asked = asked();
+                }
+                read(finger);
             }
-            read(finger);
             assertNotNull("the window went away", asked);
             assertTrue("a moving finger, round " + round + ": " + asked,
                     !asked.isEmpty() && high(asked));

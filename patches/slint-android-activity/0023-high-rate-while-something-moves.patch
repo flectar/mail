@@ -1,12 +1,12 @@
 diff --git a/crates/i-slint-backend-android-activity/androidwindowadapter.rs b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
-index e2e597d7..97653ddd 100644
+index e2e597d7..2fa76c4b 100644
 --- a/crates/i-slint-backend-android-activity/androidwindowadapter.rs
 +++ b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
 @@ -80,6 +80,9 @@ pub struct AndroidWindowAdapter {
      /// A touch held back from the window until it ends. See `press_closes_popup`.
      held_touch: Cell<Option<HeldTouch>>,
  
-+    /// Nothing before Android 11, where a surface can't ask for a rate.
++    /// Nothing before Android 11.
 +    frame_rate: Option<RefCell<crate::frame_rate::FrameRate>>,
 +
      /// Pending dead-key accent from `KeyMapChar::CombiningAccent`, composed with
@@ -20,17 +20,7 @@ index e2e597d7..97653ddd 100644
              pending_dead_key: Cell::new(None),
              #[cfg(feature = "native-activity")]
              ime_client: Default::default(),
-@@ -436,6 +440,9 @@ impl AndroidWindowAdapter {
-                         self.requested_graphics_api.borrow().clone(),
-                         false,
-                     )?;
-+                    if let Some(frame_rate) = &self.frame_rate {
-+                        frame_rate.borrow_mut().new_surface();
-+                    }
-                     self.resize()?;
-                     self.request_redraw();
- 
-@@ -547,6 +554,17 @@ impl AndroidWindowAdapter {
+@@ -547,6 +551,17 @@ impl AndroidWindowAdapter {
                              touch_pos(p.x(), p.y())
                          };
  
@@ -48,20 +38,19 @@ index e2e597d7..97653ddd 100644
                      let from_pressed_mouse =
                          self.pressed_mouse.get() == Some(motion_event.device_id());
  
-@@ -913,6 +931,25 @@ impl AndroidWindowAdapter {
+@@ -913,6 +928,24 @@ impl AndroidWindowAdapter {
          Ok(())
      }
  
 +    /// Asks for the display's high rate while something moves. Returns when to look again.
 +    pub(crate) fn update_frame_rate(&self, animating: bool) -> Option<Duration> {
 +        let mut frame_rate = self.frame_rate.as_ref()?.borrow_mut();
-+        let surface = self.app.native_window()?;
 +        let now = std::time::Instant::now();
 +        if animating {
 +            frame_rate.animated(now);
 +        }
 +        if let Some(high) = frame_rate.change(now)
-+            && let Err(e) = self.java_helper.set_high_frame_rate(&surface, high)
++            && let Err(e) = self.java_helper.set_high_frame_rate(high)
 +        {
 +            // Everything works at the normal rate too, so this doesn't end the app. It goes to
 +            // Android's log.
@@ -76,10 +65,10 @@ index e2e597d7..97653ddd 100644
              let o = self.offset.get();
 diff --git a/crates/i-slint-backend-android-activity/frame_rate.rs b/crates/i-slint-backend-android-activity/frame_rate.rs
 new file mode 100644
-index 00000000..3c75d420
+index 00000000..78bb925b
 --- /dev/null
 +++ b/crates/i-slint-backend-android-activity/frame_rate.rs
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,48 @@
 +// Copyright © SixtyFPS GmbH <info@slint.dev>
 +// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 +
@@ -97,7 +86,7 @@ index 00000000..3c75d420
 +pub(crate) struct FrameRate {
 +    touched: Option<Instant>,
 +    high_until: Option<Instant>,
-+    /// Whether the surface has been asked for the high rate.
++    /// Whether the window asks for the high rate.
 +    asked: bool,
 +}
 +
@@ -115,12 +104,7 @@ index 00000000..3c75d420
 +        }
 +    }
 +
-+    /// A new surface knows nothing of what the last one was asked for.
-+    pub(crate) fn new_surface(&mut self) {
-+        self.asked = false;
-+    }
-+
-+    /// What to ask the surface for now, if that has changed.
++    /// What the window should ask for now, if that has changed.
 +    pub(crate) fn change(&mut self, now: Instant) -> Option<bool> {
 +        let high = self.time_left(now).is_some();
 +        (std::mem::replace(&mut self.asked, high) != high).then_some(high)
@@ -134,100 +118,68 @@ index 00000000..3c75d420
 +    }
 +}
 diff --git a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
-index e1439356..f7b52903 100644
+index e1439356..9ee0dac8 100644
 --- a/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
 +++ b/crates/i-slint-backend-android-activity/java/SlintAndroidJavaHelper.java
-@@ -1208,6 +1208,30 @@ public class SlintAndroidJavaHelper {
+@@ -33,6 +33,7 @@ import android.view.ViewConfiguration;
+ import android.view.WindowInsets;
+ import android.view.WindowInsetsAnimation;
+ import android.view.WindowInsetsController;
++import android.view.WindowManager;
+ import android.view.WindowMetrics;
+ import android.view.inputmethod.BaseInputConnection;
+ import android.view.inputmethod.CursorAnchorInfo;
+@@ -1208,6 +1209,29 @@ public class SlintAndroidJavaHelper {
          });
      }
  
 +    // Asks for a high refresh rate, or takes that back. Android raises the rate by itself for a
-+    // touch and for views that draw, but Slint takes the touches and draws without views.
-+    // Needs Android 11.
-+    public void set_high_frame_rate(android.view.Surface surface, boolean high) {
-+        if (surface == null) {
-+            return;
-+        }
-+        try {
++    // touch and for views that draw, but Slint takes the touches and draws without views. The
++    // window asks and not its surface, as some phones only listen to the window.
++    public void set_high_frame_rate(boolean high) {
++        mActivity.runOnUiThread(() -> {
++            WindowManager.LayoutParams attributes = mActivity.getWindow().getAttributes();
++            float before = attributes.preferredRefreshRate;
 +            // Android chooses among the rates that the display has.
 +            float rate = high ? 120 : 0;
-+            int compatibility = android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT;
-+            if (high && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
-+                // The suggested rate is a fixed 90 in Android's own source, also where the
-+                // display has 120, and one with an adaptive rate would then stay at 90.
-+                rate = Math.max(rate, mActivity.getDisplay().getSuggestedFrameRate(
-+                        android.view.Display.FRAME_RATE_CATEGORY_HIGH));
-+                compatibility = android.view.Surface.FRAME_RATE_COMPATIBILITY_AT_LEAST;
++            if (rate == before) {
++                return;
 +            }
-+            surface.setFrameRate(rate, compatibility);
-+        } finally {
-+            surface.release();
-+        }
++            try {
++                attributes.preferredRefreshRate = rate;
++                mActivity.getWindow().setAttributes(attributes);
++            } catch (RuntimeException e) {
++                // Everything works at the normal rate too. What failed isn't taken back later.
++                attributes.preferredRefreshRate = before;
++                Log.w("slint", "The refresh rate can't be changed", e);
++            }
++        });
 +    }
 +
      public int color_scheme() {
          return mActivity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
      }
 diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
-index f5aa2c6a..b94c8d22 100644
+index f5aa2c6a..f6d7c9a0 100644
 --- a/crates/i-slint-backend-android-activity/javahelper.rs
 +++ b/crates/i-slint-backend-android-activity/javahelper.rs
-@@ -38,6 +38,7 @@ bind_java_type! {
-     type_map = {
-         AndroidActivity => "android.app.Activity",
-         AndroidRect => "android.graphics.Rect",
-+        AndroidSurface => "android.view.Surface",
-     },
-     constructors {
-         fn new(activity: AndroidActivity),
-@@ -103,6 +104,10 @@ bind_java_type! {
+@@ -103,6 +103,10 @@ bind_java_type! {
              name = "set_handle_color",
              sig = (color: jint),
          },
 +        fn set_high_frame_rate {
 +            name = "set_high_frame_rate",
-+            sig = (surface: AndroidSurface, high: jboolean),
++            sig = (high: jboolean),
 +        },
          fn set_imm_data {
              name = "set_imm_data",
              sig = (
-@@ -251,6 +256,19 @@ bind_java_type! {
-     },
- }
- 
-+bind_java_type! {
-+    AndroidSurface => "android.view.Surface",
-+}
-+
-+#[link(name = "android")]
-+unsafe extern "C" {
-+    /// Not in the `ndk` crate without its `api-level-26`, which Slint always has.
-+    fn ANativeWindow_toSurface(
-+        env: *mut jni::sys::JNIEnv,
-+        window: *mut core::ffi::c_void,
-+    ) -> jni::sys::jobject;
-+}
-+
- bind_java_type! {
-     AndroidInputType => "android.text.InputType",
-     fields {
-@@ -705,6 +723,21 @@ impl JavaHelper {
+@@ -705,6 +709,10 @@ impl JavaHelper {
          self.with_jni_env(|env, helper| helper.set_light_system_bars(env, light))
      }
  
-+    pub fn set_high_frame_rate(
-+        &self,
-+        window: &crate::ndk::native_window::NativeWindow,
-+        high: bool,
-+    ) -> Result<(), jni::errors::Error> {
-+        self.with_jni_env(|env, helper| {
-+            // SAFETY: the window is valid, and the new local reference is ours.
-+            let surface = unsafe {
-+                let surface = ANativeWindow_toSurface(env.get_raw(), window.ptr().as_ptr().cast());
-+                AndroidSurface::from_raw(env, surface)
-+            };
-+            helper.set_high_frame_rate(env, &surface, high)
-+        })
++    pub fn set_high_frame_rate(&self, high: bool) -> Result<(), jni::errors::Error> {
++        self.with_jni_env(|env, helper| helper.set_high_frame_rate(env, high))
 +    }
 +
      pub fn long_press_timeout(&self) -> Result<Duration, jni::errors::Error> {
