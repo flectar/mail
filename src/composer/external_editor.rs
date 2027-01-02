@@ -598,7 +598,8 @@ async fn watch(
                     tell(edit_id, |session| session.show_unreadable_save(true));
                     continue;
                 }
-                Saved::Gone => None,
+                // The message has an earlier save, which is told.
+                Saved::Gone => has_saved.then(String::new),
                 Saved::Text(text) => (text != known).then_some(text),
             };
             if succeeded && !has_saved && text.is_none() {
@@ -1919,6 +1920,23 @@ mod tests {
             assert_eq!(ui.get_message().key, KEPT);
             assert_eq!(ui.get_body().as_str(), "Second");
         }
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn a_file_that_goes_with_the_editor_after_a_save_is_told() {
+        let (setup, events) = super::super::tests::setup_that_waits();
+        let app = &setup.app;
+        app.invoke_open_compose("".into());
+        let ui = app.global::<ComposerUi>();
+        apply(app, r#"sh -c 'echo First > "$0"; sleep 1.5; rm "$0"' %f"#);
+        ui.invoke_open_external_editor();
+        pump_until(&setup._runtime, &events, || !ui.get_external_editor_open());
+        assert_eq!(ui.get_body().as_str(), "First");
+        assert_eq!(
+            ui.get_message().key,
+            "The file in your editor is empty or gone, so the message keeps the text it had."
+        );
     }
 
     #[cfg(all(desktop, unix))]
