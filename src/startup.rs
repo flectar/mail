@@ -1529,7 +1529,7 @@ pub(crate) fn apply_settings(
     app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
     app.set_keep_messages_open(settings.keep_messages_open);
     if change.includes_device_choices() {
-        apply_device_settings(app, settings);
+        apply_device_settings(app, state, settings);
     }
 
     crate::sidebar_views::apply(
@@ -1563,7 +1563,13 @@ pub(crate) fn apply_settings(
 /// The choices that stay on each device: its window and tray, notifications,
 /// updates, where news about the app goes, spelling, single-key shortcuts and
 /// the app keys for signing in.
-fn apply_device_settings(app: &AppWindow, settings: &Settings) {
+fn apply_device_settings(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    settings: &Settings,
+) {
+    crate::text_size::apply_message_zoom(app, state, settings.message_zoom_percent);
+    crate::text_size::apply_compose_display_zoom(app, settings.compose_display_zoom_percent);
     crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
     app.set_custom_oauth_configured(custom_oauth_configured(

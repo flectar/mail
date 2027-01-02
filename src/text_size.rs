@@ -5,10 +5,75 @@
 //! changes. A chosen step is scaled again when the system's size changes.
 //! Message zoom and the composer's text size stay separate.
 
-use crate::{AppWindow, InterfaceText};
+use crate::{AppWindow, EmailReader, InboxState, InterfaceText};
 use flectar_mail_core::models::InterfaceTextSize;
 use i_slint_core::{properties::ChangeTracker, window::WindowInner};
 use slint::ComponentHandle;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU16, Ordering};
+
+static MESSAGE_ZOOM_PERCENT: AtomicU16 = AtomicU16::new(0);
+static COMPOSE_DISPLAY_ZOOM_PERCENT: AtomicU16 = AtomicU16::new(100);
+
+/// Default opening zoom factor for message reading (`None` = fit to width,
+/// `Some(factor)` = fixed scale 0.5–3.0).
+pub(crate) fn message_zoom() -> Option<f32> {
+    let percent = MESSAGE_ZOOM_PERCENT.load(Ordering::Relaxed);
+    (percent > 0).then(|| f32::from(percent) / 100.0)
+}
+
+/// On-screen display scale factor for the composer and plain-text replies
+/// (0.5–3.0).
+pub(crate) fn compose_display_zoom() -> f32 {
+    f32::from(COMPOSE_DISPLAY_ZOOM_PERCENT.load(Ordering::Relaxed)) / 100.0
+}
+
+/// Applies the device's default message viewing zoom (`0` = fit to width,
+/// `50`–`300` = fixed percentage) to the main reader, kept conversation
+/// messages, and all open reader windows.
+pub(crate) fn apply_message_zoom(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    percent: u16,
+) {
+    let percent = if percent == 0 {
+        0
+    } else {
+        percent.clamp(50, 300)
+    };
+    MESSAGE_ZOOM_PERCENT.store(percent, Ordering::Relaxed);
+    app.global::<InterfaceText>()
+        .set_message_zoom(i32::from(percent));
+    let zoom = (percent > 0).then(|| f32::from(percent) / 100.0);
+    let renderer = {
+        let mut inbox = state.borrow_mut();
+        inbox.kept.set_default_zoom(zoom);
+        Rc::clone(&inbox.email_renderer)
+    };
+    let (auto_fit, current_zoom) = {
+        let mut renderer = renderer.borrow_mut();
+        renderer.set_default_zoom(zoom);
+        (renderer.auto_fit, renderer.zoom)
+    };
+    let reader = app.global::<EmailReader>();
+    reader.set_auto_fit(auto_fit);
+    reader.set_zoom(current_zoom);
+    reader.set_zoom_revision(reader.get_zoom_revision().wrapping_add(1));
+    reader.invoke_command("viewport".into());
+    #[cfg(desktop)]
+    crate::reader_window::apply_default_zoom(zoom);
+}
+
+/// Applies the device's on-screen composer display scale to Settings and all
+/// open composer sessions.
+pub(crate) fn apply_compose_display_zoom(app: &AppWindow, percent: u16) {
+    let percent = percent.clamp(50, 300);
+    COMPOSE_DISPLAY_ZOOM_PERCENT.store(percent, Ordering::Relaxed);
+    app.global::<InterfaceText>()
+        .set_compose_display_zoom(i32::from(percent));
+    crate::composer::refresh_display_zoom();
+}
 
 /// Show the interface at `size`.
 pub(crate) fn apply(app: &AppWindow, size: InterfaceTextSize) {

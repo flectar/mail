@@ -770,6 +770,7 @@ impl CalendarForm {
             misspelling: ui.get_text_color(),
             fixed_width: false,
             layout_colors: crate::composer::message_colors(),
+            text_scale: 1.0,
         }
     }
 

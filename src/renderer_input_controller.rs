@@ -515,6 +515,7 @@ pub(super) fn register_renderer_input_callbacks(
             "reader-mode" => publish_reader_items(&host, &r.borrow()),
             "zoom-set" | "zoom-in" | "zoom-out" | "zoom-reset" | "fit" => {
                 let old = r.borrow().zoom;
+                let default_zoom = r.borrow().default_zoom;
                 let zoom = match command {
                     "zoom-set" => {
                         let Some(zoom) = requested_zoom else {
@@ -526,11 +527,13 @@ pub(super) fn register_renderer_input_callbacks(
                     "zoom-in" => old * 1.2,
                     "zoom-out" => old / 1.2,
                     "fit" => old / reader.get_width_ratio().max(1.0),
-                    _ => 1.0,
+                    _ => default_zoom.unwrap_or(1.0),
                 }
                 .clamp(0.5, 3.0);
-                r.borrow_mut().set_auto_fit(command == "fit");
-                reader.set_auto_fit(command == "fit");
+                let auto_fit =
+                    command == "fit" || (command == "zoom-reset" && default_zoom.is_none());
+                r.borrow_mut().set_auto_fit(auto_fit);
+                reader.set_auto_fit(auto_fit);
                 r.borrow_mut().set_zoom(zoom);
                 reader.set_zoom(zoom);
                 reader.set_zoom_revision(reader.get_zoom_revision().wrapping_add(1));

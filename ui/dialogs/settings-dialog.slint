@@ -1301,7 +1301,9 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("spam trash unread count collapsed account badge exclude")
             : card == 5 ? @tr("Inbox behavior") + " " + @tr("Unified Inbox") + " " + @tr("Group messages by date")
                 + " " + @tr("Conversation view") + " " + @tr("Keep messages open") + " " + @tr("Mark messages as read")
-                + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font") + " " + @tr("Read receipts")
+                + " " + @tr("Show messages as") + " " + @tr("Plain text in a fixed-width font")
+                + " " + @tr("Default zoom") + " " + @tr("Fit to width") + " " + @tr("message text size reading font size zoom")
+                + " " + @tr("Read receipts")
                 + " " + @tr("mark read opened delay receipts")
                 + (root.compact ? " " + @tr("Swipe left") + " " + @tr("Swipe right")
                     + " " + @tr("swipe gesture actions archive trash delete read unread star move snooze spam") : "")
@@ -1311,6 +1313,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("allowed senders domains exceptions tracking pixels")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
             : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
+                + " " + @tr("Editor display size") + " " + @tr("compose editor zoom reply font size")
                 + (InstalledFonts.offered ? " " + @tr("Installed font") : "")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") + " " + @tr("Reply under the open message") : "")
                 + " " + @tr("Send and archive")
@@ -2653,6 +2656,29 @@ export component SettingsDialog inherits Rectangle {
                                         Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
                                         SettingsSelectRow {
                                             compact: root.compact;
+                                            title: @tr("Default zoom");
+                                            description: @tr("Opening zoom for messages. Fixed sizes keep wide messages readable with horizontal scrolling. Each device keeps its own choice.");
+                                            choices: [@tr("Fit to width"), "85%", "100%", "115%", "130%", "150%", "175%", "200%"];
+                                            selected-index: InterfaceText.message-zoom == 85 ? 1
+                                                : InterfaceText.message-zoom == 100 ? 2
+                                                : InterfaceText.message-zoom == 115 ? 3
+                                                : InterfaceText.message-zoom == 130 ? 4
+                                                : InterfaceText.message-zoom == 150 ? 5
+                                                : InterfaceText.message-zoom == 175 ? 6
+                                                : InterfaceText.message-zoom == 200 ? 7 : 0;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                InterfaceText.choose-message-zoom(
+                                                    index == 1 ? 85 : index == 2 ? 100 : index == 3 ? 115
+                                                        : index == 4 ? 130 : index == 5 ? 150 : index == 6 ? 175
+                                                        : index == 7 ? 200 : 0
+                                                );
+                                            }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
                                             title: @tr("Read receipts");
                                             description: @tr("When a sender asks to be notified that you read their message. Always send still asks when a request looks unusual or the sender can't be confirmed.");
                                             choices: root.read-receipt-options;
@@ -2836,6 +2862,27 @@ export component SettingsDialog inherits Rectangle {
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             selected(index, value) => { root.select-compose-size(index); }
+                                        }
+                                        Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }
+                                        SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Editor display size");
+                                            description: @tr("Scales text in the composer while you write, including plain-text replies, without changing the size recipients see. Each device keeps its own choice.");
+                                            choices: ["85%", "100%", "115%", "130%", "150%", "175%", "200%"];
+                                            selected-index: InterfaceText.compose-display-zoom == 85 ? 0
+                                                : InterfaceText.compose-display-zoom == 115 ? 2
+                                                : InterfaceText.compose-display-zoom == 130 ? 3
+                                                : InterfaceText.compose-display-zoom == 150 ? 4
+                                                : InterfaceText.compose-display-zoom == 175 ? 5
+                                                : InterfaceText.compose-display-zoom == 200 ? 6 : 1;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            selected(index, value) => {
+                                                InterfaceText.choose-compose-display-zoom(
+                                                    index == 0 ? 85 : index == 2 ? 115 : index == 3 ? 130
+                                                        : index == 4 ? 150 : index == 5 ? 175 : index == 6 ? 200 : 100
+                                                );
+                                            }
                                         }
                                         // Phones have one window.
                                         if WindowChrome.available : Rectangle { height: SettingsMetrics.row-line-width; background: root.border-subtle; }

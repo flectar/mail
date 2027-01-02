@@ -729,6 +729,66 @@ pub(super) fn register_settings_preference_callbacks(
         });
 
     let app_weak = app.as_weak();
+    let state_for_message_zoom = Rc::clone(state);
+    let runtime_for_message_zoom = runtime.clone();
+    app.global::<crate::InterfaceText>()
+        .on_choose_message_zoom(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let raw = u16::try_from(choice).unwrap_or(0);
+            let percent = if raw == 0 { 0 } else { raw.clamp(50, 300) };
+            let previous =
+                u16::try_from(app.global::<crate::InterfaceText>().get_message_zoom()).unwrap_or(0);
+            crate::text_size::apply_message_zoom(&app, &state_for_message_zoom, percent);
+            let Some(core) = state_for_message_zoom.borrow().core.clone() else {
+                return;
+            };
+            match runtime_for_message_zoom.block_on(core.set_message_zoom_percent(percent)) {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Default zoom saved.")),
+                Err(error) => {
+                    crate::text_size::apply_message_zoom(&app, &state_for_message_zoom, previous);
+                    app.set_sync_status(UiMessage::detail(
+                        "Could not save the default zoom: {}",
+                        error,
+                    ));
+                }
+            }
+        });
+
+    let app_weak = app.as_weak();
+    let state_for_compose_zoom = Rc::clone(state);
+    let runtime_for_compose_zoom = runtime.clone();
+    app.global::<crate::InterfaceText>()
+        .on_choose_compose_display_zoom(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let percent = u16::try_from(choice).unwrap_or(100).clamp(50, 300);
+            let previous = u16::try_from(
+                app.global::<crate::InterfaceText>()
+                    .get_compose_display_zoom(),
+            )
+            .unwrap_or(100);
+            crate::text_size::apply_compose_display_zoom(&app, percent);
+            let Some(core) = state_for_compose_zoom.borrow().core.clone() else {
+                return;
+            };
+            match runtime_for_compose_zoom
+                .block_on(core.set_compose_display_zoom_percent(percent))
+            {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Editor display size saved.")),
+                Err(error) => {
+                    crate::text_size::apply_compose_display_zoom(&app, previous);
+                    app.set_sync_status(UiMessage::detail(
+                        "Could not save the editor display size: {}",
+                        error,
+                    ));
+                }
+            }
+        });
+
+    let app_weak = app.as_weak();
     let state_for_corners = Rc::clone(state);
     let runtime_for_corners = runtime.clone();
     app.global::<crate::LayoutMetrics>()

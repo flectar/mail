@@ -2,8 +2,13 @@
 export { TypeScale } from "@look/tokens.slint";
 
 // The Interface text size setting (src/text_size.rs): "smaller", "default",
-// "large", "larger" or "largest".
+// "large", "larger" or "largest". Also holds device-local default message
+// zoom (0 = fit to width, or 85–200) and composer display scale (85–200).
 export global InterfaceText {
     in-out property <string> size: "default";
     callback choose(string);
+    in-out property <int> message-zoom: 0;
+    callback choose-message-zoom(int);
+    in-out property <int> compose-display-zoom: 100;
+    callback choose-compose-display-zoom(int);
 }

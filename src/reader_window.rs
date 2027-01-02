@@ -222,6 +222,17 @@ pub(crate) fn for_each(f: &impl Fn(&ReaderRef)) {
     }
 }
 
+/// Applies a new default message zoom to every open reader window.
+pub(crate) fn apply_default_zoom(zoom: Option<f32>) {
+    let Some(windows) = registry() else {
+        return;
+    };
+    for reader in all() {
+        reader.renderer.borrow_mut().set_default_zoom(zoom);
+        render(&windows, &reader);
+    }
+}
+
 pub(crate) fn each_kept_message(f: &mut impl FnMut(&mut MailMessage)) {
     for reader in all() {
         reader.messages.borrow_mut().iter_mut().for_each(&mut *f);
@@ -423,6 +434,8 @@ fn new_renderer(
     id: u64,
 ) -> Rc<RefCell<GpuEmailRenderer>> {
     let mut renderer = GpuEmailRenderer::default();
+    renderer.set_default_zoom(crate::text_size::message_zoom());
+    renderer.reset_to_default_zoom();
     renderer.set_appearance(crate::message_appearance::EmailAppearance::of(
         &window.global::<MessageColors>(),
     ));

@@ -102,9 +102,17 @@ impl KeptMessages {
         }
     }
 
+    /// Updates the default zoom of every message kept open in a conversation.
+    pub(crate) fn set_default_zoom(&mut self, zoom: Option<f32>) {
+        for message in &mut self.kept {
+            message.renderer.set_default_zoom(zoom);
+        }
+    }
+
     fn renderer(&self, backend: Rc<RefCell<PaintBackend>>, allow_remote: bool) -> GpuEmailRenderer {
         let mut renderer = GpuEmailRenderer::with_backend(backend);
-        renderer.set_auto_fit(true);
+        renderer.set_default_zoom(crate::text_size::message_zoom());
+        renderer.reset_to_default_zoom();
         if let Some(notifier) = self.notifier.as_ref() {
             renderer.set_resource_notifier(Arc::clone(notifier));
         }

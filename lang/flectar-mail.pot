@@ -1476,6 +1476,22 @@ msgid "Text style preference saved."
 msgstr ""
 
 #: ui/app.slint
+msgid "Default zoom saved."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save the default zoom: {}"
+msgstr ""
+
+#: ui/app.slint
+msgid "Editor display size saved."
+msgstr ""
+
+#: ui/app.slint
+msgid "Could not save the editor display size: {}"
+msgstr ""
+
+#: ui/app.slint
 msgid "Writing window preference saved."
 msgstr ""
 
@@ -10322,6 +10338,7 @@ msgid "Zoom to fit"
 msgstr ""
 
 #: ui/components/zoom-controls.slint
+#: ui/dialogs/settings-dialog.slint
 msgid "Fit to width"
 msgstr ""
 
@@ -13321,6 +13338,14 @@ msgid "Plain text in a fixed-width font"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
+msgid "Default zoom"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "message text size reading font size zoom"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
 #: ui/read-receipts.slint
 msgid "Read receipts"
 msgstr ""
@@ -13376,6 +13401,14 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "Send new messages from"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "Editor display size"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid "compose editor zoom reply font size"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
@@ -13852,6 +13885,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid ""
+"Opening zoom for messages. Fixed sizes keep wide messages readable with "
+"horizontal scrolling. Each device keeps its own choice."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
 "When a sender asks to be notified that you read their message. Always send "
 "still asks when a request looks unusual or the sender can't be confirmed."
 msgstr ""
@@ -13913,6 +13952,12 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint
 msgid "New messages, replies and forwards start at this size."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint
+msgid ""
+"Scales text in the composer while you write, including plain-text replies, "
+"without changing the size recipients see. Each device keeps its own choice."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint

@@ -328,6 +328,9 @@ pub struct GpuEmailRenderer {
     /// It comes back as it was, whatever is found meanwhile.
     pub left_end: Option<(i32, flectar_mail_core::repeated_text::RepeatedEnd)>,
     pub zoom: f32,
+    /// Opening zoom for new messages and the Reset zoom target (`None` = fit to
+    /// width, `Some(zoom)` = fixed percentage).
+    pub default_zoom: Option<f32>,
     pub auto_fit: bool,
     fit_viewport: Option<(f32, f32)>,
     pub layout_width: f32,
@@ -422,6 +425,7 @@ impl GpuEmailRenderer {
             repeated_end: None,
             left_end: None,
             zoom: 1.0,
+            default_zoom: None,
             auto_fit: false,
             fit_viewport: None,
             layout_width: 520.0,
@@ -555,6 +559,47 @@ impl GpuEmailRenderer {
     /// 100% first, whatever the last one was zoomed to.
     fn opening_zoom(&self) -> f32 {
         if self.auto_fit { 1.0 } else { self.zoom }
+    }
+
+    /// Resets the renderer's zoom and auto-fit state to its configured default:
+    /// fit-to-width when `default_zoom` is `None`, or a fixed scale when `Some`.
+    pub fn reset_to_default_zoom(&mut self) {
+        match self.default_zoom {
+            None => {
+                self.auto_fit = true;
+                self.zoom = 1.0;
+            }
+            Some(zoom) => {
+                self.auto_fit = false;
+                self.zoom = zoom;
+            }
+        }
+        self.fit_viewport = None;
+        self.last_size = None;
+        self.dirty = true;
+        #[cfg(any(feature = "gpu-renderer", test))]
+        {
+            self.gpu_refused = None;
+        }
+    }
+
+    /// Sets the default zoom used when opening new messages and on Reset zoom.
+    /// `None` fits wide messages to the viewport; `Some(zoom)` opens at a fixed
+    /// scale so wide messages stay readable and scroll horizontally. If the
+    /// current message is still at the previous default, updates it at once.
+    pub fn set_default_zoom(&mut self, zoom: Option<f32>) {
+        let zoom = zoom.map(|z| z.clamp(MIN_EMAIL_ZOOM, 3.0));
+        if self.default_zoom == zoom {
+            return;
+        }
+        let was_default = match self.default_zoom {
+            None => self.auto_fit,
+            Some(previous) => !self.auto_fit && (self.zoom - previous).abs() < 0.001,
+        };
+        self.default_zoom = zoom;
+        if was_default {
+            self.reset_to_default_zoom();
+        }
     }
 
     pub fn prepare_email_html(
@@ -1272,8 +1317,8 @@ impl GpuEmailRenderer {
         if !self.dirty && self.fit_viewport == Some(fit) {
             return None;
         }
-        // Measure authored overflow at 100%, then lay out the final viewport
-        // at the chosen scale. Recompute when resized or resources change. A
+        // Measure authored overflow at 100%, then lay out the final viewport at
+        // the chosen scale. Recompute when resized or resources change. A
         // message that has just been prepared is laid out at 100% already.
         let laid_out = !self.dirty && self.zoom == 1.0 && self.last_size == Some(full);
         if !laid_out {
