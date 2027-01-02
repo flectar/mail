@@ -5,6 +5,8 @@ export component FocusVisibleScope inherits FocusScope {
     out property <bool> focus-visible: self.has-focus && self.keyboard-focus;
     // The focus last came here with Tab.
     out property <bool> reached-by-tab: false;
+    // It is a text that Space scrolls, for as long as the key is held.
+    in property <bool> scrolls: false;
 
     focus-gained(reason) => {
         self.reached-by-tab = reason == FocusReason.tab-navigation;
@@ -19,6 +21,10 @@ export component FocusVisibleScope inherits FocusScope {
     // which Android doesn't count as keyboard use either.
     capture-key-pressed(event) => {
         if event.text != Key.Back { self.keyboard-focus = true; }
+        // One press of a key presses a control once, however long it is held.
+        if event.repeat && self.has-focus && !self.scrolls && (event.text == Key.Return || event.text == Key.Space) {
+            return accept;
+        }
         reject
     }
 

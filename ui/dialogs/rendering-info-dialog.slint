@@ -107,7 +107,7 @@ export component RenderingInfoDialog inherits Rectangle {
                     return accept;
                 }
                 if event.text == Key.Return || event.text == Key.Space {
-                    root.activate-selected();
+                    if !event.repeat { root.activate-selected(); }
                     return accept;
                 }
                 reject

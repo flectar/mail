@@ -915,6 +915,8 @@ export component FilesView inherits Rectangle {
                         row-focus := FocusScope {
                             enabled: !FilesUi.busy;
                             key-pressed(event) => {
+                                // A key that is held goes one folder deeper, not on and on.
+                                if event.text == Key.Return && event.repeat { return accept; }
                                 if event.text == Key.Return { FilesUi.selected = index; if row.directory { FilesUi.command("enter", "" + index, ""); } else { root.show("preview", "" + index); } return accept; }
                                 if event.text == " " { FilesUi.selected = index; return accept; }
                                 return reject;

@@ -1,0 +1,58 @@
+diff --git a/crates/i-slint-core/window.rs b/crates/i-slint-core/window.rs
+index 9835fd41f7..1b892f11f2 100644
+--- a/crates/i-slint-core/window.rs
++++ b/crates/i-slint-core/window.rs
+@@ -731,6 +731,8 @@ pub struct WindowInner {
+ 
+     /// ItemRC that currently have the focus (possibly an instance of TextInput)
+     pub focus_item: RefCell<crate::item_tree::ItemWeak>,
++    /// The item that had the focus as the last key was pressed.
++    key_press_item: RefCell<crate::item_tree::ItemWeak>,
+     focus_item_visibility_tracker: ChangeTracker,
+     focus_item_position_tracker: ChangeTracker,
+     /// The last text that was sent to the input method
+@@ -831,6 +833,7 @@ impl WindowInner {
+                 ),
+             }),
+             focus_item: Default::default(),
++            key_press_item: Default::default(),
+             focus_item_visibility_tracker: Default::default(),
+             focus_item_position_tracker: Default::default(),
+             last_ime_text: Default::default(),
+@@ -1640,6 +1643,16 @@ impl WindowInner {
+         internal_key_event.key_event.modifiers =
+             self.context().modifiers().get().modifiers_for(&internal_key_event);
+ 
++        // Not keys such as Tab, Backspace and the arrows, which may go from item to item.
++        let types_or_presses = internal_key_event.event_type == KeyEventType::KeyPressed
++            && internal_key_event.key_event.text.chars().next().is_some_and(|key| {
++                key == '\n' || !(key.is_control() || ('\u{F700}'..='\u{F8FF}').contains(&key))
++            });
++        let repeat = internal_key_event.key_event.repeat;
++        if types_or_presses && !repeat {
++            self.key_press_item.replace(self.focus_item.borrow().clone());
++        }
++
+         // Emulate macOS menubar behavior: The OS consumes the event before it reaches any
+         // Slint widgets. Therefore we process the menubar shortcuts here first and abort event
+         // propagation if a shortcut matches.
+@@ -1657,6 +1670,19 @@ impl WindowInner {
+             item = None;
+         }
+ 
++        // What gets the focus while a key is held, such as the first field of a dialog the key
++        // opened, neither types nor is pressed. A list goes on with its letters, as those that
++        // go to the next row.
++        if types_or_presses
++            && repeat
++            && *self.key_press_item.borrow()
++                != item.as_ref().map(ItemRc::downgrade).unwrap_or_default()
++            && (internal_key_event.key_event.text.starts_with(['\n', ' '])
++                || item.as_ref().is_some_and(|i| i.downcast::<crate::items::TextInput>().is_some()))
++        {
++            return crate::input::KeyEventResult::EventAccepted;
++        }
++
+         let item_list = {
+             let mut tmp = Vec::new();
+             let mut item = item.clone();
