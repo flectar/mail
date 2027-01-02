@@ -2752,6 +2752,7 @@ mod tests {
             rsvp_status: Some("ACCEPTED".into()),
             is_local: false,
             editable: false,
+            deletable: false,
             calendar_id: None,
             rrule: None,
             starts_at: 1_000,
