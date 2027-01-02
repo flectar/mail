@@ -28,6 +28,7 @@ use crate::sync::pacing::{AccountPace, Backoff};
 use crate::sync::rest::more_to_download;
 use crate::waiting::large_step;
 use futures::stream::{FuturesUnordered, StreamExt};
+use rusqlite::OptionalExtension;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -127,10 +128,10 @@ async fn run_at(
             .read(move |conn| {
                 let queue = queue(conn, account_id, since, GROUP)?;
                 let retry_at = repo::messages::next_content_retry(conn, account_id, now_ms())?;
-                Ok((queue, retry_at))
+                Ok((queue, retry_at, headers_in(conn, account_id)?))
             })
             .await;
-        let (queue, retry_at) = match queue {
+        let (queue, retry_at, headers_in) = match queue {
             Ok(queue) => queue,
             Err(error) => {
                 tracing::warn!(account_id, %error, "Gmail prefetch: lookup failed");
@@ -138,7 +139,10 @@ async fn run_at(
             }
         };
         if queue.is_empty() {
-            all_mail::forget(account_id);
+            // Until then the texts are still to come, and need it.
+            if headers_in {
+                all_mail::forget(account_id);
+            }
             none_left = Some(retry_at);
             continue;
         }
@@ -435,6 +439,18 @@ pub(super) fn wanted(ctx: &SyncCtx, settings: &watch::Receiver<AccountSettings>)
     settings.borrow().download != DownloadPolicy::Headers && !ctx.metered.downloads_wait()
 }
 
+/// Whether the first sync has all headers. The texts wait for that.
+fn headers_in(conn: &rusqlite::Connection, account_id: i64) -> Result<bool> {
+    let done = conn
+        .query_row(
+            "SELECT backfill_done FROM gmail_sync_state WHERE account_id = ?1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(done.unwrap_or(false))
+}
+
 /// The next bodies to download. None while the account needs signing in
 /// again: the sync asks for that, and wakes the walk once it reaches Gmail.
 pub(super) fn queue(
@@ -604,6 +620,25 @@ mod tests {
                 "body": {"size": 5, "data": "Qm9keSA"},
             },
         })
+    }
+
+    /// What is known of all mail is kept until then.
+    #[tokio::test]
+    async fn headers_are_in_once_the_first_sync_says_so() {
+        let (_dir, ctx, config) = queued_account().await;
+        let account_id = config.id;
+        let is_in = async |account_id| {
+            let read = ctx.db.read(move |conn| headers_in(conn, account_id));
+            read.await.unwrap()
+        };
+        assert!(is_in(account_id).await);
+        assert!(!is_in(account_id + 1).await, "no sync yet");
+        let begins = ctx.db.write(|conn| {
+            conn.execute("UPDATE gmail_sync_state SET backfill_done = 0", [])?;
+            Ok(())
+        });
+        begins.await.unwrap();
+        assert!(!is_in(account_id).await);
     }
 
     /// On a clock that runs, as the others here stand still between steps.
