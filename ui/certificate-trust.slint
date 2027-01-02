@@ -354,7 +354,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
                         col: 0;
                         min-width: root.compact ? 0px : max(64px, self.content-width);
                         preferred-width: root.compact ? 0px : max(64px, self.content-width);
-                        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;
+                        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
                         wrap-label: root.compact;
                         text: @tr("Don't trust");
                         primary: true;
@@ -365,7 +365,7 @@ export component CertificateTrustPanel inherits VerticalLayout {
                         col: root.compact ? 0 : 1;
                         min-width: root.compact ? 0px : max(64px, self.content-width);
                         preferred-width: root.compact ? 0px : max(64px, self.content-width);
-                        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height) : LayoutMetrics.medium-control-height;
+                        height: root.compact ? max(LayoutMetrics.touch-target, self.label-height + 8px) : LayoutMetrics.medium-control-height;
                         wrap-label: root.compact;
                         text: @tr("Trust this certificate");
                         enabled: root.enabled;

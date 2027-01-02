@@ -759,7 +759,6 @@ export component MailView inherits FocusScope {
             reading-pane := BoundReadingPane {
                 print_supported: root.print_supported;
                 browser_supported: root.browser_supported;
-                full-width: root.single-pane;
                 show-avatars: root.show-avatars;
                 visible: root.reader-shown;
                 shown: self.visible;
@@ -771,7 +770,6 @@ export component MailView inherits FocusScope {
                 opacity: !root.single-pane || root.compact-page == "message" ? 1 : 0;
                 animate opacity { duration: 170ms; easing: ease-out; enabled: root.single-pane && MotionSettings.enabled; }
                 compact: root.compact;
-                window-width: root.single-pane ? self.width : root.width;
                 has_selected: root.has_selected;
                 previous-email-id: root.previous-email-id;
                 next-email-id: root.next-email-id;

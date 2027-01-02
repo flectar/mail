@@ -63,6 +63,7 @@ slint::slint! {
         callback ranged(int, int, int);
         callback page-requested();
         callback searched(string);
+        callback dropped(data-transfer);
         public function focus-list() { list.focus-list(true); }
         init => { Palette.color-scheme = ColorScheme.light; }
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
@@ -99,6 +100,14 @@ slint::slint! {
             check_email_range(anchor, target, previous) => { root.ranged(anchor, target, previous); }
             load_more => { root.page-requested(); }
             search_changed(query) => { root.searched(query); }
+        }
+        // Takes what is dragged from the list.
+        DropArea {
+            can-drop(event) => { return DragAction.move; }
+            dropped(event) => {
+                root.dropped(event.data);
+                return DragAction.move;
+            }
         }
     }
 
@@ -2172,10 +2181,20 @@ fn a_plain_click_ends_the_selection() {
     let log = windows.clone();
     ui.global::<ReaderWindows>()
         .on_open(move |id| log.borrow_mut().push(id));
-    ui.global::<MailDragApi>().on_make_transfer(|_, _| {
+    // A drag carries how many messages are checked. The app knows that by
+    // itself, and the list can't see it change.
+    let picked = Rc::new(Cell::new(0));
+    let count = picked.clone();
+    ui.global::<MailDragApi>().on_make_transfer(move |_, _| {
         let mut transfer = slint::DataTransfer::default();
-        transfer.set_user_data(Rc::new(()));
+        transfer.set_user_data(Rc::new(count.get()));
         transfer
+    });
+    let carried = Rc::new(Cell::new(0));
+    let dropped = carried.clone();
+    ui.on_dropped(move |data| {
+        let count = data.user_data().unwrap().downcast::<usize>().unwrap();
+        dropped.set(*count);
     });
     ui.window().set_size(slint::PhysicalSize::new(500, 1000));
     six_messages(&ui);
@@ -2191,6 +2210,7 @@ fn a_plain_click_ends_the_selection() {
             entry.email.checked = !entry.is_header && ids.contains(&entry.email.id);
             entries.set_row_data(index, entry);
         }
+        picked.set(ids.len());
         ui.set_checked_count(ids.len() as i32);
         render(&software, 500, 1000, "a plain click");
     };
@@ -2239,24 +2259,38 @@ fn a_plain_click_ends_the_selection() {
     });
     assert_eq!(ui.get_checked_count(), 0);
 
-    // A drag takes the checked messages along, and they stay checked.
-    check(&[1, 2, 3]);
-    let position = row_text(window, 2);
-    window.dispatch_event(WindowEvent::PointerMoved { position });
-    window.dispatch_event(WindowEvent::PointerPressed {
-        position,
-        button: left,
-    });
-    for across in [10.0, 20.0, 40.0] {
-        window.dispatch_event(WindowEvent::PointerMoved {
-            position: slint::LogicalPosition::new(position.x + across, position.y),
+    // A drag takes the checked messages along, also those checked after the one
+    // it begins on, and they stay checked. It can begin on the message's box too.
+    for (on_box, ids) in [(true, &[1, 2, 3, 4][..]), (false, &[1, 2, 3])] {
+        check(&[2]);
+        let position = if on_box {
+            let label = AccessibleStringProperty::Label;
+            point_in(&shown(window, label, "Deselect Sender 2"), 0.5)
+        } else {
+            row_text(window, 2)
+        };
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        check(ids);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: left,
         });
+        for across in [10.0, 20.0, 40.0] {
+            window.dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(position.x + across, position.y),
+            });
+        }
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: left,
+        });
+        assert_eq!(
+            (carried.replace(0), ui.get_checked_count()),
+            (ids.len(), ids.len() as i32),
+            "on its box: {on_box}"
+        );
     }
-    window.dispatch_event(WindowEvent::PointerReleased {
-        position,
-        button: left,
-    });
-    assert_eq!(ui.get_checked_count(), 3);
 
     // A finger opens a message, checked or not, and leaves the others checked.
     for id in [6, 1] {

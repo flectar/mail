@@ -599,7 +599,7 @@ export component RuleEditor inherits FormSurface {
                 spacing: 8px;
                 padding-top: 2px;
                 Button {
-                    height: max(root.button-height, self.label-height);
+                    height: max(root.button-height, self.label-height + 8px);
                     wrap-label: true;
                     text: @tr("Save rule");
                     primary: true;
@@ -607,14 +607,14 @@ export component RuleEditor inherits FormSurface {
                     clicked => { MailRules.save(); }
                 }
                 Button {
-                    height: max(root.button-height, self.label-height);
+                    height: max(root.button-height, self.label-height + 8px);
                     wrap-label: true;
                     text: @tr("Run on Inbox…");
                     enabled: !MailRules.busy;
                     clicked => { MailRules.run(); }
                 }
                 if MailRules.editing-id != 0 : Button {
-                    height: max(root.button-height, self.label-height);
+                    height: max(root.button-height, self.label-height + 8px);
                     wrap-label: true;
                     text: @tr("Delete rule");
                     destructive: true;
@@ -622,7 +622,7 @@ export component RuleEditor inherits FormSurface {
                     clicked => { MailRules.delete(); }
                 }
                 Button {
-                    height: max(root.button-height, self.label-height);
+                    height: max(root.button-height, self.label-height + 8px);
                     wrap-label: true;
                     text: @tr("Cancel");
                     clicked => { root.close(); }

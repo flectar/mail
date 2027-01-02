@@ -134,7 +134,7 @@ export { ProfileMenu } from "components/profile-switcher.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
 import { DrawerBehindBars, DrawerMetrics, WorkspaceFrame } from "components/workspace-layout.slint";
-import { SidebarRoom } from "components/sidebar-pane.slint";
+import { SidebarPane, SidebarRoom } from "components/sidebar-pane.slint";
 import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
@@ -1903,7 +1903,7 @@ export component AppWindow inherits Window {
     in property <string> calendar_selected_date_label: "";
     in property <[string]> calendar_hour_labels: ["00:00", "01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00", "08:00", "09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00", "23:00"];
     in property <bool> calendar_selected_date_has_events: false;
-    in-out property <bool> calendar_sidebar_collapsed: false;
+    in-out property <bool> calendar_sidebar_collapsed: root.sidebar-folds;
     in-out property <string> calendar_view_mode: "week";
     in-out property <bool> calendar_editor_open: false;
     changed calendar_editor_open => {
@@ -1934,10 +1934,10 @@ export component AppWindow inherits Window {
     in property <string> selected_scope_title;
     out property <string> display_scope_title: MailboxWords.title(root.selected_scope_mailbox, root.selected_scope_title);
     in property <bool> trash_view: false;
-    in-out property <bool> mail_sidebar_collapsed: false;
+    in-out property <bool> mail_sidebar_collapsed: root.sidebar-folds;
     private property <length> mail-sidebar-scroll-y: 0px;
-    in-out property <bool> contacts_sidebar_collapsed: false;
-    in-out property <bool> files_sidebar_collapsed: false;
+    in-out property <bool> contacts_sidebar_collapsed: root.sidebar-folds;
+    in-out property <bool> files_sidebar_collapsed: root.sidebar-folds;
     in property <string> unified_count: "";
     in-out property <string> search_query: "";
     in property <string> search_filter: "All mail";
@@ -2374,6 +2374,10 @@ export component AppWindow inherits Window {
     // This content-driven breakpoint is the smallest width that can hold the
     // rail, folders, message list, and a useful reading pane simultaneously.
     out property <bool> compact-layout: root.width - root.safe-area-insets.left - root.safe-area-insets.right < 980px;
+    // In a look with larger parts it can't hold all four yet. The sidebar starts
+    // folded away there, until somebody shows or hides it, but not beside the one
+    // pane of the minimal layout.
+    private property <bool> sidebar-folds: !root.compact-layout && !SidebarPane.fits && root.workspace_layout != "minimal";
     // A narrow window's composer covers it, so no notice shows then.
     private property <bool> notice-covered: root.compact-layout && ComposerUi.open;
     changed notice-covered => { Notice.covered = root.notice-covered; }

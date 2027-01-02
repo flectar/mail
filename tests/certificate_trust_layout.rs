@@ -1,11 +1,12 @@
 //! The certificate panel's buttons sit side by side on a desktop and stack
 //! on a phone, Don't trust first, each as wide as the panel and at least a
-//! touch target tall, with labels that wrap. Its path names a root only
-//! where the path reaches one, whatever an issuer reads as. Tab and screen
-//! readers reach Don't trust before Trust.
+//! touch target tall, with labels that wrap and keep off the button's edges.
+//! Its path names a root only where the path reaches one, whatever an issuer
+//! reads as. Tab and screen readers reach Don't trust before Trust.
 
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::{ComplexText, Orientation};
 use i_slint_core::lengths::{LogicalLength, LogicalRect};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
@@ -70,6 +71,28 @@ fn bounds(ui: &TrustLayoutHarness, label: &str) -> LogicalRect {
     let item = labelled(ui, label).unwrap_or_else(|| panic!("{label} is shown"));
     let geometry = item.geometry();
     LogicalRect::new(item.map_to_window(geometry.origin), geometry.size)
+}
+
+/// How tall the lines are that the label of the button `label` takes.
+fn lines_height(ui: &TrustLayoutHarness, label: &str) -> f32 {
+    let adapter = WindowInner::from_pub(ui.window()).window_adapter();
+    let button = labelled(ui, label).unwrap_or_else(|| panic!("{label} is shown"));
+    button
+        .visit_descendants(|item| {
+            let is_label = item
+                .downcast::<ComplexText>()
+                .is_some_and(|text| text.as_pin_ref().text() == label);
+            if !is_label {
+                return ControlFlow::Continue(());
+            }
+            let width = item.geometry().width();
+            let tree = item.borrow();
+            let needs = tree
+                .as_ref()
+                .layout_info(Orientation::Vertical, width, &adapter, item);
+            ControlFlow::Break(needs.preferred)
+        })
+        .unwrap_or_else(|| panic!("the button {label} has its label"))
 }
 
 /// The accessible label of the element that holds the keyboard focus.
@@ -209,6 +232,11 @@ fn the_buttons_stack_on_a_phone_and_the_path_names_only_real_roots() {
             assert!(
                 yes.size.height > 44.0,
                 "the long label wraps onto more lines at {case}: {yes:?}"
+            );
+            let lines = lines_height(&ui, TRUST);
+            assert!(
+                yes.size.height >= lines + 7.5,
+                "the lines have room at {case}: {lines} in {yes:?}"
             );
         }
     }

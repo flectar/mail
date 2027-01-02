@@ -1,5 +1,6 @@
 import { MotionSettings } from "../../design-system.slint";
 import { TypeScale } from "../../typography.slint";
+import { FittingSize } from "../../components/fitting-size.slint";
 import { M3 } from "m3.slint";
 import { Ripple } from "ripple.slint";
 
@@ -84,7 +85,7 @@ export component CompactNavItemFace inherits Rectangle {
         color: root.active ? M3.secondary : M3.on-surface-variant;
         // LabelTextFont: label medium.
         // A name that is wider than its share of the bar gets smaller.
-        font-size: TypeScale.caption * min(1, root.width / max(1px, name-width.preferred-width));
+        font-size: name-size.fitted;
         font-weight: 500;
         letter-spacing: 0.5px;
         horizontal-alignment: center;
@@ -92,14 +93,12 @@ export component CompactNavItemFace inherits Rectangle {
         overflow: elide;
         accessible-role: none;
     }
-    name-width := Text {
-        x: 0px;
-        y: 0px;
-        visible: false;
+    name-size := FittingSize {
         text: root.label;
-        font-size: TypeScale.caption;
-        font-weight: 500;
+        size: TypeScale.caption;
+        weight: 500;
         letter-spacing: 0.5px;
-        accessible-role: none;
+        // Two names that each fill their share keep apart.
+        room: root.width - 4px;
     }
 }

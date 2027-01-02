@@ -12,6 +12,7 @@ import { MailboxWords } from "../mailbox-words.slint";
 import { PopupMenu } from "popup-menu.slint";
 import { CompactNavItemFace, CompactNavSurface, Icons, TabStripSurface } from "../look.slint";
 import { ActiveTab, NewTabSlot, RailButton, TabsSlot } from "../look-parts.slint";
+import { RailNamesWidth } from "../rail-names.slint";
 import { TabMetrics } from "tab-shape.slint";
 
 export { TabRow, TabsUi }
@@ -28,17 +29,19 @@ component ProductRailItem inherits Rectangle {
     in property <color> accent-color;
     in property <color> accent-background;
     in property <color> muted-color;
+    out property <length> least-width: button.least-width;
     callback clicked;
 
     // Desktop navigation is icon-only. The target and selected surface remain
-    // square so each destination has an even, predictable hit area.
-    height: RailMetrics.item-height;
+    // square so each destination has an even, predictable hit area. A look that
+    // shows the names gives one of two lines the room.
+    height: RailMetrics.item-height + button.second-line;
 
     button := RailButton {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: RailMetrics.button-width;
-        height: RailMetrics.button-height;
+        height: RailMetrics.button-height + self.second-line;
         ghost: true;
         icon: root.active ? root.filled-icon : root.outline-icon;
         icon-size: root.active ? RailMetrics.icon-size + RailMetrics.current-icon-growth : RailMetrics.icon-size;
@@ -78,6 +81,10 @@ export component ProductRail inherits Rectangle {
         divider-color: root.divider-color;
     }
 
+    RailNamesWidth {
+        least-width: max(mail.least-width, calendar.least-width, files.least-width, contacts.least-width, settings.least-width);
+    }
+
     VerticalBox {
         x: 0px;
         y: 0px;
@@ -89,7 +96,7 @@ export component ProductRail inherits Rectangle {
         padding-left: 0px;
         spacing: RailMetrics.spacing;
 
-        ProductRailItem {
+        mail := ProductRailItem {
             label: @tr("Mail");
             outline-icon: Icons.mail;
             filled-icon: Icons.mail-filled;
@@ -100,7 +107,7 @@ export component ProductRail inherits Rectangle {
             clicked => { root.select-view("mail"); }
         }
 
-        ProductRailItem {
+        calendar := ProductRailItem {
             label: @tr("Calendar");
             outline-icon: Icons.calendar;
             filled-icon: Icons.calendar-filled;
@@ -111,7 +118,7 @@ export component ProductRail inherits Rectangle {
             clicked => { root.select-view("calendar"); }
         }
 
-        ProductRailItem {
+        files := ProductRailItem {
             label: @tr("Files");
             outline-icon: Icons.files;
             filled-icon: Icons.files-filled;
@@ -122,7 +129,7 @@ export component ProductRail inherits Rectangle {
             clicked => { root.select-view("files"); }
         }
 
-        ProductRailItem {
+        contacts := ProductRailItem {
             label: @tr("Contacts");
             outline-icon: Icons.contacts;
             filled-icon: Icons.contacts-filled;
@@ -136,7 +143,7 @@ export component ProductRail inherits Rectangle {
 
         Rectangle { vertical-stretch: 1; }
 
-        ProductRailItem {
+        settings := ProductRailItem {
             label: @tr("Settings");
             outline-icon: Icons.gear;
             filled-icon: Icons.gear-filled;

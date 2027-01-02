@@ -188,11 +188,11 @@ component CalendarConnectionItem inherits Rectangle {
                     remove => { root.remove(); }
                 }
                 Rectangle {
-                    width: 46px;
+                    width: max(46px, syncs.width);
                     height: 36px;
-                    Switch {
+                    syncs := Switch {
                         x: parent.width - self.width;
-                        y: 7px;
+                        y: (parent.height - self.height) / 2;
                         checked: root.connection.enabled;
                         control-label: @tr("Sync {}", root.title);
                         toggled => { root.toggled(self.checked); }
