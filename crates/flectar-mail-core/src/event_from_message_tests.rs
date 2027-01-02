@@ -200,6 +200,102 @@ async fn a_message_link_finds_the_message_in_the_event_s_account_first() {
     assert_eq!(found("https://example.com", 1).await, None);
 }
 
+/// A copy that wasn't thrown away comes first, wherever it is, then one in the
+/// open account. A draft can have the Message-ID of a message that went out,
+/// and is never what a link means.
+#[tokio::test]
+async fn a_message_link_leaves_trash_and_spam_for_last_and_drafts_out() {
+    let (_temp, core) = core().await;
+    let id = "same@mail.example";
+    let mut copies = Vec::new();
+    for account in [1, 1, 1, 2] {
+        copies.push(message(&core, account, id, false, "Hi").await);
+    }
+    let [draft, trashed, kept, elsewhere] = copies[..] else {
+        unreachable!()
+    };
+    core.db
+        .write(move |conn| {
+            conn.execute_batch(&format!(
+                "INSERT INTO folders (id, account_id, path, role) VALUES (9, 1, 'Trash', 'trash');
+                 INSERT INTO folders (id, account_id, path, parent_id) VALUES (10, 1, 'Trash/Old', 9);
+                 UPDATE messages SET is_draft = 1 WHERE id = {draft};
+                 UPDATE messages SET folder_id = 10 WHERE id = {trashed};"
+            ))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let found = |account| {
+        let core = &core;
+        async move {
+            let found = core.messages_for_link("mid:same@mail.example", account);
+            let found = found.await.unwrap().into_iter();
+            found.map(|found| found.message_id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(found(0).await, [kept, elsewhere, trashed]);
+    assert_eq!(found(2).await, [elsewhere, kept, trashed]);
+    // Mail that is kept on this device alone has a link as well.
+    core.db
+        .write(move |conn| {
+            conn.execute_batch(&format!(
+                "UPDATE accounts
+                 SET mail_protocol = 'local', email = NULL, provider = NULL, auth_kind = NULL,
+                     username = NULL, incoming_host = NULL, incoming_port = NULL,
+                     smtp_host = NULL, smtp_port = NULL, settings_json = NULL
+                 WHERE id = 2;
+                 UPDATE messages SET is_draft = 1 WHERE id = {kept};"
+            ))?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(found(1).await, [elsewhere, trashed]);
+}
+
+/// What "Copy link" and agents get.
+#[tokio::test]
+async fn messages_have_a_link_unless_they_are_drafts_or_have_no_message_id() {
+    let (_temp, core) = core().await;
+    let id = message(&core, 1, "a/b@mail.example", false, "Hi").await;
+    let detail = core.stored_message(id).await.unwrap();
+    let thread = detail.thread_id;
+    let links = || async {
+        let row = core.get_message_summary(id).await.unwrap().unwrap();
+        let detail = core.stored_message(id).await.unwrap();
+        let thread = core.get_thread_summary(thread).await.unwrap().unwrap();
+        [row.link, detail.link, thread.link]
+    };
+    let link = Some("mid:a%2Fb@mail.example".to_owned());
+    assert_eq!(links().await, [link.clone(), link.clone(), link.clone()]);
+    // A conversation's is that of its newest message, but not of a draft.
+    let answer = message(&core, 1, "answer@mail.example", false, "Hi").await;
+    let change = |sql: String| core.db.write(move |conn| Ok(conn.execute_batch(&sql)?));
+    change(format!(
+        "UPDATE messages SET thread_id = {thread}, date = date + 1, is_draft = 1 WHERE id = {answer}"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(links().await[2], link);
+    change(format!(
+        "UPDATE messages SET is_draft = 0 WHERE id = {answer}"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(links().await[2].as_deref(), Some("mid:answer@mail.example"));
+    change("UPDATE messages SET message_id = NULL".into())
+        .await
+        .unwrap();
+    assert_eq!(links().await, [None, None, None]);
+    change(format!(
+        "UPDATE messages SET message_id = 'draft@mail.example', is_draft = 1 WHERE id = {id}"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(links().await, [None, None, None]);
+}
+
 #[tokio::test]
 async fn an_event_keeps_its_link_to_the_message_and_refuses_other_links() {
     let (_temp, core) = core().await;

@@ -672,7 +672,7 @@ class ReleaseTests(unittest.TestCase):
             desktop = (home / ".local/share/applications/com.flectar.mail.desktop").read_text()
             exec_lines = [line for line in desktop.splitlines() if line.startswith("Exec=")]
             self.assertEqual(exec_lines, [f'Exec="{installed}" %U', f'Exec="{installed}" mailto:'])
-            self.assertIn("MimeType=x-scheme-handler/mailto;\n", desktop)
+            self.assertIn("MimeType=x-scheme-handler/mailto;x-scheme-handler/mid;\n", desktop)
 
     def test_windows_notifications_use_the_identity_the_app_knows(self):
         # Clicks on toasts reach the app through the COM class each kind of
@@ -756,8 +756,15 @@ class ReleaseTests(unittest.TestCase):
         capabilities = rf"Software\Clients\Mail\{name}\Capabilities"
         self.assertEqual(entries[(rf"Software\RegisteredApplications", name)], capabilities)
         self.assertEqual(entries[(capabilities, "ApplicationName")], name)
+        # Windows asks which app opens a link by the program's own name.
+        self.assertIn(f'.set("FileDescription", "{name}")', (root / "build.rs").read_text())
         self.assertEqual(entries[(capabilities, "ApplicationDescription")], description)
-        self.assertEqual(entries[(rf"{capabilities}\URLAssociations", "mailto")], prog_id)
+        for scheme in ("mailto", "mid"):
+            self.assertEqual(entries[(rf"{capabilities}\URLAssociations", scheme)], prog_id)
+        # Without this key Windows says that no app opens the link.
+        self.assertEqual(entries[(r"Software\Classes\mid", "URL Protocol")], "")
+        self.assertIn('const URL_PROTOCOL: &str = "URL Protocol";', windows)
+        self.assertIn(r'set_value(r"Software\Classes\mid", None, OsStr::new("URL:mid"))', windows)
         self.assertEqual(
             entries[(rf"Software\Classes\{prog_id}\shell\open\command", "")],
             rf'""{{app}}\flectar-mail.exe"" {option} ""%1""',
@@ -1206,18 +1213,19 @@ else:
                 self.assertNotIn("packaging", pri["config"])
                 # Mail links arrive the way the app accepts them, as the
                 # whole command line after its option, with a packaged logo.
-                protocol = manifest.find(
+                protocols = manifest.findall(
                     "m:Applications/m:Application/m:Extensions/uap3:Extension/uap3:Protocol", ns,
                 )
-                self.assertEqual(protocol.get("Name"), "mailto")
-                option, link = protocol.get("Parameters").split(" ")
-                self.assertIn(
-                    f'MAILTO_OPTION: &str = "{option}"',
-                    (SCRIPTS.parent / "src/mailto_links.rs").read_text(),
-                )
-                self.assertEqual(link, '"%1"')
-                logo = Path(protocol.find("uap:Logo", ns).text.replace("\\", "/"))
-                self.assertTrue(list((packaged / logo.parent).glob(f"{logo.stem}.*.png")), logo)
+                self.assertEqual([protocol.get("Name") for protocol in protocols], ["mailto", "mid"])
+                for protocol in protocols:
+                    option, link = protocol.get("Parameters").split(" ")
+                    self.assertIn(
+                        f'MAILTO_OPTION: &str = "{option}"',
+                        (SCRIPTS.parent / "src/mailto_links.rs").read_text(),
+                    )
+                    self.assertEqual(link, '"%1"')
+                    logo = Path(protocol.find("uap:Logo", ns).text.replace("\\", "/"))
+                    self.assertTrue(list((packaged / logo.parent).glob(f"{logo.stem}.*.png")), logo)
                 # The package has the icon of the entry in the jump list too.
                 icon = re.search(r'"ms-appx:///(Assets/\w+)\.png"',
                                  (SCRIPTS.parent / "src/jump_list.rs").read_text()).group(1)

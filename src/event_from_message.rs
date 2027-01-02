@@ -11,7 +11,7 @@ use crate::calendar::EventPrefill;
 use crate::calendar_editor::EditorFields;
 use crate::date_format::finder::{self, FoundTime};
 use chrono::NaiveDateTime;
-use flectar_mail_core::models::{Address, EventFromMessage, LinkedMessage};
+use flectar_mail_core::models::{Address, EventFromMessage};
 
 /// How long an event lasts when the message gives no end, as Thunderbird's
 /// events made from a message do.
@@ -261,52 +261,15 @@ impl Controller {
             .set_attendee_suggestions(ModelRc::new(VecModel::from(rows)));
     }
 
-    /// "Open email" in an event's details: the message its `mid:` link
-    /// names, found by its Message-ID in the mail list wherever it is, as
-    /// Gmail's `rfc822msgid:` search does.
+    /// "Open email" in an event's details: the message its `mid:` link names,
+    /// wherever it is, of the event's own account first, though any of the
+    /// user's can have it.
     fn open(&self, link: String) {
-        let (Some(app), Some(core)) = (self.app.upgrade(), self.core()) else {
-            return;
-        };
-        let Some(header_id) = flectar_mail_core::mid_url::message_id(&link) else {
-            return;
-        };
-        // The event's own account comes first, though any of the user's
-        // has the message.
-        let account_id = self
-            .calendar
-            .borrow()
-            .events
-            .iter()
-            .find(|event| event.url == link)
-            .map_or(0, |event| event.account_id);
-        let state = Rc::clone(&self.state);
-        let weak = app.as_weak();
-        let task = self
-            .runtime
-            .spawn(async move { core.message_for_link(link, account_id).await });
-        let abort = task.abort_handle();
-        if slint::spawn_local(async move {
-            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
-            let Some(app) = weak.upgrade() else {
-                return;
-            };
-            match result {
-                Ok(Some(message)) => reveal(&app, &state, message, &header_id),
-                Ok(None) => crate::undo::tell(
-                    &app,
-                    UiMessage::plain("The email isn't on this device. It may have been deleted."),
-                ),
-                Err(error) => crate::undo::tell(
-                    &app,
-                    UiMessage::detail("Could not show the message: {}", error),
-                ),
-            }
-        })
-        .is_err()
-        {
-            abort.abort();
-        }
+        let calendar = self.calendar.borrow();
+        let event = calendar.events.iter().find(|event| event.url == link);
+        let account_id = event.map_or(0, |event| event.account_id);
+        drop(calendar);
+        crate::message_link::open(link, crate::message_link::Source::Event(account_id));
     }
 }
 
@@ -346,33 +309,6 @@ fn editor_times(found: Option<FoundTime>, now: NaiveDateTime) -> EditorFields {
 
 fn minutes(at: NaiveDateTime) -> i32 {
     i32::try_from(at.hour() * 60 + at.minute()).unwrap_or_default()
-}
-
-/// Show the message in the mail list with a search for its Message-ID, in
-/// every folder and every account the list shows, and open it once its page
-/// arrives, as a notification's message opens.
-fn reveal(app: &AppWindow, state: &Rc<RefCell<InboxState>>, message: LinkedMessage, id: &str) {
-    app.set_active_view("mail".into());
-    // The active mail profile can leave the account out; every account's
-    // mail shows without one.
-    if !state.borrow().shows_account(message.account_id) {
-        app.invoke_select_mail_profile("".into());
-    }
-    let (scope, row) = {
-        let state = state.borrow();
-        // A search keeps to the account of the list shown.
-        let scope = match state.scope {
-            scope @ Scope::Unified(_) => scope,
-            _ => Scope::UNIFIED_INBOX,
-        };
-        let row = match state.grouping {
-            MailGrouping::Conversations => message.thread_id,
-            MailGrouping::Messages => message.message_id,
-        };
-        (scope, i32::try_from(row).ok())
-    };
-    let query = format!("rfc822msgid:{id} in:anywhere");
-    mail_view_model::go_to(app, state, scope, &query, row);
 }
 
 #[cfg(test)]

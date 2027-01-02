@@ -813,6 +813,59 @@ fn a_message_opened_in_the_list_shows_in_the_conversation_s_window() {
     window(1).invoke_request_close();
 }
 
+/// A window that a link opens marks only the messages read that are opened in
+/// it.
+#[test]
+fn a_window_of_a_link_marks_its_message_alone() {
+    let inbox = inbox();
+    let (core, runtime) = (&inbox.core, &inbox.runtime);
+    inbox.state.borrow_mut().mark_read = flectar_mail_core::models::MarkRead::Immediately;
+    runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute_batch(
+                "UPDATE messages SET is_read = 0 WHERE id = 1;
+                 INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+                 VALUES (3,1,1,1,3,'Re: Quarterly plan','sender@example.test',3,0,'cached'),
+                        (4,1,1,1,4,'Re: Quarterly plan','sender@example.test',4,0,'cached');
+                 UPDATE threads SET message_count=3, unread_count=3, last_message_at=4 WHERE id=1;",
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    // Until something was marked, as that runs beside the window.
+    let unread = |before: usize| {
+        let mut left = Vec::new();
+        for _ in 0..400 {
+            left = runtime
+                .block_on(async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    core.file_core().unread_in_thread(1).await
+                })
+                .unwrap()
+                .into_iter()
+                .collect();
+            if left.len() < before {
+                break;
+            }
+        }
+        left.sort_unstable();
+        left
+    };
+    let row = runtime
+        .block_on(core.notification_row(1, 1, 1))
+        .unwrap()
+        .unwrap();
+    assert!(reader_window::open_linked(row.clone(), 1));
+    assert_eq!(unread(3), [3, 4]);
+    let loaded = runtime
+        .block_on(core.load_conversation(&row, Some(1)))
+        .unwrap();
+    reader_window::with_messages(1, |messages| *messages = loaded.messages).unwrap();
+    window(1).invoke_select_thread_message(1);
+    assert_eq!(unread(2), [4]);
+    window(1).invoke_request_close();
+}
+
 /// The star and the reminder above an open message are the conversation's as
 /// they are now. The reader loads a changed conversation again before the list
 /// has read the change, so its row is still the one from before (#1392).

@@ -39,7 +39,22 @@ pub(super) fn search(
     render_current(app, state, runtime)
 }
 
-/// Shows another mailbox from its start, with its first message or the one
+/// What the reader opens once a mailbox's page is there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum OpensNext {
+    #[default]
+    First,
+    Row(i32),
+    /// This message of the conversation in `row`, not the one the
+    /// conversation opens on.
+    InConversation {
+        row: i32,
+        message: i32,
+    },
+    Nothing,
+}
+
+/// Shows another mailbox from its start, with its first message or what
 /// [`go_to`] asked for.
 pub(super) fn choose_mailbox(
     app: &AppWindow,
@@ -50,34 +65,47 @@ pub(super) fn choose_mailbox(
     {
         let mut state = state.borrow_mut();
         state.set_scope(scope);
-        state.pending_selection = state.opens_next.take();
+        let next = std::mem::take(&mut state.opens_next);
+        state.pending_selection = match next {
+            OpensNext::Row(row) | OpensNext::InConversation { row, .. } => Some(row),
+            OpensNext::First | OpensNext::Nothing => None,
+        };
         state.pending_selection_opens = state.pending_selection.is_some();
-        state.restore_thread_message = None;
+        state.linked_message = match next {
+            OpensNext::InConversation { row, message } => Some((row, message)),
+            _ => None,
+        };
+        state.restore_thread_message = state.linked_message;
+        if state.linked_message.is_some() {
+            // The conversation loads again with this message, even when it is
+            // open on another one.
+            state.rendered_id = None;
+        }
         state.mail_groups.clear();
         state.opened_threads.clear();
         state.page = 1;
         state.next_cursor = None;
         state.selected_id = None;
         state.clear_checks();
-        state.preview_closed = false;
+        state.preview_closed = next == OpensNext::Nothing;
     }
     refresh_from_source(app, state, runtime, false, &[])
 }
 
 /// Shows a mailbox, or what a search finds in it, for something other than
 /// the list and its search field: a notification, an event, a saved search.
-/// It opens `row`, or its first message, once its page is there.
+/// It opens `next` once its page is there.
 pub(super) fn go_to(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     scope: Scope,
     query: &str,
-    row: Option<i32>,
+    next: OpensNext,
 ) {
     {
         let mut state = state.borrow_mut();
         state.query = query.to_owned();
-        state.opens_next = row;
+        state.opens_next = next;
     }
     app.set_search_query(query.into());
     app.invoke_select_scope(scope.to_string().into());
@@ -2168,6 +2196,13 @@ pub(super) fn make_rows<M: std::borrow::Borrow<MailMessage>>(
                 reply_due: email.reply_reminder_due,
                 ignored: crate::ignored_mail::is_ignored(email),
                 high_importance: email.high_importance,
+                // A row that is about a draft doesn't show the message that a
+                // link would open.
+                link: Some(email.listed_for())
+                    .filter(|listed| matches!(listed, ListedFor::Mail | ListedFor::Trash))
+                    .and(email.link.as_deref())
+                    .unwrap_or_default()
+                    .into(),
                 message_count: i32::try_from(email.message_count)
                     .unwrap_or(i32::MAX)
                     .max(1),
@@ -3437,6 +3472,7 @@ mod tests {
             remote_image_sender: None,
             can_unsubscribe: false,
             can_block: false,
+            link: None,
             reply_list: None,
             in_drafts: false,
             in_scheduled: false,

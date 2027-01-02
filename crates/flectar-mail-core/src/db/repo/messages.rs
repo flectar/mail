@@ -338,6 +338,43 @@ pub fn by_message_id(
         .optional()?)
 }
 
+/// The messages with this RFC Message-ID that a link to it can mean, as their
+/// ids, in the order they come into question: those outside Trash and Spam
+/// first, then those of `account_id`, then as `accounts` has the others. No
+/// draft, which has no link.
+pub fn linked(
+    conn: &Connection,
+    message_id: &str,
+    account_id: i64,
+    accounts: &[i64],
+) -> Result<Vec<LinkedMessage>> {
+    let away = super::folders::ids_with_role_sql(&[roles::TRASH, roles::SPAM]);
+    let sql = format!(
+        "SELECT m.account_id, m.thread_id, m.id, COALESCE(m.folder_id IN ({away}), 0)
+         FROM messages m
+         WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.is_draft = 0
+           AND m.thread_id IS NOT NULL
+         ORDER BY m.id"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut found = Vec::new();
+    for account in accounts {
+        let rows = stmt.query_map(params![account, message_id], |row| {
+            let message = LinkedMessage {
+                account_id: row.get(0)?,
+                thread_id: row.get(1)?,
+                message_id: row.get(2)?,
+            };
+            Ok((row.get::<_, bool>(3)?, message))
+        })?;
+        for row in rows {
+            found.push(row?);
+        }
+    }
+    found.sort_by_key(|(away, message)| (*away, message.account_id != account_id));
+    Ok(found.into_iter().map(|(_, message)| message).collect())
+}
+
 /// Conservatively adopt a row created by another transport. RFC 8621 allows
 /// multiple Emails with the same Message-ID, so Message-ID by itself is not a
 /// safe remote identity.
@@ -2474,6 +2511,14 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// The link to a message with this Message-ID, if it has one and isn't a draft,
+/// whose Message-ID can change until it goes out.
+pub(super) fn link(header_id: Option<String>, draft: bool) -> Option<String> {
+    header_id
+        .filter(|_| !draft)
+        .and_then(|id| crate::mid_url::for_message_id(&id))
+}
+
 fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     let subject: String = row.get("subject")?;
     let prefix: String = row.get("local_subject_prefix")?;
@@ -2499,6 +2544,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     );
     Ok(MessageDetail {
         id: row.get("id")?,
+        link: link(row.get("header_id")?, row.get("is_draft")?),
         thread_id: row.get::<_, Option<i64>>("thread_id")?.unwrap_or(0),
         account_id: row.get("account_id")?,
         from: Address {
@@ -2677,7 +2723,7 @@ fn detail_message_cols(conn: &Connection) -> Result<String> {
     m.is_outgoing AS is_outgoing, m.snippet AS snippet, m.body_state AS body_state,
     m.local_body_note AS local_body_note, m.list_unsubscribe AS list_unsubscribe,
     m.list_unsubscribe_post AS list_unsubscribe_post, m.list_post AS list_post,
-    m.sender_addr AS sender_addr,
+    m.sender_addr AS sender_addr, m.message_id AS header_id,
     m.sender_verification AS sender_verification, m.is_automated AS is_automated,
     m.receipt_to AS receipt_to, m.receipt_confirm AS receipt_confirm,
     m.receipt_handled AS receipt_handled,

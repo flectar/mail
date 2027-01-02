@@ -428,6 +428,7 @@ mod tests {
     fn detail(from: &str, to: &[&str], reply_to: &[&str]) -> MessageDetail {
         MessageDetail {
             id: 1,
+            link: None,
             thread_id: 1,
             account_id: 1,
             from: address(from),

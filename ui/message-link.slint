@@ -1,0 +1,8 @@
+// The mid: link to a message (src/message_link.rs), which leads back to it.
+export global MessageLink {
+    // That of the message a reader shows, or none for a draft and for a
+    // message without a Message-ID.
+    in property <string> shown;
+    // A link was put on the clipboard.
+    callback copied();
+}

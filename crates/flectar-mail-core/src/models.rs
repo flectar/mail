@@ -2312,6 +2312,9 @@ pub enum View {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
     pub id: i64,
+    /// The `mid:` link to its newest message that isn't a draft
+    /// ([`crate::mid_url`]), if that has a Message-ID.
+    pub link: Option<String>,
     pub account_id: i64,
     /// `None` for local mail, which has no address.
     pub account_email: Option<String>,
@@ -2500,6 +2503,9 @@ pub enum MailGrouping {
 #[serde(rename_all = "camelCase")]
 pub struct MessageSummary {
     pub id: i64,
+    /// The `mid:` link to it ([`crate::mid_url`]). None for a draft, and for a
+    /// message without a Message-ID.
+    pub link: Option<String>,
     pub thread_id: i64,
     pub account_id: i64,
     /// `None` for local mail, which has no address.
@@ -2637,6 +2643,8 @@ pub struct AttachmentMeta {
 #[serde(rename_all = "camelCase")]
 pub struct MessageDetail {
     pub id: i64,
+    /// As in [`MessageSummary`].
+    pub link: Option<String>,
     pub thread_id: i64,
     pub account_id: i64,
     pub from: Address,
