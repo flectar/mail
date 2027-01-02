@@ -351,7 +351,8 @@ impl Menus {
                         .upgrade()?
                         .try_borrow()
                         .ok()?
-                        .selected_id?
+                        .marked_row()?
+                        .id
                 };
                 when(windows.get_available(), move || {
                     app.global::<ReaderWindows>().invoke_open(row);

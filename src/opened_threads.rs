@@ -35,6 +35,15 @@ impl OpenedThreads {
         *self = Self::default();
     }
 
+    /// The conversation of row `row` opened, with these messages.
+    #[cfg(test)]
+    pub(super) fn with(row: i32, messages: Vec<MailMessage>) -> Self {
+        Self {
+            threads: [(row, Some(messages))].into(),
+            ..Self::default()
+        }
+    }
+
     /// Whether the conversation of that row is opened or about to be.
     #[cfg(test)]
     pub(super) fn opens(&self, row: i32) -> bool {
