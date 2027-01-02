@@ -5,10 +5,10 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::{mem, ops::Range};
-use fontdb::Family;
+use fontdb::{Family, Query};
 use unicode_script::Script;
 
-use crate::{BuildHasher, Font, FontMatchKey, FontSystem, HashMap, ShapeBuffer};
+use crate::{Attrs, BuildHasher, Font, FontMatchKey, FontSystem, HashMap, ShapeBuffer};
 
 #[cfg(not(any(all(unix, not(target_os = "android")), target_os = "windows")))]
 #[path = "other.rs"]
@@ -194,6 +194,8 @@ pub struct FontFallbackIter<'a> {
     other_i: usize,
     end: bool,
     ideal_weight: fontdb::Weight,
+    ideal_stretch: fontdb::Stretch,
+    ideal_style: fontdb::Style,
 }
 
 impl<'a> FontFallbackIter<'a> {
@@ -203,7 +205,7 @@ impl<'a> FontFallbackIter<'a> {
         default_families: &'a [&'a Family<'a>],
         scripts: &'a [Script],
         word: &'a str,
-        ideal_weight: fontdb::Weight,
+        attrs: &Attrs<'_>,
     ) -> Self {
         font_system
             .fallbacks
@@ -220,7 +222,9 @@ impl<'a> FontFallbackIter<'a> {
             common_i: 0,
             other_i: 0,
             end: false,
-            ideal_weight,
+            ideal_weight: attrs.weight,
+            ideal_stretch: attrs.stretch,
+            ideal_style: attrs.style,
         }
     }
 
@@ -292,28 +296,30 @@ impl<'a> FontFallbackIter<'a> {
             })
     }
 
-    /// The font of a family in the fallback lists, one with the weight of the text if the
-    /// family has it. Otherwise its closest one, as bold text stays in the font of the text
-    /// beside it.
+    /// The font of a family in the fallback lists. CSS's rules choose it, as they choose the
+    /// font the text asks for, so bold text stays in the font of the text beside it.
     fn font_in_family(&mut self, family_name: &str) -> Option<Arc<Font>> {
+        let id = self.font_system.db().query(&Query {
+            families: &[Family::Name(family_name)],
+            weight: self.ideal_weight,
+            stretch: self.ideal_stretch,
+            style: self.ideal_style,
+        })?;
         let keys = self.font_match_keys;
-        let mut closest = None;
-        for m_key in keys {
-            let has_weight = m_key.font_weight_diff == 0 || m_key.variable_weight_match;
-            if (!has_weight && closest.is_some())
-                || !self.face_contains_family(m_key.id, family_name)
-            {
-                continue;
-            }
-            if has_weight {
-                if let Some(font) = self.font_system.get_font(m_key.id, self.ideal_weight) {
-                    return Some(font);
-                }
-            } else {
-                closest = self.font_system.get_font(m_key.id, self.ideal_weight);
-            }
+        let chosen = keys.iter().find(|m_key| m_key.id == id)?;
+        let mut on_axis = None;
+        if chosen.font_weight_diff != 0 && !chosen.variable_weight_match {
+            // The database knows one weight of each face. One with a weight axis may have
+            // the weight of the text as well.
+            on_axis = keys.iter().find(|m_key| {
+                m_key.variable_weight_match
+                    && m_key.font_stretch == chosen.font_stretch
+                    && m_key.font_style_diff == chosen.font_style_diff
+                    && self.face_contains_family(m_key.id, family_name)
+            });
         }
-        closest
+        let id = on_axis.map_or(id, |m_key| m_key.id);
+        self.font_system.get_font(id, self.ideal_weight)
     }
 
     fn next_item(&mut self, fallbacks: &Fallbacks) -> Option<<Self as Iterator>::Item> {
@@ -520,14 +526,14 @@ impl Iterator for FontFallbackIter<'_> {
 #[cfg(all(test, feature = "std", feature = "swash"))]
 mod tests {
     use super::*;
-    use crate::{Attrs, Buffer, Metrics, Shaping};
+    use crate::{Buffer, Metrics, Shaping};
     use fontdb::{Database, FaceInfo, Style, Weight};
 
-    struct TestFallback;
+    struct TestFallback(&'static [&'static str]);
 
     impl Fallback for TestFallback {
         fn common_fallback(&self) -> &[&'static str] {
-            &["FallbackBold"]
+            self.0
         }
 
         fn forbidden_fallback(&self) -> &[&'static str] {
@@ -577,7 +583,11 @@ mod tests {
             });
         }
 
-        FontSystem::new_with_locale_and_db_and_fallback("en-US".to_owned(), db, TestFallback)
+        FontSystem::new_with_locale_and_db_and_fallback(
+            "en-US".to_owned(),
+            db,
+            TestFallback(&["FallbackBold"]),
+        )
     }
 
     fn shape_single_glyph(
@@ -649,5 +659,91 @@ mod tests {
         assert_eq!(style, Style::Italic);
         assert!(key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
         assert!(!key.flags.contains(crate::CacheKeyFlags::FAKE_ITALIC));
+    }
+
+    /// The weight and style of the face that text gets from the only family in the fallback
+    /// lists, and whether it is marked to be thickened.
+    fn listed(faces: &[(Weight, Style)], attrs: &Attrs<'_>) -> (Weight, Style, bool) {
+        let source = build_test_font_system();
+        let template = source.db().faces().next().expect("a face");
+        let mut db = Database::new();
+        for &(weight, style) in faces {
+            db.push_face_info(FaceInfo {
+                families: alloc::vec![("Listed".to_owned(), template.families[0].1)],
+                weight,
+                style,
+                ..template.clone()
+            });
+        }
+        let fallback = TestFallback(&["Listed"]);
+        let mut fonts =
+            FontSystem::new_with_locale_and_db_and_fallback("en-US".to_owned(), db, fallback);
+        let attrs = attrs.clone().family(Family::Name("Not installed"));
+        let (_, weight, style, key) = shape_single_glyph(&mut fonts, "漢", &attrs);
+        let thickened = key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD);
+        (weight, style, thickened)
+    }
+
+    #[test]
+    fn a_listed_font_gives_the_weight_css_chooses() {
+        let choose = |weights: [u16; 2], wanted: Weight| {
+            let faces = weights.map(|weight| (Weight(weight), Style::Normal));
+            let (weight, _, thickened) = listed(&faces, &Attrs::new().weight(wanted));
+            (weight.0, thickened)
+        };
+        // Regular text takes the medium face before a light one.
+        assert_eq!(choose([300, 500], Weight::NORMAL), (500, false));
+        // Bold text takes a heavier face before a lighter one, however far off it is.
+        assert_eq!(choose([500, 900], Weight::BOLD), (900, false));
+        assert_eq!(choose([600, 900], Weight::BOLD), (900, false));
+        assert_eq!(choose([300, 400], Weight::BOLD), (400, true));
+    }
+
+    #[test]
+    fn a_listed_font_keeps_the_style_before_the_weight() {
+        let faces = [
+            (Weight::BOLD, Style::Normal),
+            (Weight::NORMAL, Style::Italic),
+        ];
+        let bold = Attrs::new().weight(Weight::BOLD);
+        assert_eq!(listed(&faces, &bold), (Weight::BOLD, Style::Normal, false));
+        let bold_italic = bold.style(Style::Italic);
+        assert_eq!(
+            listed(&faces, &bold_italic),
+            (Weight::NORMAL, Style::Italic, true)
+        );
+    }
+
+    #[test]
+    fn a_listed_font_with_a_weight_axis_is_not_thickened() {
+        let source = build_test_font_system();
+        let mut db = Database::new();
+        let regular = source.db().faces().next().expect("a face").clone();
+        db.load_font_file(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_slnt,wdth,wght.ttf"
+        ))
+        .expect("load Google Sans Flex");
+        let variable = db.faces().next().expect("a face").clone();
+        let mut db = Database::new();
+        for face in [regular, variable] {
+            db.push_face_info(FaceInfo {
+                families: alloc::vec![("Listed".to_owned(), face.families[0].1)],
+                weight: Weight::NORMAL,
+                style: Style::Normal,
+                stretch: fontdb::Stretch::Normal,
+                ..face
+            });
+        }
+        let on_axis = db.faces().last().expect("two faces").id;
+        let fallback = TestFallback(&["Listed"]);
+        let mut fonts =
+            FontSystem::new_with_locale_and_db_and_fallback("en-US".to_owned(), db, fallback);
+        let attrs = Attrs::new()
+            .family(Family::Name("Not installed"))
+            .weight(Weight::BOLD);
+        let (_, _, _, key) = shape_single_glyph(&mut fonts, "E", &attrs);
+        assert_eq!(key.font_id, on_axis);
+        assert!(!key.flags.contains(crate::CacheKeyFlags::FAKE_BOLD));
     }
 }

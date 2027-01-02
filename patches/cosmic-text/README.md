@@ -89,7 +89,10 @@ changed its typeface. The fallback lists left such fonts out as well, so
 bold Chinese went to another font than the regular text beside it. Patch
 0010 takes the closest face of the chosen font and of each listed one
 instead, and marks its letters `FAKE_BOLD` when the text is more than 200
-heavier than the face. They take as much room as before.
+heavier than the face. They take as much room as before. Which face is the
+closest follows the [rules of CSS](https://www.w3.org/TR/css-fonts-4/#font-style-matching),
+as in the reader, by the font database's own search. Regular text in a listed
+font with a light and a medium face takes the medium one.
 
 The patch leaves it to the composer to thicken them, which
 [glyph_images.rs](../../src/compose_editor/glyph_images.rs) does with the

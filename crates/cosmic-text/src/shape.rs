@@ -310,7 +310,7 @@ fn shape_run(
         &default_families,
         &scripts,
         &line[start_run..end_run],
-        attrs.weight,
+        &attrs,
     );
 
     let font = font_iter.next().expect("no default font found");
@@ -486,14 +486,8 @@ fn shape_skip(
     let fonts = font_system.get_font_matches(&attrs);
 
     let default_families = [&attrs.family];
-    let mut font_iter = FontFallbackIter::new(
-        font_system,
-        &fonts,
-        &default_families,
-        &[],
-        "",
-        attrs.weight,
-    );
+    let mut font_iter =
+        FontFallbackIter::new(font_system, &fonts, &default_families, &[], "", &attrs);
 
     let font = font_iter.next().expect("no default font found");
     let glyph_start = glyphs.len();
@@ -522,7 +516,7 @@ fn shape_skip(
         let fb_fonts = font_system.get_font_matches(&fb_attrs);
         let fb_families = [&fb_family];
         let mut fb_iter =
-            FontFallbackIter::new(font_system, &fb_fonts, &fb_families, &[], "", attrs.weight);
+            FontFallbackIter::new(font_system, &fb_fonts, &fb_families, &[], "", &fb_attrs);
 
         if let Some(fb_font) = fb_iter.next() {
             let fb_swash = fb_font.as_swash();
@@ -621,6 +615,8 @@ fn override_cache_key_flags(
     if !font.italic_or_oblique && (attrs.style == Style::Italic || attrs.style == Style::Oblique) {
         cache_key_flags |= CacheKeyFlags::FAKE_ITALIC;
     }
+    // This also thickens a font whose weight axis ends below 500. The reader never thickens one
+    // with such an axis.
     if attrs.weight.0 > font.max_weight.saturating_add(200) {
         cache_key_flags |= CacheKeyFlags::FAKE_BOLD;
     }
@@ -1003,7 +999,7 @@ impl ShapeSpan {
                             &default_families,
                             &[],
                             &probe_text,
-                            attrs.weight,
+                            &attrs,
                         );
 
                         if let Some(font) = font_iter.next() {
