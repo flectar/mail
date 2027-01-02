@@ -334,6 +334,83 @@ async fn a_model_server_without_json_mode_is_asked_without_it() {
     assert!(!requests[1].headers.contains_key("authorization"));
 }
 
+/// OpenAI's newer models refuse `max_tokens` and any temperature but their
+/// own, one after the other. What they refused isn't sent again, not even
+/// for the next message part.
+#[tokio::test]
+async fn a_model_that_refuses_max_tokens_and_temperature_is_asked_without_them() {
+    let (origin, requests) = server(|_, request| {
+        let body = request.json();
+        let refused = |message: &str| {
+            let error = json!({ "error": { "message": message } });
+            (400, Vec::new(), error.to_string())
+        };
+        if body.get("max_tokens").is_some() {
+            return refused(
+                "Unsupported parameter: 'max_tokens' is not supported with this model. \
+                 Use 'max_completion_tokens' instead.",
+            );
+        }
+        if body.get("temperature").is_some() {
+            return refused(
+                "Unsupported value: 'temperature' does not support 0 with this model. \
+                 Only the default (1) value is supported.",
+            );
+        }
+        ok(json!({ "choices": [{ "message": { "content": "{\"texts\":[{\"id\":1,\"text\":\"Hi\"}]}" } }] }))
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "new".into(),
+        key: "token".into(),
+    };
+    let progress = Progress::default();
+    for text in ["Hallo", "Servus"] {
+        let out = service
+            .translate_rest(&pieces(&[text]), "en", "English", "", &progress)
+            .await
+            .unwrap();
+        assert_eq!(out.texts, ["Hi"]);
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let first = requests[0].json();
+    assert_eq!(first["temperature"], 0);
+    assert_eq!(first["max_tokens"], 1024);
+    assert!(first.get("max_completion_tokens").is_none());
+    for request in &requests[2..] {
+        let body = request.json();
+        // The same room for the answer, and more for the hidden reasoning.
+        assert_eq!(body["max_completion_tokens"], 1024 + 25_000);
+        assert!(body.get("max_tokens").is_none());
+        assert!(body.get("temperature").is_none());
+        // JSON mode stays on.
+        assert_eq!(body["response_format"]["type"], "json_object");
+    }
+}
+
+/// A server that refuses the limit under either name isn't asked for ever.
+#[tokio::test]
+async fn a_model_that_refuses_both_token_limits_is_asked_twice() {
+    let message = "'max_tokens' or 'max_completion_tokens' is too large";
+    let (origin, requests) = server(move |_, _| {
+        let error = json!({ "error": { "message": message } });
+        (400, Vec::new(), error.to_string())
+    })
+    .await;
+    let service = Service::Model {
+        url: origin,
+        model: "m".into(),
+        key: String::new(),
+    };
+    let got = service
+        .translate(&pieces(&["Hallo"]), "en", "English", "")
+        .await;
+    assert_eq!(got.unwrap_err(), TranslationError::Service(message.into()));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
 /// Missing pieces are retried in halves instead of the same batch again,
 /// so a model that answers only two entries per request still makes
 /// progress in a bounded number of requests.
