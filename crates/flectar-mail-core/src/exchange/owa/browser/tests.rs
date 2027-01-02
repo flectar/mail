@@ -510,16 +510,29 @@ async fn hidden_browsers_run_one_at_a_time() {
 
 #[tokio::test(start_paused = true)]
 async fn a_check_that_waits_for_other_browsers_does_not_stand_still() {
-    let f = fixture(vec![asks("ana", "1")]);
-    let others = f.sign_ins.shared.hidden.clone().lock_owned().await;
-    let account = f.account();
-    let check = progress::watched(1, account.session(None));
-    let others = async move {
-        tokio::time::sleep(Duration::from_secs(25 * 60)).await;
-        drop(others);
-    };
-    let (session, ()) = tokio::join!(check, others);
-    session.unwrap();
+    // Alone, and behind a message opened before it, which nobody watches and
+    // which has the account's turn while it waits.
+    for behind_a_message in [false, true] {
+        let f = fixture(vec![asks("ana", "1")]);
+        let others = f.sign_ins.shared.hidden.clone().lock_owned().await;
+        let account = f.account();
+        let message = async {
+            if behind_a_message {
+                account.session(None).await.unwrap();
+            }
+        };
+        let check = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            progress::watched(1, account.session(None)).await
+        };
+        let others = async move {
+            tokio::time::sleep(Duration::from_secs(25 * 60)).await;
+            drop(others);
+        };
+        let ((), session, ()) = tokio::join!(message, check, others);
+        assert!(session.is_ok(), "{behind_a_message} {session:?}");
+        assert_eq!(f.starts(), 1);
+    }
 }
 
 #[tokio::test(start_paused = true)]

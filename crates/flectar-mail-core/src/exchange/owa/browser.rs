@@ -627,7 +627,10 @@ impl Account {
 
     /// Opens the page without a window for a new token.
     async fn renew(&self, rejected: Option<&str>) -> Result<Session> {
-        let turn = Turn::from(self.turn.clone().lock_owned().await);
+        // Each of the browsers before this one has an end, and no check stands
+        // still for waiting its turn.
+        let turn = progress::own_limits(self.turn.clone().lock_owned()).await;
+        let turn = Turn::from(turn);
         // Another request may have done it meanwhile.
         if let Some(ready) = self.at_hand(rejected) {
             return ready;
@@ -644,8 +647,6 @@ impl Account {
                 () = self.stop.notified() => Err(CoreError::NeedsReauth),
             }
         };
-        // Each of the browsers before this one has an end, and no check stands
-        // still for waiting its turn.
         let _alone = progress::own_limits(ready).await?;
         // The user may have asked for a window meanwhile.
         if let Some(ready) = self.at_hand(rejected) {
